@@ -72,11 +72,15 @@ const Argz = union(enum) {
             deployment: []const u8,
             isolate: u8,
         },
-        spawn: struct {
+        init: struct {
             workspace: []const u8,
             pipeline: []const u8,
             deployment: []const u8,
             isolate: u8,
+        },
+        spawn: struct {
+            uid: u32,
+            entry: []const u8,
         },
     },
 
@@ -386,16 +390,19 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     .pipeline = a.pipeline,
                 } };
                 const isolate: DaemonInstall.Isolate = @fromBackingInt(a.isolate);
-                return supervisor.supervise(gpa, io, task, isolate);
+                return supervisor.supervise.do_supervise(gpa, io, task, isolate);
             },
-            .spawn => |a| {
+            .init => |a| {
                 const task: Task = .{ .id = .{
                     .workspace = a.workspace,
                     .deployment = try .parse(a.deployment),
                     .pipeline = a.pipeline,
                 } };
                 const isolate: DaemonInstall.Isolate = @fromBackingInt(a.isolate);
-                return supervisor.spawner(gpa, io, task, isolate);
+                return supervisor.init.do_init(gpa, io, task, isolate);
+            },
+            .spawn => |a| {
+                return supervisor.spawn.do_spawn(gpa, io, a.uid, a.entry, &environ_map);
             },
         },
         .init => try cmd_init.run(gpa, io),
