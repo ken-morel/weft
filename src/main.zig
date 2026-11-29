@@ -81,6 +81,7 @@ const Argz = union(enum) {
         spawn: struct {
             uid: u32,
             entry: []const u8,
+            cgroup_fd: ?std.os.linux.fd_t = null,
         },
     },
 
@@ -402,7 +403,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 return supervisor.init.do_init(gpa, io, task, isolate);
             },
             .spawn => |a| {
-                return supervisor.spawn.do_spawn(gpa, io, a.uid, a.entry, &environ_map);
+                return supervisor.spawn.do_spawn(gpa, io, a.uid, a.entry, a.cgroup_fd, &environ_map);
             },
         },
         .init => try cmd_init.run(gpa, io),

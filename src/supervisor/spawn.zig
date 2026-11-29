@@ -7,11 +7,34 @@ pub fn do_spawn(
     io: std.Io,
     uid: u32,
     entry: []const u8,
+    cgroup_fd: ?std.os.linux.fd_t,
     env_map: *std.process.Environ.Map,
 ) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 0);
     _ = io;
     log(.supervisor_spawn, .debug, "spawning {s}", .{entry});
+
+    if (cgroup_fd) |fd| {
+        const self_pid = "0\n";
+        var written: usize = 0;
+        while (written < self_pid.len) {
+            const rc = std.os.linux.write(fd, self_pid[written..].ptr, self_pid.len - written);
+            const err = std.os.linux.errno(rc);
+            if (err == .INTR)
+                continue;
+            if (err != .SUCCESS) {
+                _ = std.os.linux.close(fd);
+                log(.supervisor_spawn, .err, "failed to attach to cgroup: {s}", .{@tagName(err)});
+                return error.CGroupAttachFailed;
+            }
+            written += rc;
+        }
+        _ = std.os.linux.close(fd);
+
+        if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWCGROUP)) != .SUCCESS)
+            return error.UnshareCgroupFailed;
+        log(.supervisor_spawn, .debug, "attached to cgroup and unshared cgroup namespace", .{});
+    }
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

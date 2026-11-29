@@ -56,10 +56,17 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
     const host_cwd = try alloc.printSentinel(paths.scratch_cwd, task.id.wpd(), 0);
     const cwd: std.Io.Dir = .cwd();
 
+    var cgroup_procs_file: ?std.Io.File = if (isolate.cgroups) cg: {
+        defer _ = barena.reset(.retain_capacity);
+        const cgroup = try task.cgroup(balloc);
+        const procs_path = try std.fs.path.join(balloc, &.{ cgroup.path, "cgroup.procs" });
+        break :cg try cwd.openFile(io, procs_path, .{ .mode = .write_only });
+    } else null;
+    defer if (cgroup_procs_file) |f|
+        f.close(io);
+
     if (isolate.mount) {
         var flags: usize = std.os.linux.CLONE.NEWNS | std.os.linux.CLONE.NEWUTS | std.os.linux.CLONE.NEWIPC;
-        if (isolate.cgroups)
-            flags |= std.os.linux.CLONE.NEWCGROUP;
         if (isolate.net and spec.tune.net.private)
             flags |= std.os.linux.CLONE.NEWNET;
 
@@ -435,8 +442,20 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         "/entry"
     else
         try alloc.print("{s}entry", .{rootfs_path});
-    const child = try std.process.spawn(io, .{
-        .argv = &.{ "/proc/self/exe", "supervisor", "spawn", try alloc.print("{d}", .{uid}), entry },
+
+    const uid_arg = try alloc.print("{d}", .{uid});
+    const child = if (cgroup_procs_file) |f| child: {
+        const fd_arg = try alloc.print("{d}", .{f.handle});
+        const spawned = try std.process.spawn(io, .{
+            .argv = &.{ "/proc/self/exe", "supervisor", "spawn", uid_arg, entry, "--cgroup-fd", fd_arg },
+            .environ_map = &env_map,
+            .inherit_files = &.{f},
+        });
+        f.close(io);
+        cgroup_procs_file = null;
+        break :child spawned;
+    } else try std.process.spawn(io, .{
+        .argv = &.{ "/proc/self/exe", "supervisor", "spawn", uid_arg, entry },
         .environ_map = &env_map,
     });
     _ = barena.reset(.free_all);

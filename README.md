@@ -484,21 +484,25 @@ pub const Config = struct {
 
 ---
 
-### Supervisor Lifecycle (`src/supervisor/supervisor.zig`)
+### Supervisor Lifecycle (`src/supervisor/`)
 
-When a task is spawned, the daemon starts a detached `weft supervisor supervise` process:
+When a task is spawned, the daemon starts a detached `weft supervisor supervise` process, which orchestrates a three-stage `supervise` → `init` → `spawn` hierarchy:
 
-1. **Preparation**: Allocates or reads the workspace UID, creates the `/var/lib/weft/active/` symlink, transitions status to `preparing`, downloads and unpacks any missing Nix packages from `cache.nixos.org`, and creates and `chown`s `home/`, `cwd/`, `out/<output>/`, and `keep/<cache>/`.
+1. **Preparation (`src/supervisor/supervise.zig`)**: Allocates or reads the workspace UID, creates the `/var/lib/weft/active/` symlink, transitions status to `preparing`, downloads and unpacks any missing Nix packages from `cache.nixos.org`, and creates and `chown`s `home/`, `cwd/`, `out/<output>/`, and `keep/<cache>/`.
 2. **Sibling resolution**: Scans `/var/lib/weft/active/` for other active tasks of the same `<workspace>/<pipeline>` (skipping itself) and enforces `sibling.wait` and `sibling.then`.
-3. **Isolation and spawning**:
-   - If `isolate.pid` is enabled, unshares `CLONE_NEWPID` so the child `weft supervisor spawn` process runs as PID 1 inside the namespace; otherwise the child calls `setsid()`.
-   - If `isolate.cgroups` is enabled, creates `/sys/fs/cgroup/weft/<workspace>-<pipeline>-<deployment>`, applies `tune` limits, and moves the child into `cgroup.procs`.
-   - The supervisor monitors the child via `pidfd_open` and handles `SIGTERM`, `SIGINT`, `SIGTSTP`, and `SIGCONT` via `signalfd` and `poll` (forwarding freeze/unfreeze and enforcing `spec.timeout`).
-4. **Sandbox setup (`weft supervisor spawn`)**:
-   - When `isolate.mount` is `true`, unshares `CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC` (plus `CLONE_NEWCGROUP` and `CLONE_NEWNET` when configured), mounts a `16m` `tmpfs` at `root/`, writes minimal `/etc/passwd`, `/etc/group`, and `/etc/hosts`, bind-mounts `/nix/store`, `/bin`, `/usr/lib`, `/lib`, `/lib64`, `/proc`, `/tmp`, `/dev/shm`, device nodes, DNS/CA certificates (unless `net.private`), `/in/<artifact>`, `/out/<output>`, and `/work/<keep>`, remounts `/` read-only, and calls `pivot_root`.
+3. **Isolation and monitoring**:
+   - If `isolate.pid` is enabled, unshares `CLONE_NEWPID` so the child `weft supervisor init` process runs as PID 1 inside the namespace; otherwise `init` calls `setsid()`.
+   - If `isolate.cgroups` is enabled, creates `/sys/fs/cgroup/weft/<workspace>-<pipeline>-<deployment>` and applies `tune` limits (`init` itself remains outside the task cgroup).
+   - Monitors `init` via `pidfd_open` and handles `SIGTERM`, `SIGTSTP`, and `SIGCONT` via `signalfd` and `poll` (forwarding freeze/unfreeze and enforcing `spec.timeout`).
+4. **Sandbox setup and reaping (`weft supervisor init`, `src/supervisor/init.zig`)**:
+   - Stays as root outside the task cgroup. When `isolate.cgroups` is enabled, opens `<cgroup>/cgroup.procs` before `pivot_root` so it can be passed as an inherited file descriptor to `spawn`.
+   - When `isolate.mount` is `true`, unshares `CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC` (plus `CLONE_NEWNET` when `net.private` is set), mounts a `16m` `tmpfs` at `root/`, writes minimal `/etc/passwd`, `/etc/group`, and `/etc/hosts`, bind-mounts `/nix/store`, `/bin`, `/usr/lib`, `/lib`, `/lib64`, `/proc`, `/tmp`, `/dev/shm`, device nodes, DNS/CA certificates (unless `net.private`), `/in/<artifact>`, `/out/<output>`, and `/work/<keep>`, remounts `/` read-only, and calls `pivot_root`.
    - When `isolate.mount` is `false`, symlinks `/nix/store`, exposes inputs, outputs, and `keep` caches via symlinks inside `root/` and `cwd/`, and changes directory to `cwd/`.
-   - Clears supplementary groups, drops UID/GID via `setresgid`/`setresuid` to the workspace UID, sets `PR_SET_NO_NEW_PRIVS`, populates the environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `IN`, `OUT`, `WEFT_VERSION`, `WEFT_MODE`, `WEFT_WORKSPACE`, `WEFT_PIPELINE`, `WEFT_DEPLOYMENT`, and resolved `vars`), executes the entry script, and reaps descendant processes until the entry script exits.
-5. **Harvesting**: If the script exits with code `0`, the supervisor transitions status to `harvesting`, recursively strips write permissions and resets ownership to `root:root` on each staged output directory, atomically moves each output to `artifact/<output>/<deployment>/`, and marks the task `done`. Otherwise, it marks the task `failed` (or `killed`) and tears down the cgroup and runtime directory.
+   - Populates the environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `IN`, `OUT`, `WEFT_VERSION`, `WEFT_MODE`, `WEFT_WORKSPACE`, `WEFT_PIPELINE`, `WEFT_DEPLOYMENT`, and resolved `vars`), spawns `weft supervisor spawn`, closes its own `cgroup.procs` fd, and reaps descendant processes until `spawn` exits.
+5. **Cgroup attachment, privilege drop, and exec (`weft supervisor spawn`, `src/supervisor/spawn.zig`)**:
+   - When given `--cgroup-fd`, writes `"0\n"` to the inherited `cgroup.procs` fd to move itself into the task cgroup before any user code runs, closes the fd, and calls `unshare(CLONE_NEWCGROUP)`.
+   - Clears supplementary groups, drops UID/GID via `setresgid`/`setresuid` to the workspace UID, sets `PR_SET_NO_NEW_PRIVS`, and calls `execve` on the entry script.
+6. **Harvesting**: If `init` exits with code `0`, the supervisor transitions status to `harvesting`, recursively strips write permissions and resets ownership to `root:root` on each staged output directory, atomically moves each output to `artifact/<output>/<deployment>/`, and marks the task `done`. Otherwise, it marks the task `failed` (or `killed`) and tears down the cgroup and runtime directory.
 
 ---
 

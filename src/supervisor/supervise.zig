@@ -323,6 +323,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             _ = std.os.linux.kill(-child_pid, .KILL);
             _ = std.os.linux.kill(child_pid, .KILL);
         };
+        errdefer _ = std.os.linux.kill(child_pid, .KILL);
 
         const pid_fd_rc = std.os.linux.pidfd_open(child_pid, 0);
         if (std.os.linux.errno(pid_fd_rc) != .SUCCESS)
