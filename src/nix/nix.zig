@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const format_bytes = @import("../util/sizes.zig").format_bytes;
@@ -12,7 +13,6 @@ const download_locks_dir = paths.weft_nix ++ "nar/.locks";
 const max_http_attempts: usize = 4;
 
 pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8) anyerror!void {
-    const l = std.log.scoped(.nix);
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_hash = pkg_id[0..32];
@@ -21,12 +21,12 @@ pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cli
     defer gpa.free(pkg_store_path);
 
     if (cwd.access(io, pkg_store_path, .{})) |_| {
-        l.debug("package {s} already installed", .{pkg_id});
+        log(.nix, .debug, "package {s} already installed", .{pkg_id});
         return;
     } else |err| if (err != error.FileNotFound)
         return err;
 
-    l.info("resolving package {s}...", .{pkg_id});
+    log(.nix, .info, "resolving package {s}...", .{pkg_id});
     const narinfo = try fetch_narinfo(gpa, io, client, pkg_hash);
     defer narinfo.deinit(gpa);
     try cache_narinfo(gpa, io, narinfo, false);
@@ -35,23 +35,23 @@ pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cli
     errdefer group.cancel(io);
 
     try spawn(io, &group, download_nar, .{ gpa, io, client, narinfo, false });
-    l.debug("downloading {s}.nar.zst for {s}", .{ narinfo.file_hash orelse "??", pkg_id });
+    log(.nix, .debug, "downloading {s}.nar.zst for {s}", .{ narinfo.file_hash orelse "??", pkg_id });
 
     if (narinfo.has_deps()) {
         var deps = narinfo.deps();
         while (deps.next()) |dep| {
             if (dep.len == 0 or std.mem.eql(u8, dep, pkg_id))
                 continue;
-            l.info("installing dependency {s} of {s}", .{ dep, pkg_id });
+            log(.nix, .info, "installing dependency {s} of {s}", .{ dep, pkg_id });
             try spawn(io, &group, install_package, .{ gpa, io, client, dep });
         }
     }
 
     try group.await(io);
-    l.debug("downloaded {s}.nar.zst for {s}. Installing to {s}", .{ narinfo.file_hash orelse "??", pkg_id, narinfo.store_path });
+    log(.nix, .debug, "downloaded {s}.nar.zst for {s}. Installing to {s}", .{ narinfo.file_hash orelse "??", pkg_id, narinfo.store_path });
 
     install_nar(gpa, io, narinfo) catch |err| {
-        l.warn("failed to unpack nar for {s} ({s}), refetching...", .{ pkg_id, @errorName(err) });
+        log(.nix, .warn, "failed to unpack nar for {s} ({s}), refetching...", .{ pkg_id, @errorName(err) });
         const fresh_narinfo = try fetch_narinfo_remote(gpa, io, client, pkg_hash);
         defer fresh_narinfo.deinit(gpa);
         try cache_narinfo(gpa, io, fresh_narinfo, true);
@@ -61,15 +61,14 @@ pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cli
 }
 
 fn fetch_narinfo_remote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
-    const l = std.log.scoped(.nix);
-    l.debug("fetching narinfo for {s} from cache.nixos.org...", .{hash});
+    log(.nix, .debug, "fetching narinfo for {s} from cache.nixos.org...", .{hash});
 
     var attempt: usize = 0;
     while (true) {
         return NarInfo.fetch(gpa, client, hash) catch |err| {
             if (attempt + 1 >= max_http_attempts or err == error.InvalidHash or err == error.InvalidNarInfo)
                 return err;
-            l.warn("narinfo fetch failed for {s} ({s}), retrying ({d}/{d})...", .{
+            log(.nix, .warn, "narinfo fetch failed for {s} ({s}), retrying ({d}/{d})...", .{
                 hash,
                 @errorName(err),
                 attempt + 1,
@@ -94,7 +93,7 @@ pub fn fetch_narinfo(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Clien
             if (NarInfo.parse(content)) |info|
                 return info;
             gpa.free(content);
-            std.log.scoped(.nix).warn("cached narinfo for {s} is invalid, refetching...", .{hash});
+            log(.nix, .warn, "cached narinfo for {s} is invalid, refetching...", .{hash});
             narinfo_dir.deleteFile(io, path) catch {};
         } else |err| if (err != error.FileNotFound)
             return err;
@@ -207,7 +206,6 @@ fn check_content_range_offset(head: std.http.Client.Response.Head, expected_offs
 }
 
 pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, narinfo: NarInfo, force: bool) !void {
-    const l = std.log.scoped(.nix);
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_id = std.fs.path.basename(narinfo.store_path);
@@ -234,7 +232,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
         if (nar_dir.statFile(io, nar_name, .{})) |stat| {
             if (narinfo.file_size == 0 or stat.size == narinfo.file_size)
                 return;
-            l.warn("cached nar {s} size mismatch ({d} != {d}), redownloading...", .{
+            log(.nix, .warn, "cached nar {s} size mismatch ({d} != {d}), redownloading...", .{
                 nar_name,
                 stat.size,
                 narinfo.file_size,
@@ -256,7 +254,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
 
     const initial_stat = try part_file.stat(io);
     if (narinfo.file_size > 0 and initial_stat.size > narinfo.file_size) {
-        l.warn("partial file {s} exceeds expected size ({d} > {d}), restarting...", .{
+        log(.nix, .warn, "partial file {s} exceeds expected size ({d} > {d}), restarting...", .{
             part_name,
             initial_stat.size,
             narinfo.file_size,
@@ -265,9 +263,9 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
     } else if (initial_stat.size > 0) {
         var off_buf: [32]u8 = undefined;
         const off_str = format_bytes(&off_buf, initial_stat.size) catch "...";
-        l.info("resuming {s} for {s} ({s} / {s})...", .{ nar_name, pkg_id, off_str, size_str });
+        log(.nix, .info, "resuming {s} for {s} ({s} / {s})...", .{ nar_name, pkg_id, off_str, size_str });
     } else {
-        l.info("downloading {s} for {s} ({s})...", .{ nar_name, pkg_id, size_str });
+        log(.nix, .info, "downloading {s} for {s} ({s})...", .{ nar_name, pkg_id, size_str });
     }
 
     const redirect_buf = try gpa.alloc(u8, 8 << 10);
@@ -279,13 +277,13 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
     while (attempt < max_http_attempts) : (attempt += 1) {
         const offset = (try part_file.stat(io)).size;
         if (narinfo.file_size > 0 and offset == narinfo.file_size) {
-            l.debug("verifying {s} ({s})...", .{ nar_name, size_str });
+            log(.nix, .debug, "verifying {s} ({s})...", .{ nar_name, size_str });
             if (try verify_nar_file(io, part_file, narinfo)) {
                 try nar_dir.rename(part_name, nar_dir, nar_name, io);
-                l.info("downloaded {s}", .{nar_name});
+                log(.nix, .info, "downloaded {s}", .{nar_name});
                 return;
             }
-            l.warn("verification failed for {s}, restarting download...", .{nar_name});
+            log(.nix, .warn, "verification failed for {s}, restarting download...", .{nar_name});
             try part_file.setLength(io, 0);
         }
 
@@ -300,20 +298,20 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
         );
 
         if (dl_result) |_| {
-            l.debug("verifying {s} ({s})...", .{ nar_name, size_str });
+            log(.nix, .debug, "verifying {s} ({s})...", .{ nar_name, size_str });
             if (try verify_nar_file(io, part_file, narinfo)) {
                 try nar_dir.rename(part_name, nar_dir, nar_name, io);
-                l.info("downloaded {s}", .{nar_name});
+                log(.nix, .info, "downloaded {s}", .{nar_name});
                 return;
             }
-            l.warn("verification failed for {s}, restarting download...", .{nar_name});
+            log(.nix, .warn, "verification failed for {s}, restarting download...", .{nar_name});
             try part_file.setLength(io, 0);
         } else |err| {
             if (err == error.Canceled)
                 return err;
             if (attempt + 1 >= max_http_attempts)
                 return err;
-            l.warn("download failed for {s} ({s}), retrying  ({d}/{d})...", .{
+            log(.nix, .warn, "download failed for {s} ({s}), retrying  ({d}/{d})...", .{
                 nar_name,
                 @errorName(err),
                 attempt + 1,
@@ -388,14 +386,13 @@ fn download_attempt(
 }
 
 pub fn install_nar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
-    const l = std.log.scoped(.nix);
     const cwd: std.Io.Dir = .cwd();
     const nar_name = std.fs.path.basename(narinfo.url);
     const pkg_id = std.fs.path.basename(narinfo.store_path);
     const pkg_store_path = try std.fs.path.join(gpa, &.{ paths.weft_nix_store, pkg_id });
     defer gpa.free(pkg_store_path);
 
-    l.debug("waiting for install lock for {s}...", .{pkg_id});
+    log(.nix, .debug, "waiting for install lock for {s}...", .{pkg_id});
     const lock = try cwd.createFile(
         io,
         install_lock_path,
@@ -410,7 +407,7 @@ pub fn install_nar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
         return
     else |err| if (err != error.FileNotFound) return err;
 
-    l.info("decompressing and unpacking {s} ({s})...", .{ pkg_id, narinfo.compression });
+    log(.nix, .info, "decompressing and unpacking {s} ({s})...", .{ pkg_id, narinfo.compression });
 
     const nar_dir = try cwd.openDir(io, paths.weft_nix_nar, .{});
     defer nar_dir.close(io);
@@ -439,10 +436,10 @@ pub fn install_nar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
     } else if (std.mem.eql(u8, narinfo.compression, "none") or narinfo.compression.len == 0)
         try NarUnpacker.unpack(gpa, io, tmp_path, &file_reader.interface)
     else {
-        l.err("unsupported compression '{s}' for {s}", .{ narinfo.compression, pkg_id });
+        log(.nix, .err, "unsupported compression '{s}' for {s}", .{ narinfo.compression, pkg_id });
         return error.UnsupportedCompression;
     }
 
     try std.Io.Dir.renameAbsolute(tmp_path, pkg_store_path, io);
-    l.info("installed {s}", .{pkg_id});
+    log(.nix, .info, "installed {s}", .{pkg_id});
 }

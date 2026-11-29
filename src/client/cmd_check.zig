@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const ClientInstall = @import("ClientInstall.zig");
@@ -72,20 +72,19 @@ pub fn run(
     project: Project,
     inst: ?*const ClientInstall,
 ) !void {
-    const l = log(.check);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const config = project.get_config_leaky(alloc, io) catch |err| {
-        l.err("failed to parse weft/weft.zon: {s}", .{@errorName(err)});
+        log(.check, .err, "failed to parse weft/weft.zon: {s}", .{@errorName(err)});
         return error.InvalidConfig;
     };
 
     var errors: usize = 0;
 
     if (!Step.is_valid_name(config.workspace)) {
-        l.err("workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{config.workspace});
+        log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{config.workspace});
         errors += 1;
     }
 
@@ -93,17 +92,17 @@ pub fn run(
     for (sources, 0..) |s1, idx|
         for (sources[idx + 1 ..]) |s2|
             if (std.mem.eql(u8, s1.@"0", s2.@"0")) {
-                l.err("duplicate source name found: '{s}'", .{s1.@"0"});
+                log(.check, .err, "duplicate source name found: '{s}'", .{s1.@"0"});
                 errors += 1;
             };
 
     for (sources) |src_entry| {
         if (!is_valid_relative_path(src_entry.@"1")) {
-            l.err("source '{s}' path '{s}' must be relative (cannot start with '.' or '/')", .{ src_entry.@"0", src_entry.@"1" });
+            log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '.' or '/')", .{ src_entry.@"0", src_entry.@"1" });
             errors += 1;
         }
         project.dir.access(io, src_entry.@"1", .{}) catch |err| {
-            l.err("source '{s}' at '{s}': {any}", .{ src_entry.@"0", src_entry.@"1", err });
+            log(.check, .err, "source '{s}' at '{s}': {any}", .{ src_entry.@"0", src_entry.@"1", err });
             errors += 1;
         };
     }
@@ -111,14 +110,14 @@ pub fn run(
     for (config.environments.items, 0..) |e1, idx|
         for (config.environments.items[idx + 1 ..]) |e2|
             if (std.mem.eql(u8, e1.name, e2.name)) {
-                l.err("duplicate environment name found: '{s}'", .{e1.name});
+                log(.check, .err, "duplicate environment name found: '{s}'", .{e1.name});
                 errors += 1;
             };
 
     for (config.remotes.items, 0..) |r1, idx|
         for (config.remotes.items[idx + 1 ..]) |r2|
             if (std.mem.eql(u8, r1.name, r2.name)) {
-                l.err("duplicate remote name found: '{s}'", .{r1.name});
+                log(.check, .err, "duplicate remote name found: '{s}'", .{r1.name});
                 errors += 1;
             };
 
@@ -133,7 +132,7 @@ pub fn run(
                 if (cfg.remotes.get(r.name)) |addr|
                     break :blk addr;
 
-            l.warn("remote '{s}': address is not specified in weft.zon and not configured in client.zon", .{r.name});
+            log(.check, .warn, "remote '{s}': address is not specified in weft.zon and not configured in client.zon", .{r.name});
             break :blk null;
         };
 
@@ -150,12 +149,12 @@ pub fn run(
                         if (try project.locate_script(alloc, io, script_name)) |sp| {
                             alloc.free(sp);
                         } else if (project.dir.access(io, script_name, .{})) |_| {} else |_| {
-                            l.err("remote '{s}': connection script '{s}' not found in client config, weft/, or project directory", .{ r.name, script_name });
+                            log(.check, .err, "remote '{s}': connection script '{s}' not found in client config, weft/, or project directory", .{ r.name, script_name });
                             errors += 1;
                         }
                     }
                 } else {
-                    l.err("remote '{s}': command is empty after '{c}'", .{ r.name, addr[0] });
+                    log(.check, .err, "remote '{s}': command is empty after '{c}'", .{ r.name, addr[0] });
                     errors += 1;
                 }
             };
@@ -164,7 +163,7 @@ pub fn run(
     for (config.pipelines.items, 0..) |p1, idx|
         for (config.pipelines.items[idx + 1 ..]) |p2|
             if (std.mem.eql(u8, p1.name, p2.name)) {
-                l.err("duplicate pipeline name found: '{s}'", .{p1.name});
+                log(.check, .err, "duplicate pipeline name found: '{s}'", .{p1.name});
                 errors += 1;
             };
 
@@ -175,7 +174,7 @@ pub fn run(
             for (p1_outs) |out1| {
                 for (p2_outs) |out2| {
                     if (std.mem.eql(u8, out1, out2)) {
-                        l.err("pipelines '{s}' and '{s}' both produce output '{s}'", .{ p1.name, p2.name, out1 });
+                        log(.check, .err, "pipelines '{s}' and '{s}' both produce output '{s}'", .{ p1.name, p2.name, out1 });
                         errors += 1;
                     }
                 }
@@ -188,7 +187,7 @@ pub fn run(
 
     for (config.pipelines.items) |pipeline| {
         if (!Step.is_valid_name(pipeline.name)) {
-            l.err("pipeline name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{pipeline.name});
+            log(.check, .err, "pipeline name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{pipeline.name});
             errors += 1;
         }
 
@@ -200,7 +199,7 @@ pub fn run(
                     if (std.mem.eql(u8, src_entry.@"0", req_src))
                         break;
                 } else {
-                    l.err("pipeline '{s}': input '{s}' references source '{s}' not defined in .sources", .{
+                    log(.check, .err, "pipeline '{s}': input '{s}' references source '{s}' not defined in .sources", .{
                         pipeline.name,
                         raw_input,
                         req_src,
@@ -218,7 +217,7 @@ pub fn run(
                 } else false;
 
                 if (!produced) {
-                    l.err("pipeline '{s}': input '{s}' is not produced by any pipeline", .{
+                    log(.check, .err, "pipeline '{s}': input '{s}' is not produced by any pipeline", .{
                         pipeline.name,
                         raw_input,
                     });
@@ -229,7 +228,7 @@ pub fn run(
 
         cycle_stack.clearRetainingCapacity();
         if (check_cycle(alloc, config, pipeline, &cycle_stack)) {
-            l.err("pipeline '{s}': cyclic dependency detected", .{pipeline.name});
+            log(.check, .err, "pipeline '{s}': cyclic dependency detected", .{pipeline.name});
             errors += 1;
         }
 
@@ -241,7 +240,7 @@ pub fn run(
                 } else false;
 
                 if (!found) {
-                    l.err("pipeline '{s}': .on group '{s}' does not match any remote group", .{ pipeline.name, target });
+                    log(.check, .err, "pipeline '{s}': .on group '{s}' does not match any remote group", .{ pipeline.name, target });
                     errors += 1;
                 }
             }
@@ -252,14 +251,14 @@ pub fn run(
                 if (std.mem.eql(u8, e.name, env_name))
                     break;
             } else {
-                l.err("pipeline '{s}': referenced environment '{s}' not defined in .environments", .{ pipeline.name, env_name });
+                log(.check, .err, "pipeline '{s}': referenced environment '{s}' not defined in .environments", .{ pipeline.name, env_name });
                 errors += 1;
             }
         }
 
         for (pipeline.keep.items) |k| {
             if (!is_valid_relative_path(k.@"1")) {
-                l.err("pipeline '{s}': .keep path '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, k.@"1" });
+                log(.check, .err, "pipeline '{s}': .keep path '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, k.@"1" });
                 errors += 1;
             }
         }
@@ -267,11 +266,11 @@ pub fn run(
         for (pipeline.tune.io.mount) |m| {
             const target, const mode, const source = m;
             if (!is_valid_mount_path(target)) {
-                l.err("pipeline '{s}': .mount target '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, target });
+                log(.check, .err, "pipeline '{s}': .mount target '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, target });
                 errors += 1;
             }
             if (mode != .tmpfs and !is_valid_mount_path(source)) {
-                l.err("pipeline '{s}': .mount source '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, source });
+                log(.check, .err, "pipeline '{s}': .mount source '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, source });
                 errors += 1;
             }
         }
@@ -282,10 +281,10 @@ pub fn run(
             switch (p_run) {
                 .script => |script_str| {
                     if (script_str.len == 0) {
-                        l.err("pipeline '{s}': .run.script cannot be empty", .{pipeline.name});
+                        log(.check, .err, "pipeline '{s}': .run.script cannot be empty", .{pipeline.name});
                         errors += 1;
                     } else if (!std.mem.startsWith(u8, script_str, "#!")) {
-                        l.err("pipeline '{s}': .run.script must start with a '#!' shebang", .{pipeline.name});
+                        log(.check, .err, "pipeline '{s}': .run.script must start with a '#!' shebang", .{pipeline.name});
                         errors += 1;
                     }
                 },
@@ -294,7 +293,7 @@ pub fn run(
                     if (try project.locate_script(alloc, io, custom)) |sp| {
                         defer alloc.free(sp);
                         var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
-                            l.err("pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
+                            log(.check, .err, "pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
                             errors += 1;
                             continue;
                         };
@@ -303,9 +302,9 @@ pub fn run(
                         var header: [2]u8 = undefined;
                         _ = file.readPositionalAll(io, &header, 0) catch 0;
                         if (!std.mem.eql(u8, &header, "#!"))
-                            l.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
+                            log(.check, .warn, "pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
                     } else {
-                        l.err("custom script '{s}' not found in weft/ for pipeline '{s}'", .{ custom, pipeline.name });
+                        log(.check, .err, "custom script '{s}' not found in weft/ for pipeline '{s}'", .{ custom, pipeline.name });
                         errors += 1;
                     }
                 },
@@ -314,7 +313,7 @@ pub fn run(
             if (try project.locate_script(alloc, io, pipeline.name)) |sp| {
                 defer alloc.free(sp);
                 var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
-                    l.err("pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
+                    log(.check, .err, "pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
                     errors += 1;
                     continue;
                 };
@@ -323,9 +322,9 @@ pub fn run(
                 var header: [2]u8 = undefined;
                 _ = file.readPositionalAll(io, &header, 0) catch 0;
                 if (!std.mem.eql(u8, &header, "#!"))
-                    l.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
+                    log(.check, .warn, "pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
             } else {
-                l.err("no script found in weft/ matching pipeline '{s}' or '{s}.*'", .{ pipeline.name, pipeline.name });
+                log(.check, .err, "no script found in weft/ matching pipeline '{s}' or '{s}.*'", .{ pipeline.name, pipeline.name });
                 errors += 1;
             }
         };

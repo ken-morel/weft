@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const ClientInstall = @import("ClientInstall.zig");
 const Project = @import("Project.zig");
@@ -17,7 +17,6 @@ pub fn spawn(
     deployment_spec: ?[]const u8,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.spawn);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -26,12 +25,12 @@ pub fn spawn(
 
     const dep_id = if (deployment_spec) |dep_str|
         project.find_deployment_id(io, dep_str) catch |err| {
-            l.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
+            log(.spawn, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
         try project.latest_deployment_id(io) orelse {
-            l.err("no deployments found in weft/do", .{});
+            log(.spawn, .err, "no deployments found in weft/do", .{});
             return error.NoDeployments;
         };
 

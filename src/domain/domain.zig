@@ -1,6 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const log = @import("log.zig").log;
+
 pub const read_only_user_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
     @fromBackingInt(@intCast(@as(u32, std.os.linux.S.IRUSR | std.os.linux.S.IWUSR)))
 else
@@ -59,10 +61,9 @@ pub fn spawn_detach(io: std.Io, spawn_options: std.process.SpawnOptions) !void {
 }
 
 pub fn chown(parent: std.Io.Dir, sub_path: [:0]const u8, uid: u32, gid: u32) !void {
-    const log = std.log.scoped(.domain_chown);
     const errno = std.os.linux.errno(std.os.linux.fchownat(parent.handle, sub_path.ptr, uid, gid, 0));
     if (errno != .SUCCESS) {
-        log.err("Chown on {s} to {d}:{d} failed with errno {any}", .{ sub_path, uid, gid, errno });
+        log(.domain_chown, .err, "Chown on {s} to {d}:{d} failed with errno {any}", .{ sub_path, uid, gid, errno });
         return error.ChownFailed;
     }
 }

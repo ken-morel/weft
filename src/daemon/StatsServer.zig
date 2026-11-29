@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const Monitor = @import("../util/Monitor.zig");
@@ -83,11 +83,10 @@ pub fn iterator(self: *const @This()) StatsIterator {
 }
 
 pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io.Timestamp) !void {
-    const l = log(.stats_server);
     try self.lock.lock(self.io);
     defer self.lock.unlock(self.io);
 
-    l.info("new listener connected, catchup from timestamp {d}", .{timestamp.nanoseconds});
+    log(.stats_server, .info, "new listener connected, catchup from timestamp {d}", .{timestamp.nanoseconds});
 
     var last_time = timestamp;
     const hist_buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
@@ -104,12 +103,12 @@ pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io
         var w_buf: [256]u8 = undefined;
         var w = stream.writer(self.io, &w_buf);
         w.interface.writeAll(hw.buffered()) catch |err| {
-            l.err("send catchup error: {any}", .{err});
+            log(.stats_server, .err, "send catchup error: {any}", .{err});
             stream.close(self.io);
             return;
         };
         w.interface.flush() catch |err| {
-            l.err("flush catchup error: {any}", .{err});
+            log(.stats_server, .err, "flush catchup error: {any}", .{err});
             stream.close(self.io);
             return;
         };
@@ -117,7 +116,7 @@ pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io
         catchup_count += 1;
     }
 
-    l.info("sent {d} catchup samples to listener", .{catchup_count});
+    log(.stats_server, .info, "sent {d} catchup samples to listener", .{catchup_count});
 
     if (catchup_count == 0) {
         if (self.monitor.fetch(self.gpa, self.io)) |stats| {
@@ -135,7 +134,7 @@ pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io
                 last_time = stats.time;
             } else |_| {}
         } else |err| {
-            l.err("initial fetch error: {any}", .{err});
+            log(.stats_server, .err, "initial fetch error: {any}", .{err});
         }
     }
 
@@ -146,13 +145,12 @@ pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io
 }
 
 pub fn run(self: *@This()) error{Canceled}!void {
-    const l = log(.stats_server);
     while (true) {
         self._run() catch |err| {
             if (err == error.Canceled)
                 return error.Canceled
             else {
-                l.err("run error: {any}", .{err});
+                log(.stats_server, .err, "run error: {any}", .{err});
                 if (@errorReturnTrace()) |trace|
                     std.debug.dumpErrorReturnTrace(trace);
             }
@@ -161,14 +159,13 @@ pub fn run(self: *@This()) error{Canceled}!void {
 }
 
 fn _run(self: *@This()) !void {
-    const l = log(.stats_server);
-    l.info("started background sampling loop", .{});
+    log(.stats_server, .info, "started background sampling loop", .{});
     const buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
     defer self.gpa.free(buffer);
 
     while (true) {
         const stats = self.monitor.fetch(self.gpa, self.io) catch |err| {
-            l.err("fetch error: {any}", .{err});
+            log(.stats_server, .err, "fetch error: {any}", .{err});
             try std.Io.sleep(self.io, .fromSeconds(2), .awake);
             continue;
         };
@@ -190,7 +187,7 @@ fn _run(self: *@This()) !void {
                 if (serialized_len == 0) {
                     var writer: std.Io.Writer = .fixed(buffer);
                     zoto.serialize(&writer, Monitor.Stats, stats, .{ .header = true }) catch |err| {
-                        l.err("serialize error: {any}", .{err});
+                        log(.stats_server, .err, "serialize error: {any}", .{err});
                         break;
                     };
                     serialized_len = writer.buffered().len;
@@ -200,18 +197,18 @@ fn _run(self: *@This()) !void {
                 var w_buf: [256]u8 = undefined;
                 var w = listener.stream.writer(self.io, &w_buf);
                 w.interface.writeAll(buffer[0..serialized_len]) catch |err| {
-                    l.err("send live stat error: {any}", .{err});
+                    log(.stats_server, .err, "send live stat error: {any}", .{err});
                     send_failed = true;
                 };
                 if (!send_failed) {
                     w.interface.flush() catch |err| {
-                        l.err("flush live stat error: {any}", .{err});
+                        log(.stats_server, .err, "flush live stat error: {any}", .{err});
                         send_failed = true;
                     };
                 }
 
                 if (send_failed) {
-                    l.info("listener disconnected, removing", .{});
+                    log(.stats_server, .info, "listener disconnected, removing", .{});
                     listener.stream.close(self.io);
                     _ = self.listeners.swapRemove(idx);
                 } else {

@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
@@ -107,9 +107,8 @@ pub fn path(
     project: Project,
     source: []const u8,
 ) !void {
-    const l = log(.cache);
     const target = parse_target(source) catch |err| {
-        l.err("invalid cache target '{s}': expected <remote> or <remote>.<cache>", .{source});
+        log(.cache, .err, "invalid cache target '{s}': expected <remote> or <remote>.<cache>", .{source});
         return err;
     };
 
@@ -129,19 +128,18 @@ pub fn pull(
     source: []const u8,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.cache);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const target = parse_target(source) catch |err| {
-        l.err("invalid cache target '{s}': expected <remote> or <remote>.<cache>", .{source});
+        log(.cache, .err, "invalid cache target '{s}': expected <remote> or <remote>.<cache>", .{source});
         return err;
     };
 
     const remotes = try client_remote.resolve_remotes_leaky(gpa, alloc, io, config, inst, project);
     const remote = find_remote(remotes, target.remote) orelse {
-        l.err("remote '{s}' not found", .{target.remote});
+        log(.cache, .err, "remote '{s}' not found", .{target.remote});
         return error.InvalidRemote;
     };
 
@@ -150,7 +148,7 @@ pub fn pull(
     else caches: {
         const cfg_caches = try get_config_caches(alloc, config);
         if (cfg_caches.len == 0) {
-            l.warn("no caches configured for workspace '{s}'", .{config.workspace});
+            log(.cache, .warn, "no caches configured for workspace '{s}'", .{config.workspace});
             return;
         } else break :caches cfg_caches;
     };
@@ -183,7 +181,7 @@ pub fn pull(
             inst.config.decompress,
         ) catch |err| {
             if (err == error.FileNotFound or err == error.ArtifactNotFound) {
-                l.err("cache '{s}' not found on remote '{s}'", .{ cache_name, target.remote });
+                log(.cache, .err, "cache '{s}' not found on remote '{s}'", .{ cache_name, target.remote });
                 return error.CacheNotFound;
             } else return err;
         };
@@ -204,19 +202,18 @@ pub fn push(
     dest: ?[]const u8,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.cache);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const src = parse_target(source) catch |err| {
-        l.err("invalid source target '{s}': expected <remote> or <remote>.<cache>", .{source});
+        log(.cache, .err, "invalid source target '{s}': expected <remote> or <remote>.<cache>", .{source});
         return err;
     };
 
     const dst = if (dest) |d|
         parse_target(d) catch |err| {
-            l.err("invalid destination target '{s}': expected <remote> or <remote>.<cache>", .{d});
+            log(.cache, .err, "invalid destination target '{s}': expected <remote> or <remote>.<cache>", .{d});
             return err;
         }
     else
@@ -227,12 +224,12 @@ pub fn push(
 
     const remotes = try client_remote.resolve_remotes_leaky(gpa, alloc, io, config, inst, project);
     const dst_remote = find_remote(remotes, dst.remote) orelse {
-        l.err("destination remote '{s}' not found", .{dst.remote});
+        log(.cache, .err, "destination remote '{s}' not found", .{dst.remote});
         return error.InvalidRemote;
     };
 
     if (src.cache == null and dst.cache != null) {
-        l.err("cannot push all caches from '{s}' to a single cache name '{s}'", .{ src.remote, dst.cache orelse unreachable });
+        log(.cache, .err, "cannot push all caches from '{s}' to a single cache name '{s}'", .{ src.remote, dst.cache orelse unreachable });
         return error.InvalidTarget;
     }
 
@@ -243,7 +240,7 @@ pub fn push(
             src_cache_name;
 
         if (!try local_cache_exists(io, project, alloc, src.remote, src_cache_name)) {
-            l.err("local cache '{s}.{s}' not found", .{ src.remote, src_cache_name });
+            log(.cache, .err, "local cache '{s}.{s}' not found", .{ src.remote, src_cache_name });
             return error.CacheNotFound;
         }
 
@@ -279,7 +276,7 @@ pub fn push(
     } else {
         const local_caches = try get_local_caches(alloc, io, project, src.remote);
         if (local_caches.len == 0) {
-            l.err("no local caches found for remote '{s}'", .{src.remote});
+            log(.cache, .err, "no local caches found for remote '{s}'", .{src.remote});
             return error.CacheNotFound;
         }
 

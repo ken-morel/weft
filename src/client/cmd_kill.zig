@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Weft = @import("../domain/Weft.zig");
 const Client = @import("Client.zig");
@@ -20,7 +20,6 @@ pub fn run(
     deployment_spec: ?[]const u8,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.kill);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -36,7 +35,7 @@ pub fn run(
         try .parse(deployment_spec orelse unreachable);
 
     const deployment = project.load_deployment_leaky(gpa, alloc, io, dep_id) catch |err| {
-        l.err("failed to load deployment: {any}", .{err});
+        log(.kill, .err, "failed to load deployment: {any}", .{err});
         return err;
     };
 
@@ -50,7 +49,7 @@ pub fn run(
             if (std.mem.eql(u8, art.pipeline, step.pipeline))
                 break art.remote;
         } else {
-            l.err("Could not find where pipeline {s} did run", .{step.pipeline});
+            log(.kill, .err, "Could not find where pipeline {s} did run", .{step.pipeline});
             return error.TaskRemoteNotFound;
         }
     else
@@ -61,7 +60,7 @@ pub fn run(
         if (std.mem.eql(u8, r.name, remote_name))
             break r;
     } else {
-        l.err("remote '{s}' not configured", .{remote_name});
+        log(.kill, .err, "remote '{s}' not configured", .{remote_name});
         return error.RemoteNotFound;
     };
 
@@ -69,7 +68,7 @@ pub fn run(
     defer clients.destroy(io);
 
     const managed = clients.connect_blocking(io, remote.address) catch |err| {
-        l.err("could not reach remote '{s}': {any}", .{ remote_name, err });
+        log(.kill, .err, "could not reach remote '{s}': {any}", .{ remote_name, err });
         return err;
     };
     defer managed.release(io);
@@ -84,7 +83,7 @@ pub fn run(
     });
 
     _ = try client.conn.recv_object(alloc, proto.R(proto.task.kill.Res)) catch |err| {
-        l.err("remote failed to kill task: {any}", .{err});
+        log(.kill, .err, "remote failed to kill task: {any}", .{err});
         return err;
     };
 }

@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
@@ -21,14 +21,13 @@ const handlers = struct {
 };
 
 pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
-    const l = log(.client_server);
     defer permits.post(daemon.io);
     errdefer stream.close(daemon.io);
 
     _run(daemon, stream) catch |err| {
         if (err == error.ReAssigned or err == error.EndOfStream)
             return;
-        l.err("worker error: {any}", .{err});
+        log(.client_server, .err, "worker error: {any}", .{err});
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace);
     };
@@ -37,7 +36,6 @@ pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.St
 }
 
 fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
-    const l = log(.client_server);
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -68,14 +66,14 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
 
         const t_start = std.Io.Clock.now(.real, daemon.io);
         if (request != .task_poll)
-            l.debug("request: {any}", .{request});
+            log(.client_server, .debug, "request: {any}", .{request});
 
         switch (request) {
             .artifact_push => {
                 const res = handlers.artifact.push(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("artifact_push failed: {any}", .{err});
+                    log(.client_server, .err, "artifact_push failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -84,7 +82,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.task.spawn(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("task_spawn failed: {any}", .{err});
+                    log(.client_server, .err, "task_spawn failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -93,7 +91,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.artifact.pull(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("artifact_pull failed: {any}", .{err});
+                    log(.client_server, .err, "artifact_pull failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -102,7 +100,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.task.poll(daemon, &conn, response_buf) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("task_poll failed: {any}", .{err});
+                    log(.client_server, .err, "task_poll failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -111,7 +109,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.artifact.has(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("artifact_has failed: {any}", .{err});
+                    log(.client_server, .err, "artifact_has failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -120,7 +118,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.cache.push(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("cache_push failed: {any}", .{err});
+                    log(.client_server, .err, "cache_push failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -129,7 +127,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.cache.pull(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("cache_pull failed: {any}", .{err});
+                    log(.client_server, .err, "cache_pull failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -138,7 +136,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.cache.has(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("cache_has failed: {any}", .{err});
+                    log(.client_server, .err, "cache_has failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -152,7 +150,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 const res = handlers.task.kill(daemon, &conn) catch |err| err: {
                     if (@errorReturnTrace()) |trace|
                         std.debug.dumpErrorReturnTrace(trace);
-                    l.err("task_kill failed: {any}", .{err});
+                    log(.client_server, .err, "task_kill failed: {any}", .{err});
                     break :err err;
                 };
                 try conn.send_object(response_buf, @TypeOf(res), res);
@@ -160,7 +158,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             _ => {
                 const hash = request.hash();
                 const req = request.req();
-                l.err("Received invalid {any} request with hash {d}", .{ req, hash });
+                log(.client_server, .err, "Received invalid {any} request with hash {d}", .{ req, hash });
                 return error.ProtocolMismatch;
             },
         }
@@ -170,7 +168,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             const dur = t_start.durationTo(t_end);
             var dur_buf: [32]u8 = undefined;
             if (request != .task_poll)
-                l.info("{s} handled in {s}", .{ @tagName(request), format_duration(&dur_buf, dur.nanoseconds) });
+                log(.client_server, .info, "{s} handled in {s}", .{ @tagName(request), format_duration(&dur_buf, dur.nanoseconds) });
         }
     }
 }

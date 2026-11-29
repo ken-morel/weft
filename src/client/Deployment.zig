@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
@@ -138,14 +138,13 @@ pub fn next_step(self: @This(), term: *Term) !?Step {
         break switch (try self.resolve_step(term, target.pipeline, 0)) {
             .waits, .running => continue :target,
             .needs => |n| blk: {
-                const l = log(.next_step);
                 const needed = self.config.get_pipeline(n) orelse return error.InvalidPipeline;
                 const r = self.config.find_remote(target.remote) orelse {
-                    l.err("remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
+                    log(.next_step, .err, "remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
                     return error.InvalidRemote;
                 };
                 if (!needed.matches_remote(r)) {
-                    l.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
+                    log(.next_step, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
                     return error.InvalidRemote;
                 }
 
@@ -180,7 +179,6 @@ pub const StepStatus = union(enum) {
 const resolve_pipeline_max_depth: u16 = 100;
 
 pub fn resolve_step(self: @This(), term: *Term, pipeline_name: []const u8, depth: u16) !StepStatus {
-    const l = log(.pipeline_resolve);
     if (depth >= resolve_pipeline_max_depth)
         return error.CyclicPipeline;
     const pipeline = self.config.get_pipeline(pipeline_name) orelse return error.InvalidPipeline;
@@ -203,7 +201,7 @@ pub fn resolve_step(self: @This(), term: *Term, pipeline_name: []const u8, depth
         if (Weft.is_source_artifact(in))
             continue :input;
         const producer = self.config.get_producer(in) orelse {
-            l.err("Pipeline {s} has input {s} not provided by any other pipeline", .{ pipeline_name, in });
+            log(.pipeline_resolve, .err, "Pipeline {s} has input {s} not provided by any other pipeline", .{ pipeline_name, in });
 
             return error.InvalidInput;
         };

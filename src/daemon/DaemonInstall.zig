@@ -1,10 +1,10 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 const ClientInstall = @import("../client/ClientInstall.zig");
 const Deployment = @import("../client/Deployment.zig");
 const domain = @import("../domain/domain.zig");
 const read_only_user_permissions = domain.read_only_user_permissions;
+const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const zoton = @import("../util/zoton.zig");
@@ -69,7 +69,7 @@ pub const Config = struct {
             else if (std.fmt.parseInt(u16, part, 10) catch null) |p|
                 cfg.port = p
             else {
-                log(.config).err(
+                log(.config, .err,
                     "unknown template component '{s}'. Valid isolates: kvm, lxc, vz. Valid scales: atomic, tiny, small, large. Or a valid u16 port number",
                     .{part},
                 );
@@ -163,19 +163,17 @@ pub const InitSystem = enum {
         _ = try _do(io, cmd);
     }
     pub fn _do(io: std.Io, cmd: []const []const u8) !std.process.Child.Term {
-        const l = log(.init_system_manager);
         var child = try std.process.spawn(io, .{
             .argv = cmd,
         });
         const term = try child.wait(io);
         if (term != .exited or term.exited != 0) {
-            l.err("Error spawning task: {any}", .{term});
+            log(.init_system_manager, .err, "Error spawning task: {any}", .{term});
             return error.CallFailed;
         }
         return term;
     }
     pub fn setup_weft_svc(self: @This(), io: std.Io) !void {
-        const l = log(.init_system);
         const cwd: std.Io.Dir = .cwd();
         switch (self) {
             .systemd => {
@@ -209,7 +207,7 @@ pub const InitSystem = enum {
                 _ = try _do(io, &.{ "systemctl", "restart", "weft.service" });
             },
             .runit => {
-                l.info("Creating sv folder", .{});
+                log(.init_system, .info, "Creating sv folder", .{});
                 try cwd.createDirPath(io, "/etc/sv/weft");
                 try cwd.writeFile(io, .{ .data =
                     \\#!/usr/bin/sh
@@ -271,19 +269,18 @@ pub const InitSystem = enum {
 };
 
 pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void {
-    const l = log(.daemon_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const cwd = std.Io.Dir.cwd();
 
     const pid1: InitSystem = try InitSystem.detect(io) orelse {
-        l.err("No supported init system found", .{});
+        log(.daemon_install, .err, "No supported init system found", .{});
         return error.NoInitSystemFound;
     };
 
     pid1.stop(io, "weft") catch |err|
-        l.info("Could not stop existing service: {any}", .{err});
+        log(.daemon_install, .info, "Could not stop existing service: {any}", .{err});
 
     install_exe: {
         const exe_path = try std.process.executablePathAlloc(io, alloc);
@@ -294,7 +291,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         break :install_exe;
     }
 
-    l.debug("installed binary to {s}", .{paths.weft_binary});
+    log(.daemon_install, .debug, "installed binary to {s}", .{paths.weft_binary});
 
     write_config: {
         var config = try Config.from_template(template);
@@ -317,7 +314,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         try config_writer.interface.flush();
 
         try config_file.replace(io);
-        l.info("wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}; scale: max_workers={d})", .{
+        log(.daemon_install, .info, "wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}; scale: max_workers={d})", .{
             paths.weft_config_file,
             config.isolate.cgroups,
             config.isolate.mount,
@@ -328,10 +325,10 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         break :write_config;
     }
     try paths.ensure_dirs(io);
-    l.info("configuring service with init system: {s}", .{@tagName(pid1)});
+    log(.daemon_install, .info, "configuring service with init system: {s}", .{@tagName(pid1)});
     try pid1.setup_weft_svc(io);
     try setup_bin(gpa, io);
-    l.info("weft daemon successfully installed and started", .{});
+    log(.daemon_install, .info, "weft daemon successfully installed and started", .{});
 }
 
 const allowed_tools =
@@ -379,7 +376,7 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
 
     var file = cwd.openFile(io, paths.weft_config_file, .{}) catch |err| {
         if (err == error.AccessDenied)
-            log(.config).err("cannot read {s}: permission denied (must be run as root)", .{paths.weft_config_file});
+            log(.config, .err, "cannot read {s}: permission denied (must be run as root)", .{paths.weft_config_file});
         return err;
     };
     defer file.close(io);
@@ -387,7 +384,7 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
     const stat = try file.stat(io);
 
     if ((stat.permissions.toMode() & 0o777) != read_only_user_permissions.toMode()) {
-        log(.config).err("{s} has insecure permissions, must be 0600", .{paths.weft_config_file});
+        log(.config, .err, "{s} has insecure permissions, must be 0600", .{paths.weft_config_file});
         return error.InsecurePermissions;
     }
     var buff: [4 << 10]u8 = undefined;
@@ -406,7 +403,6 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
 }
 
 pub fn get_keys(gpa: std.mem.Allocator, io: std.Io) ![][32]u8 {
-    const l = log(.load_keys);
     const file = std.Io.Dir.cwd().openFile(io, paths.weft_config_keys, .{
         .allow_directory = false,
         .follow_symlinks = false,
@@ -433,12 +429,12 @@ pub fn get_keys(gpa: std.mem.Allocator, io: std.Io) ![][32]u8 {
         if (entry.len == 0)
             continue
         else if (entry.len != 64) {
-            l.err("Invalid client key with length {d} at {s}:{d}", .{ entry.len, paths.weft_config_keys, ln });
+            log(.load_keys, .err, "Invalid client key with length {d} at {s}:{d}", .{ entry.len, paths.weft_config_keys, ln });
             continue;
         } else {
             var key: [32]u8 = undefined;
             _ = std.fmt.hexToBytes(&key, entry) catch |err| {
-                l.err("Error decoding key at {s}:{d} {any}", .{ paths.weft_config_keys, ln, err });
+                log(.load_keys, .err, "Error decoding key at {s}:{d} {any}", .{ paths.weft_config_keys, ln, err });
                 continue;
             };
             try list.append(gpa, key);

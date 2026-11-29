@@ -1,9 +1,9 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 const Deployment = @import("../client/Deployment.zig");
 const domain = @import("../domain/domain.zig");
 const DotEnv = @import("../domain/DotEnv.zig");
+const log = @import("log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Weft = @import("../domain/Weft.zig");
@@ -130,12 +130,11 @@ pub fn from_cgroup_name(name: []const u8) ?@This() {
     } };
 }
 pub fn write_spec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) !void {
-    const l = log(.task_io);
     const cwd: std.Io.Dir = .cwd();
 
     const spec_path = try gpa.print(paths.task_spec, self.id.wpd());
     defer gpa.free(spec_path);
-    l.debug("writing spec to {s}", .{spec_path}); //debug
+    log(.task_io, .debug, "writing spec to {s}", .{spec_path});
 
     var atomic = try cwd.createFileAtomic(io, spec_path, .{
         .make_path = true,
@@ -156,17 +155,15 @@ pub fn write_spec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec)
     try atomic.replace(io);
 }
 pub fn read_spec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io) !Spec {
-    const l = log(.task_io);
     const spec_path = try gpa.print(paths.task_spec, self.id.wpd());
     defer gpa.free(spec_path);
-    l.debug("reading spec from {s}", .{spec_path}); //debug
+    log(.task_io, .debug, "reading spec from {s}", .{spec_path});
     var txt: []const u8 = try std.Io.Dir.cwd().readFileAlloc(io, spec_path, ara, .limited64(Task.Spec.max_size));
     return try zoto.deserialize(ara, &txt, Task.Spec, .{ .header = true });
 }
 
 pub fn write_status(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
-    const l = log(.task_io);
-    l.debug("status -> {s}", .{@tagName(status)}); //debug
+    log(.task_io, .debug, "status -> {s}", .{@tagName(status)});
     const str = try zoto.serializeAlloc(gpa, Status, status, .{ .header = true });
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
@@ -195,8 +192,7 @@ fn read_supervisor_pid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 
 }
 
 pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
-    const l = log(.task_io);
-    l.debug("killing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment }); //debug
+    log(.task_io, .debug, "killing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
     const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TERM);
     switch (std.os.linux.errno(rc)) {
@@ -208,8 +204,7 @@ pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 }
 
 pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
-    const l = log(.task_io);
-    l.debug("freezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment }); //debug
+    log(.task_io, .debug, "freezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
     const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TSTP);
     switch (std.os.linux.errno(rc)) {
@@ -221,8 +216,7 @@ pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 }
 
 pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
-    const l = log(.task_io);
-    l.debug("unfreezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment }); //debug
+    log(.task_io, .debug, "unfreezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
     const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .CONT);
     switch (std.os.linux.errno(rc)) {
@@ -303,7 +297,6 @@ pub const TaskSiblingsIterator = struct {
 };
 
 pub fn siblings(self: *const @This(), io: std.Io, skip_self: bool) !TaskSiblingsIterator {
-    const l = log(.task_io);
     const dir = std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true }) catch |err|
         if (err == error.FileNotFound)
             return .{
@@ -315,7 +308,7 @@ pub fn siblings(self: *const @This(), io: std.Io, skip_self: bool) !TaskSiblings
         else
             return err;
 
-    l.debug("listing sibling deployments in {s}", .{paths.weft_active}); //debug
+    log(.task_io, .debug, "listing sibling deployments in {s}", .{paths.weft_active});
     return .{
         .task = self,
         .dir = dir,
@@ -416,9 +409,8 @@ pub const Spec = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const alloc = arena.allocator();
-        const l = log(.env_resolve);
         if (level > 100) {
-            l.err("Went more than 100 levels deep at '{s}' while resolving envirnment", .{env.name});
+            log(.env_resolve, .err, "Went more than 100 levels deep at '{s}' while resolving envirnment", .{env.name});
             return error.EnvCycle;
         }
 
@@ -438,7 +430,7 @@ pub const Spec = struct {
                             level + 1,
                         );
                 } else {
-                    l.err("Environment {s} uses environment {s} which doesn't exist", .{ env.name, use_name });
+                    log(.env_resolve, .err, "Environment {s} uses environment {s} which doesn't exist", .{ env.name, use_name });
                     return error.EnvironNotFound;
                 };
                 parents.appendAssumeCapacity(use);
@@ -468,7 +460,7 @@ pub const Spec = struct {
                             break :parent;
                         };
                 } else {
-                    l.err("Environment {s} requires variable {s} which couldn't be found in mode {s}", .{ env.name, name, mode });
+                    log(.env_resolve, .err, "Environment {s} requires variable {s} which couldn't be found in mode {s}", .{ env.name, name, mode });
                     return error.MissingEnviron;
                 }
             };
@@ -497,10 +489,9 @@ pub const Spec = struct {
         dotenv: DotEnv,
         script: ?[]const u8,
     ) !@This() {
-        const l = log(.task_resolve);
         if (script) |s|
             if (s.len > max_script_size) {
-                l.err("Large scripts/binaries should be imported as source artifacts", .{});
+                log(.task_resolve, .err, "Large scripts/binaries should be imported as source artifacts", .{});
                 return error.ScriptTooLarge;
             };
         const env = try resolve_env_leaky(gpa, ara, io, mode, config.environments.items, dotenv, pipeline.environ());

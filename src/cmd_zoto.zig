@@ -1,10 +1,10 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 const ClientInstall = @import("client/ClientInstall.zig");
 const Deployment = @import("client/Deployment.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
 const domain = @import("domain/domain.zig");
+const log = @import("domain/log.zig").log;
 const proto = @import("domain/proto.zig");
 const Task = @import("domain/Task.zig");
 const Weft = @import("domain/Weft.zig");
@@ -131,14 +131,13 @@ pub fn encode_from_zoton(
     type_override: ?[]const u8,
     header_override: ?bool,
 ) !void {
-    const l = log(.zoto_encode);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const meta = parse_zoton_meta(source);
     const type_name = type_override orelse meta.type_name orelse {
-        l.err("missing zoto type; add '// zoto: <type>' header or pass --type", .{});
+        log(.zoto_encode, .err, "missing zoto type; add '// zoto: <type>' header or pass --type", .{});
         return error.MissingType;
     };
     const has_header = header_override orelse meta.header orelse true;
@@ -154,7 +153,7 @@ pub fn encode_from_zoton(
         }
     }
 
-    l.err("unknown zoto type '{s}'", .{type_name});
+    log(.zoto_encode, .err, "unknown zoto type '{s}'", .{type_name});
     return error.UnknownType;
 }
 
@@ -243,7 +242,6 @@ pub fn run_edit(
     file: []const u8,
     env: *std.process.Environ.Map,
 ) !void {
-    const l = log(.zoto_edit);
     const is_stdio = std.mem.eql(u8, file, "-");
 
     const raw = try read_input(gpa, io, file);
@@ -286,11 +284,11 @@ pub fn run_edit(
         const term = try child.wait(io);
         switch (term) {
             .exited => |code| if (code != 0) {
-                l.err("editor exited with code {d}", .{code});
+                log(.zoto_edit, .err, "editor exited with code {d}", .{code});
                 return error.EditorFailed;
             },
             else => {
-                l.err("editor terminated abnormally", .{});
+                log(.zoto_edit, .err, "editor terminated abnormally", .{});
                 return error.EditorFailed;
             },
         }
@@ -308,7 +306,7 @@ pub fn run_edit(
             null,
             null,
         ) catch |err| {
-            l.err("failed to encode edited ZOTON: {any}", .{err});
+            log(.zoto_edit, .err, "failed to encode edited ZOTON: {any}", .{err});
             if (prompt_reopen(io))
                 continue
             else

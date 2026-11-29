@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
@@ -26,8 +26,7 @@ pub fn run_deployment(
     deployment: *Deployment,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.runner);
-    l.info("Running deployment {s}", .{&deployment.id.to_string()});
+    log(.runner, .info, "Running deployment {s}", .{&deployment.id.to_string()});
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -63,7 +62,7 @@ pub fn run_deployment(
     var group: std.Io.Group = .init;
     errdefer {
         view.update(io) catch {};
-        l.err("Deployment {d} failed", .{deployment.id});
+        log(.runner, .err, "Deployment {d} failed", .{deployment.id});
         group.await(io) catch {};
     }
 
@@ -81,7 +80,7 @@ pub fn run_deployment(
 
         if (view.has_error(io) and deployment.running.len == 0) {
             try deployment.save(io, project);
-            l.err("Error during deployment", .{});
+            log(.runner, .err, "Error during deployment", .{});
             try std.Io.sleep(io, .fromSeconds(5), .awake);
             try view.update(io);
             return error.DeploymentFailed;
@@ -97,7 +96,7 @@ pub fn run_deployment(
                 return error.InvalidPipeline;
 
             if (!pipeline.matches_remote(remote.*)) {
-                l.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
+                log(.runner, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
                 return error.InvalidRemote;
             }
 
@@ -406,7 +405,6 @@ pub fn run_task(
     step: Deployment.Step,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.runner);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -422,11 +420,11 @@ pub fn run_task(
         return error.InvalidPipeline;
 
     if (!pipeline.matches_remote(remote.*)) {
-        l.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
+        log(.runner, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
         return error.InvalidRemote;
     }
 
-    l.info("spawning task '{s}' on remote '{s}' (mode: {s})", .{ step.pipeline, step.remote, step.mode });
+    log(.runner, .info, "spawning task '{s}' on remote '{s}' (mode: {s})", .{ step.pipeline, step.remote, step.mode });
 
     const res_status = try deployment.resolve_step(term, step.pipeline, 0);
     const reports_need = switch (res_status) {
@@ -471,19 +469,19 @@ pub fn run_task(
         if (missing_artifact) |missing| {
             switch (res_status) {
                 .needs => |needed| {
-                    l.err("artifact '{s}' is missing; pipeline '{s}' requires pipeline '{s}' to be run first", .{ missing, step.pipeline, needed });
+                    log(.runner, .err, "artifact '{s}' is missing; pipeline '{s}' requires pipeline '{s}' to be run first", .{ missing, step.pipeline, needed });
                     return error.MissingDependency;
                 },
                 .needs_failed => |needed| {
-                    l.err("artifact '{s}' is missing; dependency pipeline '{s}' failed", .{ missing, needed });
+                    log(.runner, .err, "artifact '{s}' is missing; dependency pipeline '{s}' failed", .{ missing, needed });
                     return error.DependencyFailed;
                 },
                 .waits => |w| {
-                    l.err("artifact '{s}' is missing; dependency pipeline '{s}' is still running", .{ missing, w });
+                    log(.runner, .err, "artifact '{s}' is missing; dependency pipeline '{s}' is still running", .{ missing, w });
                     return error.DependencyRunning;
                 },
                 else => {
-                    l.err("required artifact '{s}' is missing for pipeline '{s}'", .{ missing, step.pipeline });
+                    log(.runner, .err, "required artifact '{s}' is missing for pipeline '{s}'", .{ missing, step.pipeline });
                     return error.MissingDependency;
                 },
             }
@@ -590,11 +588,11 @@ pub fn run_task(
     }
     try group.await(io);
     fetcher.await_all(io) catch |err|
-        l.warn("error waiting for artifact transfers: {any}", .{err});
+        log(.runner, .warn, "error waiting for artifact transfers: {any}", .{err});
     try view.update(io);
 
     const final_task = view.get_task(io, step.remote, step.pipeline) orelse {
-        l.err("task {s} was never registered", .{step.pipeline});
+        log(.runner, .err, "task {s} was never registered", .{step.pipeline});
         return error.DeploymentFailed;
     };
 
@@ -605,11 +603,11 @@ pub fn run_task(
         },
         .skipped => term.success("Task {s} skipped", .{step.pipeline}),
         .killed => {
-            l.err("Task {s} stopped", .{step.pipeline});
+            log(.runner, .err, "Task {s} stopped", .{step.pipeline});
             return error.DeploymentFailed;
         },
         else => {
-            l.err("Task {s} failed (status: {s})", .{ step.pipeline, @tagName(final_task.status) });
+            log(.runner, .err, "Task {s} failed (status: {s})", .{ step.pipeline, @tagName(final_task.status) });
             return error.DeploymentFailed;
         },
     }
@@ -627,7 +625,6 @@ pub fn spawn_step(
     fetcher: *Fetcher,
     step: Deployment.Step,
 ) !void {
-    const l = log(.spawn);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -637,36 +634,36 @@ pub fn spawn_step(
         return error.InvalidMode;
 
     if (!pipeline.matches_remote(remote.*)) {
-        l.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
+        log(.spawn, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
         return error.InvalidRemote;
     }
 
-    l.info("spawning task '{s}' on remote '{s}' (mode: {s})", .{ step.pipeline, step.remote, step.mode });
+    log(.spawn, .info, "spawning task '{s}' on remote '{s}' (mode: {s})", .{ step.pipeline, step.remote, step.mode });
 
     const script_content = switch (pipeline.run orelse @as(Weft.Pipeline.Run, .{ .file = pipeline.name })) {
         .script => |script_str| inline_script: {
             if (script_str.len == 0) {
-                l.err("pipeline '{s}': .run.script cannot be empty", .{pipeline.name});
+                log(.spawn, .err, "pipeline '{s}': .run.script cannot be empty", .{pipeline.name});
                 return error.EmptyScript;
             }
             if (!std.mem.startsWith(u8, script_str, "#!")) {
-                l.err("pipeline '{s}': .run.script must start with a '#!' shebang", .{pipeline.name});
+                log(.spawn, .err, "pipeline '{s}': .run.script must start with a '#!' shebang", .{pipeline.name});
                 return error.MissingShebang;
             }
             break :inline_script script_str;
         },
         .file => |script_name| file_script: {
             const script_path = try project.locate_script(gpa, io, script_name) orelse {
-                l.err("weft folder not found, cannot run pipeline {s}", .{pipeline.name});
+                log(.spawn, .err, "weft folder not found, cannot run pipeline {s}", .{pipeline.name});
                 return error.FileNotFound;
             };
             defer gpa.free(script_path);
 
             break :file_script project.dir.readFileAlloc(io, script_path, gpa, .limited(60 * 1024)) catch |err| {
                 if (err == error.FileNotFound)
-                    l.err("Script {s} does not exist, cannot run pipeline {s}", .{ script_path, pipeline.name })
+                    log(.spawn, .err, "Script {s} does not exist, cannot run pipeline {s}", .{ script_path, pipeline.name })
                 else if (err == error.FileTooBig)
-                    l.err("Script {s} exceeds 60KB limit for pipeline {s}", .{ script_path, pipeline.name });
+                    log(.spawn, .err, "Script {s} exceeds 60KB limit for pipeline {s}", .{ script_path, pipeline.name });
                 return err;
             };
         },
@@ -688,7 +685,7 @@ pub fn spawn_step(
     );
 
     if (spec.inputs.len > 0)
-        l.debug("uploading {d} input(s) for '{s}' to '{s}'", .{ spec.inputs.len, step.pipeline, step.remote });
+        log(.spawn, .debug, "uploading {d} input(s) for '{s}' to '{s}'", .{ spec.inputs.len, step.pipeline, step.remote });
     for (spec.inputs) |input|
         try fetcher.upload(io, remote, input);
 
@@ -716,7 +713,7 @@ pub fn spawn_step(
         };
 
         if (res) |_| {
-            l.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
+            log(.spawn, .debug, "task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
             try view.set_task(io, step.remote, step.pipeline, step.mode, .{ .status = .running });
         } else |err| {
             fail_step(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);

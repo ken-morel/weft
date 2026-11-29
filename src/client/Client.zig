@@ -2,6 +2,7 @@ const std = @import("std");
 
 const Project = @import("../client/Project.zig");
 const Server = @import("../daemon/Server.zig");
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Weft = @import("../domain/Weft.zig");
 pub const Connection = @import("../wire/Connection.zig");
@@ -228,14 +229,13 @@ pub const Manager = struct {
                 .ip, .stdio => break current,
             }
         } else {
-            std.log.scoped(.client_connect).err("remote address resolution is more than {d} levels deep", .{max_resolve_depth});
+            log(.client_connect, .err, "remote address resolution is more than {d} levels deep", .{max_resolve_depth});
             return error.AddressResolutionTooDeep;
         };
         return try self.connect_resolved(io, resolved, block);
     }
 
     fn resolve_provided(self: *@This(), io: std.Io, cmd: []const []const u8) !Remote.Address {
-        const l = std.log.scoped(.client_provider);
         try self.provider_lock.lock(io);
         defer self.provider_lock.unlock(io);
 
@@ -253,7 +253,7 @@ pub const Manager = struct {
             const ara = new_provider.arena.allocator();
 
             new_provider.cmd = try Remote.Address.dupe_cmd(ara, cmd);
-            l.debug("spawning address provider '{s}'", .{cmd[0]});
+            log(.client_provider, .debug, "spawning address provider '{s}'", .{cmd[0]});
             new_provider.child = try std.process.spawn(io, .{
                 .argv = new_provider.cmd,
                 .stdin = .ignore,
@@ -268,11 +268,11 @@ pub const Manager = struct {
             const line = reader.interface.takeDelimiterExclusive(
                 '\n',
             ) catch |err| {
-                l.err("address provider '{s}' did not print an address on its first line: {any}", .{ cmd[0], err });
+                log(.client_provider, .err, "address provider '{s}' did not print an address on its first line: {any}", .{ cmd[0], err });
                 return error.ProviderNoAddress;
             };
             const addr_str = std.mem.trim(u8, line, " \t\r");
-            l.debug("address provider '{s}' returned '{s}'", .{ cmd[0], addr_str });
+            log(.client_provider, .debug, "address provider '{s}' returned '{s}'", .{ cmd[0], addr_str });
 
             new_provider.resolved = try Remote.Address.resolve_leaky(ara, ara, io, addr_str, self.inst, self.project);
             try self.providers.append(self.gpa, new_provider);

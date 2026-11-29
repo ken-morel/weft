@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const ClientInstall = @import("ClientInstall.zig");
 
@@ -46,7 +46,6 @@ pub fn register(
     ssh_target: []const u8,
     maybe_pubkey: ?[]const u8,
 ) !void {
-    const l = log(.remote_register);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -59,7 +58,7 @@ pub fn register(
         break :pk try alloc.dupe(u8, &hex);
     };
 
-    l.info("registering client key on {s}...", .{target.ssh_dest});
+    log(.remote_register, .info, "registering client key on {s}...", .{target.ssh_dest});
     var reg_argv: std.ArrayList([]const u8) = .empty;
     try reg_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -76,13 +75,13 @@ pub fn register(
         .argv = reg_argv.items,
     });
     if (reg_res.term != .exited or reg_res.term.exited != 0) {
-        l.err(
+        log(.remote_register, .err,
             "remote client registration failed (exit {any}):\nstderr: {s}\nstdout: {s}",
             .{ reg_res.term, reg_res.stderr, reg_res.stdout },
         );
         return error.RemoteRegisterFailed;
     }
-    l.info("successfully registered client key on {s}", .{target.ssh_dest});
+    log(.remote_register, .info, "successfully registered client key on {s}", .{target.ssh_dest});
 }
 
 pub fn install(
@@ -92,7 +91,6 @@ pub fn install(
     ssh_target: []const u8,
     extra_args: []const []const u8,
 ) !void {
-    const l = log(.remote_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -101,7 +99,7 @@ pub fn install(
 
     const exe_path = try std.process.executablePathAlloc(io, alloc);
 
-    l.info("uploading weft binary to {s}...", .{target.ssh_dest});
+    log(.remote_install, .info, "uploading weft binary to {s}...", .{target.ssh_dest});
     const scp_dst = try alloc.print("{s}:/tmp/weft", .{target.ssh_dest});
 
     const scp_argv: []const []const u8 = if (target.port) |p|
@@ -117,11 +115,11 @@ pub fn install(
     });
     const scp_term = try scp_child.wait(io);
     if (scp_term != .exited or scp_term.exited != 0) {
-        l.err("failed to copy binary to remote (exit code {any})", .{scp_term});
+        log(.remote_install, .err, "failed to copy binary to remote (exit code {any})", .{scp_term});
         return error.ScpFailed;
     }
 
-    l.info("installing weft daemon on {s}...", .{target.ssh_dest});
+    log(.remote_install, .info, "installing weft daemon on {s}...", .{target.ssh_dest});
     var install_argv: std.ArrayList([]const u8) = .empty;
     try install_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -135,14 +133,14 @@ pub fn install(
         .argv = install_argv.items,
     });
     if (setup_res.term != .exited or setup_res.term.exited != 0) {
-        l.err(
+        log(.remote_install, .err,
             "remote setup failed (exit {any}):\nstderr: {s}\nstdout: {s}",
             .{ setup_res.term, setup_res.stderr, setup_res.stdout },
         );
         return error.RemoteInstallFailed;
     }
 
-    l.info("running daemon install on {s}...", .{target.ssh_dest});
+    log(.remote_install, .info, "running daemon install on {s}...", .{target.ssh_dest});
     var daemon_argv: std.ArrayList([]const u8) = .empty;
     try daemon_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -160,14 +158,14 @@ pub fn install(
         .argv = daemon_argv.items,
     });
     if (daemon_res.term != .exited or daemon_res.term.exited != 0) {
-        l.err(
+        log(.remote_install, .err,
             "remote installation failed (exit {any}):\nstderr: {s}\nstdout: {s}",
             .{ daemon_res.term, daemon_res.stderr, daemon_res.stdout },
         );
         return error.RemoteInstallFailed;
     }
     if (daemon_res.stdout.len > 0)
-        l.info("daemon output:\n{s}", .{daemon_res.stdout});
+        log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
 
     return try register(gpa, io, installation, ssh_target, null);
 }
