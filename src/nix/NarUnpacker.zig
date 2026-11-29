@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const log = @import("../domain/log.zig").log;
+
 fn take(reader: *std.Io.Reader, buf: []u8) ![]const u8 {
     const len = try reader.takeInt(u64, .little);
     if (len > buf.len)
@@ -24,7 +26,7 @@ fn check_name(name: []const u8) !void {
         std.mem.findAny(u8, name, &.{ '/', 0 }) != null or
         std.mem.startsWith(u8, name, "..") or std.mem.eql(u8, name, "."))
     {
-        std.log.scoped(.nix_nar).err("Invalid archive name: {s}", .{name});
+        log(.nix_nar, .err, "Invalid archive name: {s}", .{name});
         return error.InvalidArchivePath;
     }
 }

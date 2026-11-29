@@ -1,5 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
+
+const log = @import("../domain/log.zig").log;
 
 pub const n = @import("zoton.zig");
 
@@ -192,11 +193,10 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wri
 }
 
 pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, opts: Options) DeserializeError!T {
-    const l = log(.zoto);
     if (opts.header) {
         const header = try readSlice(src, 4);
         if (!std.mem.eql(u8, header, "ZOTO")) {
-            l.err("invalid zoto header for {s}", .{@typeName(T)});
+            log(.zoto, .err, "invalid zoto header for {s}", .{@typeName(T)});
             return error.InvalidHeader;
         }
     }
@@ -204,7 +204,7 @@ pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, 
     if (opts.hash) {
         const actual_hash = try readInt(src, u64);
         if (actual_hash != comptime hashType(T)) {
-            l.err("type hash mismatch for {s}: expected 0x{x:0>16}, got 0x{x:0>16}", .{
+            log(.zoto, .err, "type hash mismatch for {s}: expected 0x{x:0>16}, got 0x{x:0>16}", .{
                 @typeName(T),
                 comptime hashType(T),
                 actual_hash,
@@ -227,21 +227,19 @@ pub const DeserializeError = std.mem.Allocator.Error || error{
 };
 
 fn deserialize_error_set(src: *[]const u8, comptime E: type) DeserializeError!struct { err: E } {
-    const l = log(.zoto);
     return if (@typeInfo(E).error_set.error_names) |fields| blk: {
         const name = try deserializeValue(null, src, []const u8);
         break :blk inline for (fields) |f| {
             if (std.mem.eql(u8, name, f))
                 break .{ .err = @field(E, f) };
         } else {
-            l.err("unknown error '{s}' for {s}", .{ name, @typeName(E) });
+            log(.zoto, .err, "unknown error '{s}' for {s}", .{ name, @typeName(E) });
             break :blk error.InvalidError;
         };
     } else .{ .err = @errorFromInt(try readInt(src, u16)) };
 }
 
 fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeError!T {
-    const l = log(.zoto);
     switch (@typeInfo(T)) {
         inline .int => return try readInt(src, T),
         inline .float => |f| {
@@ -257,7 +255,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             else if (val == std.math.minInt(u8))
                 false
             else {
-                l.err("invalid bool byte 0x{x:0>2}", .{val});
+                log(.zoto, .err, "invalid bool byte 0x{x:0>2}", .{val});
                 return error.InvalidByte;
             };
         },
@@ -272,7 +270,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             else if (has_value == std.math.minInt(u8))
                 null
             else {
-                l.err("invalid optional byte 0x{x:0>2} for {s}", .{ has_value, @typeName(T) });
+                log(.zoto, .err, "invalid optional byte 0x{x:0>2} for {s}", .{ has_value, @typeName(T) });
                 return error.InvalidByte;
             };
         },
@@ -303,7 +301,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                             try deserializeValue(ara, src, f_type),
                     );
 
-            l.err("invalid union tag {d} for {s}", .{ tag_id, @typeName(T) });
+            log(.zoto, .err, "invalid union tag {d} for {s}", .{ tag_id, @typeName(T) });
             return error.InvalidUnionTag;
         },
 
@@ -328,7 +326,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                     const typed_ptr: [*]const p.child = @ptrCast(@alignCast(raw_bytes.ptr));
                     return @constCast(typed_ptr[0..len]);
                 } else {
-                    l.err("allocator required to deserialize {s}", .{@typeName(T)});
+                    log(.zoto, .err, "allocator required to deserialize {s}", .{@typeName(T)});
                     return error.AllocationRequired;
                 }
             },
@@ -346,7 +344,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                     const raw_bytes = try readSlice(src, @sizeOf(p.child));
                     return @as(*const p.child, @ptrCast(@alignCast(raw_bytes.ptr)));
                 } else {
-                    l.err("allocator required to deserialize {s}", .{@typeName(T)});
+                    log(.zoto, .err, "allocator required to deserialize {s}", .{@typeName(T)});
                     return error.AllocationRequired;
                 }
             },
@@ -371,7 +369,7 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             else if (is_payload == 0)
                 @as(T, (try deserialize_error_set(src, eu.error_set)).err)
             else {
-                l.err("invalid error_union byte 0x{x:0>2} for {s}", .{ is_payload, @typeName(T) });
+                log(.zoto, .err, "invalid error_union byte 0x{x:0>2} for {s}", .{ is_payload, @typeName(T) });
                 return error.InvalidByte;
             };
         },

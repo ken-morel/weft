@@ -1,7 +1,7 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 const Deployment = @import("../../client/Deployment.zig");
+const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
@@ -93,20 +93,19 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
 }
 
 pub fn kill(daemon: *Daemon, conn: *Connection) proto.R(proto.task.kill.Res) {
-    const l = log(.handle_task_kill);
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const req = try conn.recv_object(alloc, proto.task.kill.Req);
-    l.info("killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
+    log(.handle_task_kill, .info, "killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
         .pipeline = req.pipeline,
         .workspace = req.workspace,
     } };
     try task.kill(alloc, daemon.io);
-    l.debug("kill request complete", .{}); //debug
+    log(.handle_task_kill, .debug, "kill request complete", .{});
     return .{};
 }
 
@@ -115,7 +114,6 @@ fn _cmp_deployment_gt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
 }
 
 fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
-    const l = log(.task_retention);
     const cwd: std.Io.Dir = .cwd();
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -167,9 +165,9 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
                     continue;
 
                 const name = old_id.to_string();
-                l.debug("pruning old task dir {s}{s}", .{ task_dir_path, &name });
+                log(.task_retention, .debug, "pruning old task dir {s}{s}", .{ task_dir_path, &name });
                 parent_dir.deleteTree(io, &name) catch |err|
-                    l.warn("failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
+                    log(.task_retention, .warn, "failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
                 const link_path = try gpa.print(paths.active_link, old_task.id.wpd());
                 defer gpa.free(link_path);
                 cwd.deleteFile(io, link_path) catch {};
@@ -206,15 +204,14 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
         if (ids.items.len > keep_artifacts)
             for (ids.items[keep_artifacts..]) |old_id| {
                 const name = old_id.to_string();
-                l.debug("pruning old artifact dir {s}{s}", .{ parent_path, &name });
+                log(.task_retention, .debug, "pruning old artifact dir {s}{s}", .{ parent_path, &name });
                 parent_dir.deleteTree(io, &name) catch |err|
-                    l.warn("failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
+                    log(.task_retention, .warn, "failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
             };
     }
 }
 
 pub fn spawn(daemon: *Daemon, conn: *Connection) proto.R(proto.task.spawn.Res) {
-    const l = log(.handle_task_spawn);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -224,14 +221,14 @@ pub fn spawn(daemon: *Daemon, conn: *Connection) proto.R(proto.task.spawn.Res) {
 
     const task: Task = .{ .id = spec.id };
 
-    l.info("spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log(.handle_task_spawn, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
 
     try apply_retention(gpa, daemon.io, spec);
 
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);
     try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
-    l.debug("created task dir {s}", .{task_dir}); //debug
+    log(.handle_task_spawn, .debug, "created task dir {s}", .{task_dir});
 
     const status_path = try gpa.print(paths.task_status, task.id.wpd());
     defer gpa.free(status_path);
@@ -242,10 +239,10 @@ pub fn spawn(daemon: *Daemon, conn: *Connection) proto.R(proto.task.spawn.Res) {
     std.Io.Dir.cwd().deleteFile(daemon.io, log_path) catch {};
 
     try task.write_spec(gpa, daemon.io, spec);
-    l.debug("spec written", .{}); //debug
+    log(.handle_task_spawn, .debug, "spec written", .{});
 
     try supervisor.spawn_supervisor(gpa, daemon.io, task.id, daemon.config.isolate);
-    l.debug("supervisor spawned", .{}); //debug
+    log(.handle_task_spawn, .debug, "supervisor spawned", .{});
 
     var timeout: i16 = 60;
     return while (timeout >= 0) : (timeout -= 1)

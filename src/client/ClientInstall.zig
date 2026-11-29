@@ -6,6 +6,7 @@ const zoton = @import("../util/zoton.zig");
 const build = @import("build");
 
 const Term = @import("../domain/Term.zig");
+const log = @import("../domain/log.zig").log;
 const Weft = @import("../domain/Weft.zig");
 const Identity = @import("../wire/Identity.zig");
 const Deployment = @import("Deployment.zig");
@@ -48,7 +49,7 @@ pub fn init(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, env: *co
     };
 
     self.config = self.read_config_leaky(gpa, ara, io) catch |err| {
-        std.log.warn("failed to read config.zon: {any}", .{err});
+        log(.client_install, .warn, "failed to read config.zon: {any}", .{err});
         return err;
     };
     return self;

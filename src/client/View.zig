@@ -1,6 +1,7 @@
 const std = @import("std");
-const root = @import("root");
 
+const log_mod = @import("../domain/log.zig");
+const log = log_mod.log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const sizes = @import("../util/sizes.zig");
@@ -60,15 +61,13 @@ transfers: std.ArrayList(TransferItem) = .empty,
 mutex: std.Io.Mutex = .init,
 render_mutex: std.Io.Mutex = .init,
 dirty: std.atomic.Value(bool) = .init(false),
-prev_log_level: ?u8 = null,
+prev_log_level: ?log_mod.Level = null,
 
 pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
-    var prev_log_level: ?u8 = null;
-    if (term.is_tty and @hasDecl(root, "log_level")) {
-        const info_lvl = @backingInt(std.log.Level.info);
-        if (root.log_level.load(.monotonic) > info_lvl) {
-            prev_log_level = root.log_level.swap(info_lvl, .monotonic);
-        }
+    var prev_log_level: ?log_mod.Level = null;
+    if (term.is_tty) {
+        if (@intFromEnum(log_mod.log_level.load(.monotonic)) < @intFromEnum(log_mod.Level.info))
+            prev_log_level = log_mod.log_level.swap(.info, .monotonic);
     }
     return .{
         .gpa = gpa,
@@ -79,10 +78,8 @@ pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
 }
 
 pub fn deinit(self: *@This()) void {
-    if (self.prev_log_level) |prev| {
-        if (@hasDecl(root, "log_level"))
-            root.log_level.store(prev, .monotonic);
-    }
+    if (self.prev_log_level) |prev|
+        log_mod.log_level.store(prev, .monotonic);
     self.term.flush() catch {};
     for (self.tasks.items) |t| {
         self.gpa.free(t.remote);

@@ -1,6 +1,4 @@
 const std = @import("std");
-const log = std.log;
-const scoped = log.scoped;
 const builtin = @import("builtin");
 
 const build = @import("build");
@@ -21,10 +19,11 @@ const cmd_do = @import("client/do.zig");
 const Project = @import("client/Project.zig");
 const Remote = @import("client/Remote.zig");
 const Step = @import("client/Step.zig");
+const cmd_zoto = @import("cmd_zoto.zig");
 const clinternal = @import("daemon/clinternal.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
-const cmd_zoto = @import("cmd_zoto.zig");
+const log = @import("domain/log.zig").log;
 const proto = @import("domain/proto.zig");
 const Task = @import("domain/Task.zig");
 const Term = @import("domain/Term.zig");
@@ -37,44 +36,9 @@ const sizes = @import("util/sizes.zig");
 
 const include_daemon = builtin.target.os.tag == .linux;
 
-pub var log_level: std.atomic.Value(u8) = .init(@intFromEnum(std.log.default_level));
-
-pub fn logger(
-    comptime level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    if (@intFromEnum(level) > log_level.load(.monotonic))
-        return;
-    const io = std.Options.debug_io;
-    const prev = io.swapCancelProtection(.blocked);
-    defer _ = io.swapCancelProtection(prev);
-    var buffer: [1 << 5]u8 = undefined;
-
-    const stderr = std.debug.lockStderr(&buffer).terminal();
-    defer std.debug.unlockStderr();
-    stderr.setColor(.bright_black) catch {};
-    stderr.writer.writeAll("weft") catch {};
-    stderr.setColor(switch (level) {
-        .err => .red,
-        .warn => .yellow,
-        .info => .green,
-        .debug => .magenta,
-    }) catch {};
-    stderr.setColor(.bold) catch {};
-    stderr.setColor(.dim) catch {};
-    if (scope != .default)
-        stderr.writer.print("{any}", .{scope}) catch {};
-    stderr.writer.print(": ", .{}) catch {};
-    stderr.setColor(.reset) catch {};
-    stderr.writer.print(format ++ "\n", args) catch {};
-}
-
 pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .http_enable_ssl_key_log_file = false,
-    .logFn = logger,
 };
 
 const Argz = union(enum) {
@@ -374,7 +338,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     }
 
     const parsed = argz.parse(Argz, alloc, io, args[1..]) catch |err| {
-        log.err("failed to parse arguments: {any}; run `weft help` for help", .{err});
+        log(.default, .err, "failed to parse arguments: {any}; run `weft help` for help", .{err});
         return err;
     };
 
@@ -404,7 +368,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .register => |r| {
                 var key: [32]u8 = undefined;
                 _ = std.fmt.hexToBytes(&key, r.key) catch |err| {
-                    log.err("Invalid client public key: {any}", .{err});
+                    log(.default, .err, "Invalid client public key: {any}", .{err});
                     return err;
                 };
                 try DaemonInstall.add_key(io, key);
@@ -496,12 +460,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
             const resume_id = if (cmd.deployment) |dep_arg|
                 project.find_deployment_id(io, dep_arg) catch {
-                    log.err("deployment '{s}' not found or ambiguous", .{dep_arg});
+                    log(.default, .err, "deployment '{s}' not found or ambiguous", .{dep_arg});
                     return error.InvalidDeploymentId;
                 }
             else
                 try project.latest_deployment_id(io) orelse {
-                    log.err("no deployments found in weft/do", .{});
+                    log(.default, .err, "no deployments found in weft/do", .{});
                     return error.NoDeployments;
                 };
 
@@ -604,7 +568,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = try Project.open_leaky(alloc, io, project_dir);
 
                 const target: Step = Step.parse_target(s.step, "default") catch |e| {
-                    log.err("Invalid target: {any}: '{s}':", .{ e, s.step });
+                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, s.step });
                     return e;
                 };
 
@@ -627,7 +591,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = try Project.open_leaky(alloc, io, project_dir);
 
                 const target: Step = Step.parse_target(k.step, "default") catch |e| {
-                    log.err("Invalid target: {any}: '{s}':", .{ e, k.step });
+                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, k.step });
                     return e;
                 };
 
@@ -640,7 +604,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = try Project.open_leaky(alloc, io, project_dir);
 
                 const target: Step = Step.parse_target(l.step, "default") catch |e| {
-                    log.err("Invalid target: {any}: '{s}':", .{ e, l.step });
+                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, l.step });
                     return e;
                 };
 
@@ -691,7 +655,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                         .groups = "",
                     };
 
-                    log.err("Remote '{s}' not found", .{remote_name});
+                    log(.default, .err, "Remote '{s}' not found", .{remote_name});
                     return error.RemoteNotFound;
                 };
                 return cmd_monitor.run(
@@ -736,7 +700,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
                 const res = nix.devbox.query_package(gpa, &client, q.name) catch |err| {
                     if (err == error.PackageNotFound)
-                        log.err("package '{s}' not found on devbox", .{q.name});
+                        log(.default, .err, "package '{s}' not found on devbox", .{q.name});
                     return err;
                 };
                 defer res.deinit();
@@ -760,7 +724,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .info => |i| {
                 var size_buf: [32]u8 = undefined;
                 if (i.pkg.len < 32) {
-                    log.err("invalid package id '{s}': expected at least a 32 character hash", .{i.pkg});
+                    log(.default, .err, "invalid package id '{s}': expected at least a 32 character hash", .{i.pkg});
                     return error.InvalidHash;
                 }
                 var client: std.http.Client = .{
@@ -775,7 +739,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     i.pkg[0..32],
                 ) catch |err| {
                     if (err == error.InvalidHttpResponse)
-                        log.err("no narinfo found for '{s}' on cache.nixos.org", .{i.pkg[0..32]});
+                        log(.default, .err, "no narinfo found for '{s}' on cache.nixos.org", .{i.pkg[0..32]});
                     return err;
                 };
                 defer info.deinit(gpa);

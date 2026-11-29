@@ -1,5 +1,4 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io) !void {
     var weft_dir = try std.Io.Dir.cwd().createDirPathOpen(io, "weft", .{});

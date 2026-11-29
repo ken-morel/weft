@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
@@ -25,7 +25,6 @@ fn ensure_packages(
     pkgs: []const []const u8,
     host_env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.env);
     if (pkgs.len == 0)
         return;
 
@@ -46,7 +45,7 @@ fn ensure_packages(
     const local_remote = Remote.find(remotes, "local") orelse blk: {
         const inst_remotes = try Remote.resolve_remotes_leaky(gpa, alloc, io, null, inst, project);
         break :blk Remote.find(inst_remotes, "local") orelse {
-            l.err("local remote not configured", .{});
+            log(.env, .err, "local remote not configured", .{});
             return error.InvalidRemote;
         };
     };
@@ -67,7 +66,7 @@ fn ensure_packages(
         io,
         local_remote.address,
     ) catch |err| {
-        l.err("failed to connect to local daemon: {any}", .{err});
+        log(.env, .err, "failed to connect to local daemon: {any}", .{err});
         return err;
     };
     defer managed.release(io);
@@ -155,7 +154,6 @@ fn resolve_envs_leaky(
     mode: []const u8,
     names_spec: []const u8,
 ) !Task.Spec.Env {
-    const l = log(.env);
     var pkgs: std.ArrayList([]const u8) = .empty;
     defer pkgs.deinit(ara);
 
@@ -165,7 +163,7 @@ fn resolve_envs_leaky(
     var iter = std.mem.splitScalar(u8, names_spec, ',');
     while (iter.next()) |env_name| {
         if (env_name.len == 0) {
-            l.err("empty environment name in '{s}'", .{names_spec});
+            log(.env, .err, "empty environment name in '{s}'", .{names_spec});
             return error.InvalidArgument;
         }
 
@@ -174,7 +172,7 @@ fn resolve_envs_leaky(
         else if (config.get_environment(env_name)) |env_cfg|
             env_cfg.*
         else {
-            l.err("pipeline or environment '{s}' not found in weft/weft.zon", .{env_name});
+            log(.env, .err, "pipeline or environment '{s}' not found in weft/weft.zon", .{env_name});
             return error.EnvironNotFound;
         };
 
@@ -222,7 +220,6 @@ pub fn run(
     cmds: [][]const u8,
     host_env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.env);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -233,13 +230,13 @@ pub fn run(
         .{ "default", env_spec };
 
     if (mode.len == 0 or names_spec.len == 0) {
-        l.err("invalid environment specifier '{s}'", .{env_spec});
+        log(.env, .err, "invalid environment specifier '{s}'", .{env_spec});
         return error.InvalidArgument;
     }
 
     const config = try project.get_config_leaky(alloc, io);
     if (!config.has_mode(mode)) {
-        l.err("mode '{s}' not found in weft/weft.zon", .{mode});
+        log(.env, .err, "mode '{s}' not found in weft/weft.zon", .{mode});
         return error.InvalidMode;
     }
 
@@ -290,7 +287,7 @@ pub fn run(
     @memcpy(argv_env[1..], argv);
     argv_env[0] = "env";
 
-    l.info("running command", .{});
+    log(.env, .info, "running command", .{});
     var child = try std.process.spawn(io, .{
         .argv = argv_env,
         .stdin = .inherit,

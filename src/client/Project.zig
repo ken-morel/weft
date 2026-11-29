@@ -1,7 +1,7 @@
 const std = @import("std");
-const log = std.log.scoped;
 
 const DotEnv = @import("../domain/DotEnv.zig");
+const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoton = @import("../util/zoton.zig");
@@ -18,15 +18,14 @@ pub fn open_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() 
 }
 
 pub fn resolve_deployment_id(self: @This(), io: std.Io, spec: ?[]const u8) !Deployment.Id {
-    const l = log(.resolve_deployment);
     return if (spec) |dep_str|
         self.find_deployment_id(io, dep_str) catch |err| {
-            l.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
+            log(.resolve_deployment, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
         try self.latest_deployment_id(io) orelse {
-            l.err("no deployments found", .{});
+            log(.resolve_deployment, .err, "no deployments found", .{});
             return error.NoDeployments;
         };
 }
@@ -167,13 +166,12 @@ pub fn unique_deployment_id_chars(self: @This(), io: std.Io, dep: Deployment.Id)
 }
 
 pub fn load_deployment_leaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, id: Deployment.Id) !Deployment {
-    const l = log(.load_deployment);
     var dep_dir = try self.open_deployment_dir(io, id);
     defer dep_dir.close(io);
 
     const content = dep_dir.readFileAllocOptions(io, "deployment.zon", ara, .unlimited, .of(u8), 0) catch |err| {
         if (err == error.FileNotFound) {
-            l.err("Deployment {d} does not exist", .{id});
+            log(.load_deployment, .err, "Deployment {d} does not exist", .{id});
             return error.DeploymentNotFound;
         }
         return err;

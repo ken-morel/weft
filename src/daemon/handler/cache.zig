@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Connection = @import("../../wire/Connection.zig");
@@ -8,7 +8,6 @@ const transfer = @import("../../wire/transfer.zig");
 const Daemon = @import("../Daemon.zig");
 
 pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
-    const l = log(.handle_cache_has);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -16,7 +15,7 @@ pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
     const io = daemon.io;
 
     const req = try conn.recv_object(alloc, proto.cache.has.Req);
-    l.debug("has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
+    log(.handle_cache_has, .debug, "has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
     return if (std.Io.Dir.cwd().access(io, cache_path, .{})) |_|
@@ -28,14 +27,13 @@ pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
 }
 
 pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.pull.Res) {
-    const l = log(.handle_cache_pull);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.cache.pull.Req);
 
-    l.info("pulling cache {s}/{s}", .{ req.id.workspace, req.id.name });
+    log(.handle_cache_pull, .info, "pulling cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
     try std.Io.Dir.cwd().access(
@@ -48,14 +46,13 @@ pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.pull.Res) {
 }
 
 pub fn push(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.push.Res) {
-    const l = log(.handle_cache_push);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.cache.push.Req);
 
-    l.info("pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
+    log(.handle_cache_push, .info, "pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
     const cwd: std.Io.Dir = .cwd();
 

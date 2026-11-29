@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
@@ -107,12 +107,11 @@ fn connect(
     remote: Remote,
     from: std.Io.Timestamp,
 ) !*Client.Managed {
-    const l = log(.monitor_connect);
     var managed = clients.connect_blocking(
         io,
         remote.address,
     ) catch |err| {
-        l.err("failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
+        log(.monitor_connect, .err, "failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
         return err;
     };
     errdefer managed.release(io);
@@ -135,7 +134,6 @@ pub fn run(
     remote: Remote,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.monitor);
     var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
 
@@ -225,7 +223,7 @@ pub fn run(
             var parse_slice = slice;
             const stats = zoto.deserialize(frame_arena.allocator(), &parse_slice, Monitor.Stats, .{ .header = true, .hash = true }) catch |err| {
                 if (err == error.BufferTooSmall or err == error.EndOfStream) break;
-                l.err("failed to decode stats packet: {any}", .{err});
+                log(.monitor, .err, "failed to decode stats packet: {any}", .{err});
                 try std.Io.sleep(io, .fromSeconds(2), .real);
                 return err;
             };

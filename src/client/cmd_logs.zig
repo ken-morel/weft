@@ -1,6 +1,6 @@
 const std = @import("std");
-const log = std.log.scoped;
 
+const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
@@ -25,7 +25,6 @@ pub fn run(
     from: u64,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const l = log(.follow);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -33,7 +32,7 @@ pub fn run(
     const dep_id = try project.resolve_deployment_id(io, deployment_spec);
 
     var deployment = project.load_deployment_leaky(gpa, alloc, io, dep_id) catch |err| {
-        l.err("failed to load deployment: {any}", .{err});
+        log(.follow, .err, "failed to load deployment: {any}", .{err});
         return err;
     };
 
@@ -41,7 +40,7 @@ pub fn run(
 
     const pipeline_name = step.pipeline;
     const pipeline = deployment.config.get_pipeline(pipeline_name) orelse {
-        l.err("pipeline '{s}' not found in deployment {s}", .{ pipeline_name, &deployment.id.to_string() });
+        log(.follow, .err, "pipeline '{s}' not found in deployment {s}", .{ pipeline_name, &deployment.id.to_string() });
         return error.InvalidPipeline;
     };
 
@@ -60,7 +59,7 @@ pub fn run(
         if (std.mem.eql(u8, rem.name, remote_name))
             break rem;
     } else {
-        l.err("remote '{s}' not found", .{remote_name});
+        log(.follow, .err, "remote '{s}' not found", .{remote_name});
         return error.InvalidRemote;
     };
 
@@ -83,7 +82,7 @@ pub fn run(
         io,
         remote.address,
     ) catch |e| {
-        l.err("connection to remote '{s}' failed: {any}", .{ remote_name, e });
+        log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ remote_name, e });
         return e;
     };
     defer managed.release(io);
@@ -110,12 +109,12 @@ pub fn run(
             req_alloc,
             proto.R(proto.task.poll.Res),
         ) catch |e| {
-            l.err("failed to receive poll reply: {any}", .{e});
+            log(.follow, .err, "failed to receive poll reply: {any}", .{e});
             return e;
         };
 
         const data = res catch |e| {
-            l.err("poll error from remote: {any}", .{e});
+            log(.follow, .err, "poll error from remote: {any}", .{e});
             return e;
         };
 
@@ -152,7 +151,7 @@ pub fn run(
         ),
 
         .running, .preparing => {
-            l.err("Task still running", .{});
+            log(.follow, .err, "Task still running", .{});
             return error.TaskStillRunning;
         },
         .frozen => try stdout.writeStreamingAll(
