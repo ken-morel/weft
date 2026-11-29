@@ -12,9 +12,9 @@ pub const ArgzParseError = error{
 };
 
 fn flag_matches(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len)
-        return false;
-    return for (a, b) |ca, cb| {
+    return if (a.len != b.len)
+        false
+    else for (a, b) |ca, cb| {
         const norm_a = if (ca == '-')
             '_'
         else
@@ -51,10 +51,10 @@ pub const Args = struct {
             }
             if (!positional_only and is_flag(raw)) {
                 if (is_neg_flag(raw) or i + 1 >= raw_args.len or is_flag(raw_args[i + 1]))
-                    try args.append(gpa, .{ .toggle = .{ flag_name(raw), !is_neg_flag(raw) } })
+                    try args.append(gpa, .{ .toggle = .{ flag_name(raw) orelse unreachable, !is_neg_flag(raw) } })
                 else if (i + 1 <= raw_args.len) {
                     try args.append(gpa, .{
-                        .key_value = .{ flag_name(raw_args[i]), raw_args[i + 1] },
+                        .key_value = .{ flag_name(raw_args[i]) orelse unreachable, raw_args[i + 1] },
                     });
                     skip = true;
                 } else return ArgzParseError.ExpectedArgument;
@@ -115,14 +115,14 @@ pub const Args = struct {
             "no-",
         );
     }
-    fn flag_name(str: []const u8) []const u8 {
+    fn flag_name(str: []const u8) ?[]const u8 {
         const name = std.mem.trimStart(u8, str, "-");
         return if (is_neg_flag(str))
             name[3..]
         else if (is_flag(str))
             name
         else
-            unreachable;
+            null;
     }
 };
 
@@ -350,26 +350,28 @@ pub const SocketAddr = struct {
 pub const ExistingPath = struct {
     value: []const u8,
     pub fn argz_parse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
-        if (io) |i| {
-            std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound;
-        }
+        if (io) |i|
+            std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound
+        else
+            return error.ArgzParseNeedsIo;
+
         return .{
             .value = str,
         };
     }
 };
 
-pub fn is_hidden(comptime Parent: type, comptime name: []const u8, comptime T: type) bool {
-    if (@hasDecl(Parent, "hidden_" ++ name)) {
-        return @field(Parent, "hidden_" ++ name);
-    }
-    return comptime switch (@typeInfo(T)) {
-        .@"struct", .@"enum", .@"union", .@"opaque" => if (@hasDecl(T, "hidden"))
-            @field(T, "hidden")
-        else
-            false,
-        else => false,
-    };
+pub fn is_hidden(comptime P: type, comptime name: []const u8, comptime T: type) bool {
+    return if (@hasDecl(P, "hidden_" ++ name))
+        @field(P, "hidden_" ++ name)
+    else
+        comptime switch (@typeInfo(T)) {
+            .@"struct", .@"enum", .@"union", .@"opaque" => if (@hasDecl(T, "hidden"))
+                @field(T, "hidden")
+            else
+                false,
+            else => false,
+        };
 }
 
 pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
@@ -421,9 +423,8 @@ pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
                     out = out ++ "Usage:\n  " ++ name ++ "\n";
                 }
             }
-            if (args_doc.len > 0) {
+            if (args_doc.len > 0)
                 out = out ++ "Arguments:\n" ++ args_doc;
-            }
 
             break :blk out;
         },
