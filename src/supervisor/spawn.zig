@@ -27,13 +27,14 @@ pub fn do_spawn(
     if (std.os.linux.errno(std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS)
         return error.NoNewPrivsFailed;
 
-    const envp: [*:null]?[*:0]const u8 = try alloc.allocSentinel(?[*:0]const u8, env_map.count(), null);
+    const envp = try alloc.allocSentinel(?[*:0]const u8, env_map.count(), null);
     for (envp, env_map.keys(), env_map.values()) |*e, k, v|
         e.* = try alloc.printSentinel("{s}={s}", .{ k, v }, 0);
 
-    const exec_rc = std.os.linux.execve(try alloc.dupeSentinel(u8, entry, 0), &.{null}, envp);
+    const entry_z = try alloc.dupeSentinel(u8, entry, 0);
+    const exec_rc = std.os.linux.execve(entry_z, &.{ entry_z, null }, envp.ptr);
     const errno = std.os.linux.errno(exec_rc);
 
-    if (errno != .SUCCESS)
-        log(.supervisor_spawn, .err, "Could not execute child entry: {any}", .{errno});
+    log(.supervisor_spawn, .err, "Could not execute child entry: {any}", .{errno});
+    return error.ExecFailed;
 }

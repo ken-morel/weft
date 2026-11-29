@@ -2,14 +2,10 @@ const std = @import("std");
 
 const DaemonInstall = @import("../daemon/DaemonInstall.zig");
 const domain = @import("../domain/domain.zig");
-const spawn_detach = @import("../domain/domain.zig").spawn_detach;
 const chown = domain.chown;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
-const nix = @import("../nix/nix.zig");
-const CGroup2 = @import("../util/CGroup2.zig");
-const zoto = @import("../util/zoto.zig");
 const mount = @import("mount.zig");
 
 fn bring_up_loopback() !void {
@@ -341,7 +337,9 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             defer _ = barena.reset(.retain_capacity);
             const host_in = try balloc.printSentinel(paths.artifact, task.id.w_d(inp), 0);
             const target_in = try balloc.printSentinel("in/{s}", .{inp}, 0);
-            _ = std.os.linux.symlinkat(host_in.ptr, rootfs_dir.handle, target_in.ptr);
+            const err = std.os.linux.errno(std.os.linux.symlinkat(host_in.ptr, rootfs_dir.handle, target_in.ptr));
+            if (err != .SUCCESS and err != .EXIST)
+                return error.SymlinkFailed;
         }
 
         try rootfs_dir.createDirPath(io, "out");
@@ -349,20 +347,22 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             defer _ = barena.reset(.retain_capacity);
             const host_out = try balloc.printSentinel(paths.scratch_output, task.id.wpd_(out), 0);
             const target_out = try balloc.printSentinel("out/{s}", .{out}, 0);
-            _ = std.os.linux.symlinkat(host_out.ptr, rootfs_dir.handle, target_out.ptr);
+            const err = std.os.linux.errno(std.os.linux.symlinkat(host_out.ptr, rootfs_dir.handle, target_out.ptr));
+            if (err != .SUCCESS and err != .EXIST)
+                return error.SymlinkFailed;
         }
 
         var cwd_dir = try cwd.openDir(io, host_cwd, .{});
         defer cwd_dir.close(io);
-        const root_dir = try cwd.openDir(io, "/", .{});
-        defer root_dir.close(io);
         for (spec.keep) |k| {
             defer _ = barena.reset(.retain_capacity);
             const host_keep = try balloc.printSentinel(paths.keep, task.id.w_(k.@"0"), 0);
             const target_keep = try balloc.printSentinel("{s}", .{k.@"1"}, 0);
             if (std.fs.path.dirname(k.@"1")) |p|
                 try domain.create_dir_path_owned(io, cwd_dir, p, uid);
-            _ = std.os.linux.symlinkat(host_keep.ptr, cwd_dir.handle, target_keep.ptr);
+            const err = std.os.linux.errno(std.os.linux.symlinkat(host_keep.ptr, cwd_dir.handle, target_keep.ptr));
+            if (err != .SUCCESS and err != .EXIST)
+                return error.SymlinkFailed;
         }
         for (spec.tune.io.mount) |m| {
             defer _ = barena.reset(.retain_capacity);
@@ -372,16 +372,23 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                 cwd_dir.createDirPath(io, p) catch {};
             switch (mode) {
                 .read, .read_write => {
-                    const source_nul = try balloc.dupeSentinel(u8, source, 0);
-                    _ = std.os.linux.symlinkat(source_nul.ptr, cwd_dir.handle, target_nul.ptr);
+                    const source_nul = if (std.fs.path.isAbsolute(source))
+                        try balloc.dupeSentinel(u8, source, 0)
+                    else
+                        try balloc.printSentinel("{s}/{s}", .{ host_cwd, source }, 0);
+                    const err = std.os.linux.errno(std.os.linux.symlinkat(source_nul.ptr, cwd_dir.handle, target_nul.ptr));
+                    if (err != .SUCCESS and err != .EXIST)
+                        return error.SymlinkFailed;
                 },
                 .tmpfs => {
                     var rand: [1 << 5]u8 = undefined;
                     io.random(&rand);
                     const tmp_path = try balloc.printSentinel("/tmp/weft-tmp/{s}", .{&std.fmt.bytesToHex(rand, .lower)}, 0);
-                    cwd.createDirPath(io, "/tmp/weft-tmp") catch {};
-                    cwd.createDirPath(io, tmp_path) catch {};
-                    _ = std.os.linux.symlinkat(tmp_path.ptr, cwd_dir.handle, target_nul.ptr);
+                    try cwd.createDirPath(io, tmp_path);
+                    try chown(cwd, tmp_path, uid, uid);
+                    const err = std.os.linux.errno(std.os.linux.symlinkat(tmp_path.ptr, cwd_dir.handle, target_nul.ptr));
+                    if (err != .SUCCESS and err != .EXIST)
+                        return error.SymlinkFailed;
                 },
             }
         }
@@ -437,9 +444,12 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
 
     var status: u32 = 0;
     while (true) {
-        const done = std.os.linux.waitpid(-1, @ptrCast(&status), 0); // takes i32 for status
-        if (std.os.linux.errno(done) == .INTR)
+        const done = std.os.linux.waitpid(-1, @ptrCast(&status), 0);
+        const err = std.os.linux.errno(done);
+        if (err == .INTR)
             continue;
+        if (err != .SUCCESS)
+            return error.WaitFailed;
         log(.supervisor_init, .debug, "reaped pid {d}", .{done});
         if (done == child_pid) {
             const code: u8 = if (std.os.linux.W.IFEXITED(status))

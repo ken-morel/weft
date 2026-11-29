@@ -2,15 +2,11 @@ const std = @import("std");
 
 const DaemonInstall = @import("../daemon/DaemonInstall.zig");
 const domain = @import("../domain/domain.zig");
-const spawn_detach = @import("../domain/domain.zig").spawn_detach;
 const chown = domain.chown;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const nix = @import("../nix/nix.zig");
-const CGroup2 = @import("../util/CGroup2.zig");
-const zoto = @import("../util/zoto.zig");
-const mount = @import("mount.zig");
 
 const default_max_pids = 256;
 const max_freeze_depth = 64;
@@ -44,12 +40,6 @@ fn first_active_sibling(gpa: std.mem.Allocator, io: std.Io, task: *const Task) !
         if (try sibling.is_active(gpa, io))
             break sibling;
     } else null;
-}
-fn chown_tree(gpa: std.mem.Allocator, io: std.Io, parent: std.Io.Dir, uid: u32, gid: u32) !void {
-    try chown(parent, ".", uid, gid);
-    var walker = try parent.walk(gpa);
-    while (try walker.next(io)) |entr|
-        try chown(entr.dir, io, entr.path, uid, gid);
 }
 fn freeze_dir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
     if (depth > max_freeze_depth) {
@@ -106,8 +96,13 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         });
 
         const in_fd = std.os.linux.open(in_fifo_path.ptr, .{ .ACCMODE = .RDWR }, 0);
-        if (std.os.linux.errno(in_fd) == .SUCCESS)
-            _ = std.os.linux.dup2(@intCast(in_fd), std.posix.STDIN_FILENO);
+        if (std.os.linux.errno(in_fd) == .SUCCESS) {
+            const fd: std.os.linux.fd_t = @intCast(in_fd);
+            if (fd != std.posix.STDIN_FILENO) {
+                _ = std.os.linux.dup2(fd, std.posix.STDIN_FILENO);
+                _ = std.os.linux.close(fd);
+            }
+        }
 
         defer log_file.close(io);
         _ = std.os.linux.dup2(log_file.handle, std.posix.STDOUT_FILENO);
@@ -151,8 +146,9 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             cwd.deleteTree(
                 io,
                 artifact_path,
-            ) catch |e| if (e != error.FileNotFound)
-                return e;
+            ) catch |e|
+                if (e != error.FileNotFound)
+                    return e;
             try cwd.createDirPath(io, artifact_path);
         }
         try task.write_status(gpa, io, .done);
@@ -210,7 +206,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         }
 
         for (spec.keep) |k| {
-            const keep_host = try alloc.printSentinel(paths.keep, task.id.w_(k.@"0"), 0);
+            const keep_host = try balloc.printSentinel(paths.keep, task.id.w_(k.@"0"), 0);
             try cwd.createDirPath(io, keep_host);
             try chown(cwd, keep_host, uid, uid);
         }
@@ -382,7 +378,8 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                             log(.supervisor_supervise, .info, "received kill signal, terminating task", .{});
                             killed = true;
                             if (cgroup_mut) |*cgroup|
-                                try cgroup.kill(gpa, io)
+                                cgroup.kill(gpa, io) catch |err|
+                                    log(.supervisor_supervise, .warn, "failed to kill cgroup: {s}", .{@errorName(err)})
                             else {
                                 _ = std.os.linux.kill(-child_pid, .KILL);
                                 _ = std.os.linux.kill(child_pid, .KILL);
@@ -391,22 +388,26 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         .TSTP => {
                             log(.supervisor_supervise, .info, "received freeze signal, freezing task", .{});
                             if (cgroup_mut) |*cgroup|
-                                try cgroup.frozen_set(gpa, io, true)
+                                cgroup.frozen_set(gpa, io, true) catch |err|
+                                    log(.supervisor_supervise, .warn, "failed to freeze cgroup: {s}", .{@errorName(err)})
                             else {
                                 _ = std.os.linux.kill(-child_pid, .STOP);
                                 _ = std.os.linux.kill(child_pid, .STOP);
                             }
-                            try task.write_status(gpa, io, .frozen);
+                            task.write_status(gpa, io, .frozen) catch |err|
+                                log(.supervisor_supervise, .warn, "failed to write frozen status: {s}", .{@errorName(err)});
                         },
                         .CONT => {
                             log(.supervisor_supervise, .info, "received unfreeze signal, unfreezing task", .{});
                             if (cgroup_mut) |*cgroup|
-                                try cgroup.frozen_set(gpa, io, false)
+                                cgroup.frozen_set(gpa, io, false) catch |err|
+                                    log(.supervisor_supervise, .warn, "failed to unfreeze cgroup: {s}", .{@errorName(err)})
                             else {
                                 _ = std.os.linux.kill(-child_pid, .CONT);
                                 _ = std.os.linux.kill(child_pid, .CONT);
                             }
-                            try task.write_status(gpa, io, .running);
+                            task.write_status(gpa, io, .running) catch |err|
+                                log(.supervisor_supervise, .warn, "failed to write running status: {s}", .{@errorName(err)});
                         },
                         else => {},
                     };
@@ -426,7 +427,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                     else if (std.os.linux.W.IFSIGNALED(child_status))
                         break :term .{ .signal = std.os.linux.W.TERMSIG(child_status) }
                     else if (std.os.linux.W.IFSTOPPED(child_status))
-                        break :term .{ .stopped = std.os.linux.W.STOPSIG(child_status) }
+                        continue
                     else
                         break :term .{ .unknown = child_status };
                 }
@@ -434,7 +435,6 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         };
 
         handle_killed: {
-            // :-)
             defer switch (term) {
                 .exited => |code| log(.supervisor_supervise, .info, "task exited with code {d}", .{code}),
                 .signal => |sig| log(.supervisor_supervise, .err, "task terminated by signal {s}", .{@tagName(sig)}),
@@ -448,9 +448,14 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 try task.write_status(gpa, io, .{
                     .failed = error.TaskTimedOut,
                 });
-            } else if (term != .exited or term.exited != 0) {
-                try task.write_status(gpa, io, .{ .failed = term.exited });
-            } else break :handle_killed;
+            } else switch (term) {
+                .exited => |code| if (code != 0)
+                    try task.write_status(gpa, io, .{ .failed = code })
+                else
+                    break :handle_killed,
+                .signal => |sig| try task.write_status(gpa, io, .{ .failed = 128 + @as(u16, @truncate(@backingInt(sig))) }),
+                .stopped, .unknown => try task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }),
+            }
             return;
         }
     }
@@ -473,11 +478,12 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         cwd.deleteTree(
             io,
             artifact_path,
-        ) catch |e| if (e != error.FileNotFound)
-            return e;
+        ) catch |e|
+            if (e != error.FileNotFound)
+                return e;
 
-        const artifact_parent = try balloc.print(paths.workspace ++ "artifact/{s}/", .{ task.id.workspace, output });
-        try cwd.createDirPath(io, artifact_parent);
+        if (std.fs.path.dirname(artifact_path)) |artifact_parent|
+            try cwd.createDirPath(io, artifact_parent);
 
         try cwd.rename(out_sub, cwd, artifact_path, io);
     }
