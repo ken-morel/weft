@@ -209,7 +209,10 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
 
 - `workspace` (`[]const u8`, required): Project identifier used by remote daemons to namespace state on disk. Must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
 - `modes` (`[]const []const u8`, default `.{"default"}`): Valid execution modes accepted in `<mode>:<remote>.<pipeline>` targets and `<mode>:<item>` conditional configuration entries.
-- `sources` (optional map of `<name> = "<relative_dir>"`): When omitted or `null`, defaults to `.{ .src = "." }`.
+- `sources` (optional map of `<name> = "<spec>"`): When omitted or `null`, defaults to `.{ .src = "." }`. Each `<spec>` may be a single-line relative directory path or a multiline string where the first line is the root directory and subsequent lines are glob patterns relative to that directory (blank lines and `#` comments are ignored):
+  - Positive patterns (`src/`, `/build.zig`, `*.zig`) include matching paths; `!`-prefixed patterns (`!dist/`, `!*.log`) exclude them. Rules are evaluated in order (last match wins), and directory patterns match nested files.
+  - When at least one include pattern is present, only matched paths are included; when only exclude patterns (or no patterns) are present, everything not ignored by `.gitignore`/`.weftignore`/`.ignore` is included by default.
+  - Patterns without a `/` match at any depth; prefix with `/` or `./` to anchor to the source root (e.g. `/src`).
 - `environments` (map of `<name> = .{ ... }`, default `.{}`): Reusable package/variable bundles referenced from pipeline `.env.uses`.
 - `pipelines` (map of `<name> = .{ ... }`, default `.{}`): Task definitions.
 - `remotes` (map of `<name> = .{ ... }`, default `.{ .local = .{ .groups = "local" } }`): Target hosts.

@@ -6,7 +6,12 @@
     },
     .sources = .{
         .site = "site/",
-        .src = ".",
+        .weft =
+        \\.
+        \\/build.zig
+        \\/build.zig.zon
+        \\/src
+        ,
     },
     .environments = .{
         .bun = .{

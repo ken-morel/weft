@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Term = @import("../domain/Term.zig");
+const Glob = @import("../util/Glob.zig");
 const Walker = @import("../util/Walker.zig");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
@@ -9,12 +10,27 @@ const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const runner = @import("runner.zig");
 
+fn glob_matches_path(glob: Glob, path: []const u8, is_dir: bool) bool {
+    if (glob.match(path, is_dir))
+        return true;
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, path, i, '/')) |slash| {
+        if (glob.match(path[0..slash], true))
+            return true;
+        i = slash + 1;
+    }
+    return false;
+}
+
 pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: ClientInstall, project: Project, deployment: *Deployment) !void {
     const sources = deployment.config.get_sources();
 
     source: for (sources) |source| {
+        const name, const spec = source;
+        var source_iter = std.mem.splitScalar(u8, spec, '\n');
+        const folder = std.mem.trim(u8, source_iter.next() orelse unreachable, " \t\r");
         const source_dir_path = source_dir_path: {
-            const source_name = try std.mem.join(gpa, "", &.{ "-", source.@"0" });
+            const source_name = try std.mem.join(gpa, "", &.{ "-", name });
             defer gpa.free(source_name);
             break :source_dir_path try project.artifact_dir_path(gpa, io, deployment.id, source_name);
         };
@@ -37,26 +53,53 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: Client
 
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
+        const alloc = arena.allocator();
 
-        var walk_root = try project.dir.openDir(io, source.@"1", .{ .iterate = true });
+        var globs: std.ArrayList(Glob) = .empty;
+        var has_includes = false;
+        while (source_iter.next()) |raw_line| {
+            const line = std.mem.trim(u8, raw_line, " \t\r");
+            if (line.len == 0 or line[0] == '#')
+                continue;
+            const glob: Glob = .parse(line, null);
+            if (!glob.negated)
+                has_includes = true;
+            try globs.append(alloc, glob);
+        }
+
+        var walk_root = try project.dir.openDir(io, folder, .{ .iterate = true });
         defer walk_root.close(io);
         var walker: Walker = try .init(&arena, io, walk_root);
         defer walker.deinit(io, &arena);
 
-        while (try walker.next(&arena, io)) |entry|
+        while (try walker.next(&arena, io)) |entry| {
+            const path, const is_dir = switch (entry) {
+                .file => |p| .{ p, false },
+                .dir => |p| .{ p, true },
+            };
+            if (globs.items.len > 0) {
+                var included = !has_includes;
+                for (globs.items) |glob|
+                    if (glob_matches_path(glob, path, is_dir)) {
+                        included = !glob.negated;
+                    };
+                if (!included)
+                    continue;
+            }
             switch (entry) {
-                .file => |path| try walk_root.copyFile(
-                    path,
+                .file => |p| try walk_root.copyFile(
+                    p,
                     temp_dir,
-                    path,
+                    p,
                     io,
                     .{
                         .make_path = true,
                         .replace = true,
                     },
                 ),
-                .dir => |path| try temp_dir.createDirPath(io, path),
-            };
+                .dir => |p| try temp_dir.createDirPath(io, p),
+            }
+        }
 
         if (std.fs.path.dirname(source_dir_path)) |parent|
             std.Io.Dir.cwd().createDirPath(io, parent) catch {};
@@ -67,6 +110,6 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: Client
             source_dir_path,
             io,
         );
-        try deployment.add_source(gpa, source.@"0");
+        try deployment.add_source(gpa, name);
     }
 }

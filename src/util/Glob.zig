@@ -10,7 +10,8 @@ pub fn parse(raw: []const u8, base_dir: ?[]const u8) @This() {
     var pattern = raw;
 
     const negated = pattern.len > 0 and pattern[0] == '!';
-    if (negated) pattern = pattern[1..];
+    if (negated)
+        pattern = pattern[1..];
 
     const only_dir = pattern.len > 0 and pattern[pattern.len - 1] == '/';
     if (only_dir) pattern = pattern[0 .. pattern.len - 1];
