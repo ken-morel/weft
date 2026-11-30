@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev, nightly]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Weft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./
+        with:
+          version: nightly
+          daemon: kvm-small
+          cache-nix: true
+          cache-keep: true
+
+      - name: Check Weft workspace
+        run: weft check
+
+      - name: Build Weft
+        run: weft do fetch - build
+
+      - name: Smoke test built binary
+        run: |
+          BUILD_DIR="$(weft artifact path build)"
+          "${BUILD_DIR}/weft" version
+
+  site:
+    name: Test & Build Site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./
+        with:
+          version: nightly
+          daemon: kvm-small
+          cache-nix: true
+          cache-keep: true
+
+      - name: Check Weft workspace
+        run: weft check
+
+      - name: Test and build site with Weft
+        run: weft do site_fetch - site_test - pages:site_build

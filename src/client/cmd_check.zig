@@ -26,7 +26,7 @@ fn is_valid_relative_path(path: []const u8) bool {
         return false;
     if (path[0] == '/')
         return false;
-    if (std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, ".."))
+    if (std.mem.eql(u8, path, ".."))
         return false;
     if (std.mem.startsWith(u8, path, "./") or std.mem.startsWith(u8, path, "../"))
         return false;
@@ -82,6 +82,7 @@ pub fn run(
     };
 
     var errors: usize = 0;
+    var warnings: usize = 0; //TODO: Display this too, and show other warnings
 
     if (!Step.is_valid_name(config.workspace)) {
         log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{config.workspace});
@@ -98,12 +99,12 @@ pub fn run(
 
     for (sources) |src_entry| {
         if (!is_valid_relative_path(src_entry.@"1")) {
-            log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '.' or '/')", .{ src_entry.@"0", src_entry.@"1" });
+            log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '..' or '/')", .{ src_entry.@"0", src_entry.@"1" });
             errors += 1;
         }
         project.dir.access(io, src_entry.@"1", .{}) catch |err| {
-            log(.check, .err, "source '{s}' at '{s}': {any}", .{ src_entry.@"0", src_entry.@"1", err });
-            errors += 1;
+            log(.check, .warn, "source '{s}' at '{s}': {any}", .{ src_entry.@"0", src_entry.@"1", err });
+            warnings += 1;
         };
     }
 
