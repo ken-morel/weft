@@ -41,6 +41,7 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
                         .logs = null,
                         .status = .not_found,
                         .usage = null,
+                        .limits = null,
                     },
                 );
                 continue;
@@ -79,13 +80,15 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
             };
         } else null;
 
-        const usage: ?proto.task.poll.TaskUsage = try task.usage(gpa, io);
+        const usage: ?Task.Usage = try task.usage(gpa, io);
+        const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
 
         try conn.send_object(response_buf, proto.R(proto.task.poll.Res), .{
             .task = req.task,
             .logs = logs,
             .status = status,
             .usage = usage,
+            .limits = limits,
         });
     }
 

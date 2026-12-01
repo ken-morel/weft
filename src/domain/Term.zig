@@ -44,7 +44,7 @@ pub inline fn flush(self: *@This()) !void {
     try self.writer().flush();
 }
 
-fn terminal(self: *@This()) std.Io.Terminal {
+pub fn terminal(self: *@This()) std.Io.Terminal {
     return .{ .writer = self.writer(), .mode = self.mode };
 }
 
@@ -92,6 +92,34 @@ pub fn clear_to_end(self: *@This()) void {
 pub fn move_up(self: *@This(), n: u16) void {
     if (n > 0)
         self.escape("\x1b[{d}A", .{n});
+}
+
+pub fn clear_above(self: *@This(), lines: u16) void {
+    if (!self.is_tty or lines == 0)
+        return;
+    self.move_up(lines);
+    self.clear_to_end();
+}
+
+pub fn header_interval(self: *@This(), footer_lines: u16) usize {
+    const rows: usize = self.get_size().rows;
+    const h = if (rows > 0) rows else 24;
+    const eff = if (h > footer_lines + 4) h - footer_lines else h;
+    return @max(5, (eff * 2) / 3);
+}
+
+pub fn rule(self: *@This(), max_width: usize) void {
+    const width: usize = @max(@min(@as(usize, self.get_size().cols), max_width), 10);
+    var buf: [512]u8 = undefined;
+    const glyph = "─";
+    var pos: usize = 0;
+    for (0..width) |_|
+        if (pos + glyph.len <= buf.len) {
+            @memcpy(buf[pos .. pos + glyph.len], glyph);
+            pos += glyph.len;
+        };
+    self.clear_line();
+    self.styled_ln(.dim, "{s}", .{buf[0..pos]});
 }
 
 pub fn print(self: *@This(), comptime fmt: []const u8, args: anytype) void {

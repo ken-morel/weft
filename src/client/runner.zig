@@ -246,7 +246,7 @@ fn poll_batch(
                     .usage = .{
                         .cpu_usec = u.cpu_usec,
                         .memory_bytes = u.memory_bytes,
-                        .now = std.Io.Clock.now(.real, io),
+                        .now = u.time,
                     },
                 });
 

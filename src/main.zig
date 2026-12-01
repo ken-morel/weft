@@ -11,7 +11,6 @@ const cmd_env = @import("client/cmd_env.zig");
 const cmd_init = @import("client/cmd_init.zig");
 const cmd_kill = @import("client/cmd_kill.zig");
 const cmd_logs = @import("client/cmd_logs.zig");
-const cmd_monitor = @import("client/cmd_monitor.zig");
 const cmd_remote = @import("client/cmd_remote.zig");
 const cmd_task = @import("client/cmd_task.zig");
 const Deployment = @import("client/Deployment.zig");
@@ -214,6 +213,22 @@ const Argz = union(enum) {
             deployment: ?[]const u8 = null,
             from: u64 = 0,
         },
+        monitor: struct {
+            pub const doc = "Monitor a single task on a remote";
+            pub const doc_step = "The target spec to monitor can be <pipeline> or <remote>.<pipeline>";
+            pub const doc_deployment = "The deployment id to monitor (defaults to latest)";
+            pub const doc_workspace = "The workspace name (expects a project if not specified)";
+            pub const doc_samples = "Number of samples to take";
+            pub const doc_interval = "Polling interval in milliseconds (defaults to 1000)";
+            pub const doc_raw = "Output raw zoto poll responses directly to stdout";
+
+            step: []const u8,
+            deployment: ?[]const u8 = null,
+            workspace: ?[]const u8 = null,
+            samples: ?u32 = null,
+            interval: u32 = 1000,
+            raw: bool = false,
+        },
     },
 
     remote: union(enum) {
@@ -238,9 +253,15 @@ const Argz = union(enum) {
         },
         monitor: struct {
             pub const doc = "Monitor a remote";
-            pub const doc_remote = "The remote name to monitor or it's 'ip:[port]' tuple. Follows 'local' by default.";
+            pub const doc_remote = "The remote name to monitor or its 'ip:[port]' tuple. Follows 'local' by default.";
+            pub const doc_samples = "Number of samples to take";
+            pub const doc_raw = "Output raw zoto data stream directly to stdout";
+            pub const doc_from = "Start timestamp: 'earliest', 'now', '-<N><s|m|h|d>', or 'YYYY-MM-DDTHH:MM:SS'";
 
             remote: []const u8 = "local",
+            samples: ?u32 = null,
+            raw: bool = false,
+            from: cmd_remote.MonitorFrom = .earliest,
         },
     },
 
@@ -266,17 +287,19 @@ const Argz = union(enum) {
     zoto: union(enum) {
         pub const doc = "Inspect, encode, and edit zoto binary files via ZOTON (Zoto Object Notation)";
         decode: struct {
-            pub const doc = "Decode a zoto binary file or stdin to ZOTON text";
+            pub const doc = "Decode a zoto binary stream or file to ZOTON or newline-delimited JSON";
             pub const doc_file = "Input zoto file (default '-' for stdin)";
             pub const doc_out = "Output file (default '-' for stdout)";
+            pub const doc_json = "Output newline-delimited JSON instead of ZOTON";
             file: []const u8 = "-",
             out: []const u8 = "-",
+            json: bool = false,
         },
         encode: struct {
-            pub const doc = "Encode a ZOTON text file or stdin to zoto binary";
+            pub const doc = "Encode a ZOTON text stream or file to zoto binary";
             pub const doc_file = "Input ZOTON file (default '-' for stdin)";
             pub const doc_out = "Output file (default '-' for stdout)";
-            pub const doc_type = "Override zoto type name (otherwise read from '// zoto: <type>' header)";
+            pub const doc_type = "Override zoto type name for all objects (otherwise read from '// zoto: <type>' header)";
             pub const doc_header = "Override whether to write the 4-byte ZOTO header";
             file: []const u8 = "-",
             out: []const u8 = "-",
@@ -594,16 +617,14 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .kill => |k| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
-                defer project_dir.close(io);
-                const project = try Project.open_leaky(alloc, io, project_dir);
+                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
 
                 const target: Step = Step.parse_target(k.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, k.step });
                     return e;
                 };
 
-                return cmd_kill.run(gpa, io, project, installation, target, k.deployment, &environ_map);
+                return try cmd_kill.run(gpa, io, project, installation, target, k.deployment, k.workspace, &environ_map);
             },
             .logs => |l| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
@@ -616,13 +637,37 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     return e;
                 };
 
-                return cmd_logs.run(gpa, io, project, installation, target, l.deployment, l.from, &environ_map);
+                return try cmd_logs.run(gpa, io, project, installation, target, l.deployment, l.from, &environ_map);
+            },
+            .monitor => |m| {
+                const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
+                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
+
+                const target: Step = Step.parse_target(m.step, "default") catch |e| {
+                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, m.step });
+                    return e;
+                };
+
+                return try cmd_task.monitor(
+                    gpa,
+                    io,
+                    &term,
+                    project,
+                    installation,
+                    target,
+                    m.deployment,
+                    m.workspace,
+                    m.samples,
+                    m.interval,
+                    m.raw,
+                    &environ_map,
+                );
             },
         },
         .remote => |r| switch (r) {
             .register => |reg| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                return cmd_remote.register(
+                return try cmd_remote.register(
                     gpa,
                     io,
                     &installation,
@@ -632,7 +677,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .install => |inst_arg| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                return cmd_remote.install(
+                return try cmd_remote.install(
                     gpa,
                     io,
                     &installation,
@@ -643,9 +688,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .monitor => |cmd| {
                 const remote_name = cmd.remote;
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-
                 const project = Project.open_leaky(alloc, io, .cwd()) catch null;
-
                 const config = if (project) |p|
                     p.get_config_leaky(alloc, io) catch null
                 else
@@ -666,13 +709,15 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     log(.default, .err, "Remote '{s}' not found", .{remote_name});
                     return error.RemoteNotFound;
                 };
-                return cmd_monitor.run(
+                return try cmd_remote.monitor(
                     gpa,
                     io,
                     &term,
                     installation,
                     remote,
-                    &environ_map,
+                    cmd.from,
+                    cmd.samples,
+                    cmd.raw,
                 );
             },
         },
@@ -774,11 +819,16 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
         },
         .zoto => |z| switch (z) {
-            .decode => |d| try cmd_zoto.run_decode(gpa, io, d.file, d.out),
+            .decode => |d| try cmd_zoto.run_decode(gpa, io, d.file, d.out, if (d.json) .json else .zoton),
             .encode => |e| try cmd_zoto.run_encode(gpa, io, e.file, e.out, e.type, e.header),
             .edit => |e| try cmd_zoto.run_edit(gpa, io, e.file, &environ_map),
         },
         .argz_help => |cmd| cmd.handle(),
         .nop => {},
     }
+}
+
+test {
+    _ = cmd_remote;
+    _ = cmd_zoto;
 }

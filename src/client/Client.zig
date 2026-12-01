@@ -104,7 +104,7 @@ fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identit
     return self;
 }
 
-fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*std.process.Environ.Map) !*@This() {
+fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
     const transport: Transport = transport: switch (addr) {
         .provided => return error.UnresolvedAddress,
         .stdio => |cmd| {
@@ -195,11 +195,11 @@ pub const Manager = struct {
 
     gpa: std.mem.Allocator,
     identity: Identity,
-    env: ?*std.process.Environ.Map,
+    env: ?*const std.process.Environ.Map,
     inst: ?ClientInstall = null,
     project: ?Project = null,
 
-    pub fn create(gpa: std.mem.Allocator, identity: Identity, env: ?*std.process.Environ.Map) !*@This() {
+    pub fn create(gpa: std.mem.Allocator, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
         const self = try gpa.create(@This());
         errdefer gpa.destroy(self);
         self.* = .{

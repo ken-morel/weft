@@ -95,19 +95,17 @@ pub const task = struct {
             end_offset: u64,
             more: usize,
         };
-        pub const TaskUsage = struct {
-            cpu_usec: u64 = 0,
-            memory_bytes: u64 = 0,
-        };
         pub const Req = ?struct {
             task: Task.Id,
             logs_offset: ?u64,
+            include_limits: bool = false,
         };
         pub const Res = ?struct {
             task: Task.Id,
             logs: ?Logs,
             status: Status,
-            usage: ?TaskUsage = null,
+            usage: ?Task.Usage = null,
+            limits: ?Task.Limits = null,
         };
         const hash = zoto.hashType(struct { Req, Res });
     };

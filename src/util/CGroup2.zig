@@ -17,11 +17,14 @@ const memory_high = "memory.high";
 const memory_current = "memory.current";
 const memory_peak = "memory.peak";
 const memory_swap_max = "memory.swap.max";
+const memory_swap_current = "memory.swap.current";
+const memory_events = "memory.events";
 const memory_oom_group = "memory.oom.group";
 const cpu_max = "cpu.max";
 const cpu_stat = "cpu.stat";
 const cpu_weight = "cpu.weight";
 const io_weight = "io.weight";
+const io_stat = "io.stat";
 
 path: []const u8,
 
@@ -42,6 +45,42 @@ pub const CpuStat = struct {
 pub const CpuMax = struct {
     quota: ?u64 = null,
     period: u64 = 100000,
+};
+
+pub const IoStat = struct {
+    read_bytes: u64 = 0,
+    write_bytes: u64 = 0,
+    read_ios: u64 = 0,
+    write_ios: u64 = 0,
+};
+
+pub const MemoryEvents = struct {
+    low: u64 = 0,
+    high: u64 = 0,
+    max: u64 = 0,
+    oom: u64 = 0,
+    oom_kill: u64 = 0,
+};
+
+pub const Limits = struct {
+    cpu_max: CpuMax = .{},
+    cpu_weight: ?u32 = null,
+    memory_max: ?u64 = null,
+    memory_high: ?u64 = null,
+    swap_max: ?u64 = null,
+    pids_max: ?u64 = null,
+    io_weight: ?u32 = null,
+};
+
+pub const Metrics = struct {
+    pids: u32 = 0,
+    memory_bytes: u64 = 0,
+    memory_peak_bytes: u64 = 0,
+    swap_bytes: u64 = 0,
+    cpu: CpuStat = .{},
+    io: IoStat = .{},
+    memory_events: MemoryEvents = .{},
+    events: Events = .{},
 };
 
 pub fn init_absolute_take(path: []const u8) @This() {
@@ -414,4 +453,89 @@ pub fn io_weight_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
         const num = it.next() orelse break :blk null;
         break :blk try std.fmt.parseInt(u32, num, 10);
     } else try std.fmt.parseInt(u32, trimmed, 10);
+}
+
+pub fn memory_swap_current_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
+    var buf: [32]u8 = undefined;
+    const content = try _readbuf(gpa, io, self.path, memory_swap_current, &buf);
+    const trimmed = std.mem.trim(u8, content, " \t\r\n");
+    return try std.fmt.parseInt(u64, trimmed, 10);
+}
+
+pub fn memory_events_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !MemoryEvents {
+    var buf: [256]u8 = undefined;
+    const content = try _readbuf(gpa, io, self.path, memory_events, &buf);
+    var ev: MemoryEvents = .{};
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        var it = std.mem.tokenizeScalar(u8, line, ' ');
+        const key = it.next() orelse continue;
+        const val_str = it.next() orelse continue;
+        const val = std.fmt.parseInt(u64, val_str, 10) catch continue;
+        if (std.mem.eql(u8, key, "low"))
+            ev.low = val
+        else if (std.mem.eql(u8, key, "high"))
+            ev.high = val
+        else if (std.mem.eql(u8, key, "max"))
+            ev.max = val
+        else if (std.mem.eql(u8, key, "oom"))
+            ev.oom = val
+        else if (std.mem.eql(u8, key, "oom_kill"))
+            ev.oom_kill = val;
+    }
+    return ev;
+}
+
+pub fn io_stat_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
+    var buf: [2048]u8 = undefined;
+    const content = try _readbuf(gpa, io, self.path, io_stat, &buf);
+    var stat: IoStat = .{};
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        var it = std.mem.tokenizeAny(u8, line, " \t\r");
+        _ = it.next() orelse continue;
+        while (it.next()) |kv| {
+            const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+            const k = kv[0..eq];
+            const v = std.fmt.parseInt(u64, kv[eq + 1 ..], 10) catch continue;
+            if (std.mem.eql(u8, k, "rbytes"))
+                stat.read_bytes += v
+            else if (std.mem.eql(u8, k, "wbytes"))
+                stat.write_bytes += v
+            else if (std.mem.eql(u8, k, "rios"))
+                stat.read_ios += v
+            else if (std.mem.eql(u8, k, "wios"))
+                stat.write_ios += v;
+        }
+    }
+    return stat;
+}
+
+pub fn limits_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Limits {
+    var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
+    dir.close(io);
+    return .{
+        .cpu_max = self.cpu_max_get(gpa, io) catch .{},
+        .cpu_weight = self.cpu_weight_get(gpa, io) catch null,
+        .memory_max = self.memory_max_get(gpa, io) catch null,
+        .memory_high = self.memory_high_get(gpa, io) catch null,
+        .swap_max = self.memory_swap_max_get(gpa, io) catch null,
+        .pids_max = self.pids_max_get(gpa, io) catch null,
+        .io_weight = self.io_weight_get(gpa, io) catch null,
+    };
+}
+
+pub fn metrics_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Metrics {
+    var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
+    dir.close(io);
+    return .{
+        .pids = self.pids_current_get(gpa, io) catch 0,
+        .memory_bytes = self.memory_current_get(gpa, io) catch 0,
+        .memory_peak_bytes = self.memory_peak_get(gpa, io) catch 0,
+        .swap_bytes = self.memory_swap_current_get(gpa, io) catch 0,
+        .cpu = self.cpu_stat_get(gpa, io) catch .{},
+        .io = self.io_stat_get(gpa, io) catch .{},
+        .memory_events = self.memory_events_get(gpa, io) catch .{},
+        .events = self.events_get(gpa, io) catch .{},
+    };
 }

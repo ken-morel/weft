@@ -2,17 +2,11 @@ const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
-const Task = @import("../domain/Task.zig");
-const Term = @import("../domain/Term.zig");
-const Weft = @import("../domain/Weft.zig");
-const format_bytes = @import("../util/sizes.zig").format_bytes;
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
-const client_remote = @import("Remote.zig");
 const ClientInstall = @import("ClientInstall.zig");
-const Deployment = @import("Deployment.zig");
+const cmd_task = @import("cmd_task.zig");
 const Project = @import("Project.zig");
-const Remote = @import("Remote.zig");
 const Step = @import("Step.zig");
 
 pub fn run(
@@ -29,60 +23,16 @@ pub fn run(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const dep_id = try project.resolve_deployment_id(io, deployment_spec);
-
-    var deployment = project.load_deployment_leaky(gpa, alloc, io, dep_id) catch |err| {
-        log(.follow, .err, "failed to load deployment: {any}", .{err});
-        return err;
-    };
-
-    const remotes = try client_remote.resolve_remotes_leaky(gpa, alloc, io, deployment.config, inst, project);
-
-    const pipeline_name = step.pipeline;
-    const pipeline = deployment.config.get_pipeline(pipeline_name) orelse {
-        log(.follow, .err, "pipeline '{s}' not found in deployment {s}", .{ pipeline_name, &deployment.id.to_string() });
-        return error.InvalidPipeline;
-    };
-
-    const remote_name = if (std.mem.eql(u8, step.remote, "_"))
-        for (deployment.artifacts) |art| {
-            if (std.mem.eql(u8, art.pipeline, pipeline_name))
-                break art.remote;
-        } else for (deployment.running) |run_| {
-            if (std.mem.eql(u8, run_.pipeline, pipeline_name))
-                break run_.remote;
-        } else if (deployment.config.select_remote_for(pipeline, "local")) |r| r.name else "local"
-    else
-        step.remote;
-
-    const remote: *const Remote = for (remotes) |*rem| {
-        if (std.mem.eql(u8, rem.name, remote_name))
-            break rem;
-    } else {
-        log(.follow, .err, "remote '{s}' not found", .{remote_name});
-        return error.InvalidRemote;
-    };
-
-    const key = try alloc.print("{s}.{s}", .{ remote_name, pipeline_name });
-
-    const task_id: Task.Id = .{
-        .workspace = deployment.config.workspace,
-        .deployment = deployment.id,
-        .pipeline = pipeline_name,
-    };
+    const target = try cmd_task.resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, null);
 
     var offset: u64 = from;
-
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
 
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    var managed = clients.connect_blocking(
-        io,
-        remote.address,
-    ) catch |e| {
-        log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ remote_name, e });
+    var managed = clients.connect_blocking(io, target.remote.address) catch |e| {
+        log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
         return e;
     };
     defer managed.release(io);
@@ -95,20 +45,23 @@ pub fn run(
     var status: proto.task.poll.Status = null;
     const stdout: std.Io.File = .stdout();
 
-    try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", key }));
+    try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", target.key }));
 
     try client.conn.send_object(buffer, proto.Request, .task_poll);
+    defer {
+        client.conn.send_object(buffer, proto.task.poll.Req, null) catch {};
+        if (client.conn.recv_object_buf(buffer, proto.R(proto.task.poll.Res))) |res|
+            _ = res catch {}
+        else |_| {}
+    }
 
     while (true) : (_ = req_arena.reset(.retain_capacity)) {
         try client.conn.send_object(buffer, proto.task.poll.Req, .{
-            .task = task_id,
+            .task = target.task_id,
             .logs_offset = offset,
         });
 
-        const res = client.conn.recv_object(
-            req_alloc,
-            proto.R(proto.task.poll.Res),
-        ) catch |e| {
+        const res = client.conn.recv_object(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
             log(.follow, .err, "failed to receive poll reply: {any}", .{e});
             return e;
         };
@@ -139,28 +92,27 @@ pub fn run(
     if (status) |s| switch (s) {
         .harvesting, .done, .skipped => try stdout.writeStreamingAll(
             io,
-            try alloc.print("{s} {s}", .{ "}", key }),
+            try alloc.print("{s} {s}", .{ "}", target.key }),
         ),
         .failed => try stdout.writeStreamingAll(
             io,
-            try alloc.print("#.failed {s}", .{key}),
+            try alloc.print("#.failed {s}", .{target.key}),
         ),
         .killed => try stdout.writeStreamingAll(
             io,
-            try alloc.print("#.killed {s}", .{key}),
+            try alloc.print("#.killed {s}", .{target.key}),
         ),
-
         .running, .preparing => {
             log(.follow, .err, "Task still running", .{});
             return error.TaskStillRunning;
         },
         .frozen => try stdout.writeStreamingAll(
             io,
-            try alloc.print("- {s}", .{key}),
+            try alloc.print("- {s}", .{target.key}),
         ),
         .not_found => try stdout.writeStreamingAll(
             io,
-            try alloc.print("#.not_found {s}", .{key}),
+            try alloc.print("#.not_found {s}", .{target.key}),
         ),
     };
 }

@@ -46,6 +46,11 @@ pub const Id = bitpack struct(u40) {
         try out.print("\"{s}\"", .{str});
     }
 
+    pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        const str = self.to_string();
+        try jw.write(&str);
+    }
+
     pub fn zoton_deserialize_leaky(
         _: std.mem.Allocator,
         ctx: zoton.Context,

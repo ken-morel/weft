@@ -1,13 +1,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const zoton = @import("../util/zoton.zig");
-
 const build = @import("build");
 
-const Term = @import("../domain/Term.zig");
 const log = @import("../domain/log.zig").log;
+const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
+const zoton = @import("../util/zoton.zig");
 const Identity = @import("../wire/Identity.zig");
 const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
