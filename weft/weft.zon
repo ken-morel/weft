@@ -7,13 +7,13 @@
     .sources = .{
         .site =
         \\site/
-        \\!node_modules
+        // \\!node_modules
         ,
         .weft =
         \\.
-        \\/build.zig
-        \\/build.zig.zon
-        \\/src
+        // \\/build.zig
+        // \\/build.zig.zon
+        // \\/src
         ,
     },
     .environments = .{
