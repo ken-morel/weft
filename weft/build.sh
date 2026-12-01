@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-cp -r "$IN/-src/." ./
+cp -r "$IN/-weft/." ./
 
 export PATH="$HOME/.zvm/bin:$PATH"
 zvm use master
