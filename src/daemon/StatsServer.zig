@@ -2,7 +2,6 @@ const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
-const Term = @import("../domain/Term.zig");
 const Monitor = @import("../util/Monitor.zig");
 const zoto = @import("../util/zoto.zig");
 const Connection = @import("../wire/Connection.zig");

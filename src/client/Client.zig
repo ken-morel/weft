@@ -104,7 +104,7 @@ fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identit
     return self;
 }
 
-fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*std.process.Environ.Map) !*@This() {
+fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
     const transport: Transport = transport: switch (addr) {
         .provided => return error.UnresolvedAddress,
         .stdio => |cmd| {

@@ -214,3 +214,22 @@ Sometimes simply using a `switch` or other statements is okay, avoid for example
 ## Avoid recursive code
 
 Prefer iterating over context, this comes with the previous point. Well though if we're sure it won't lead to infinite recursion without forcing us to do tricks, I guess it's fine.
+
+
+## Only one way to do something (no aliases)
+
+Avoid aliases everywhere:
+- Do not alias imports or sub-namespaces when the parent is already imported (e.g., do not write `const Io = std.Io;` when `std` is already imported — always write `std.Io`).
+- Do not import the same module twice under different names.
+- Do not add multiple CLI flags, enum tags, or switch branches that do the exact same thing. Pick one canonical representation.
+
+## Separation of concepts
+
+Put logic strictly in the module that owns that concept:
+- Never leak UI/TTY handling (`Term`) into daemon, wire, or pure utility modules.
+- Keep each module focused on its single domain so small, focused functions can be reused across the codebase without dragging unrelated dependencies.
+
+## Keep code short, direct, and non-duplicated
+
+- Do not copy-paste logic across commands or handlers; share reusable pieces in their home module.
+- Inside longer functions, prefer explicit variable names and labeled blocks (`prepare_env: { ... break :prepare_env; }` or `const target = target: { ... break :target res; }`) to structure phases clearly instead of spawning unnecessary one-off helper functions or wrapper structs.

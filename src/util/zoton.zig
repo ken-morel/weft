@@ -71,6 +71,15 @@ pub fn Map(comptime V: type) type {
             }
         }
 
+        pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+            try jw.beginObject();
+            for (self.items) |entry| {
+                try jw.objectField(entry.@"0");
+                try write_json_value(jw, V, entry.@"1");
+            }
+            try jw.endObject();
+        }
+
         pub fn zoton_deserialize_leaky(
             ara: std.mem.Allocator,
             ctx: Context,
@@ -133,6 +142,15 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
                 try indent(out, depth);
                 try out.writeAll("}");
             }
+        }
+
+        pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+            try jw.beginObject();
+            for (self.items) |item| {
+                try jw.objectField(@field(item, key_name));
+                try write_json_struct(jw, V, item, key_name);
+            }
+            try jw.endObject();
         }
 
         pub fn zoton_deserialize_leaky(
@@ -208,6 +226,103 @@ fn is_ambiguous_error_union_payload(comptime P: type) bool {
 
 pub fn serialize(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
     try serialize_value(T, val, out, 0);
+}
+
+pub fn serialize_json(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
+    var jw: std.json.Stringify = .{ .writer = out };
+    try write_json_value(&jw, T, val);
+}
+
+fn write_json_struct(
+    jw: *std.json.Stringify,
+    comptime T: type,
+    val: T,
+    comptime omit_field: ?[]const u8,
+) std.Io.Writer.Error!void {
+    const s = @typeInfo(T).@"struct";
+    try jw.beginObject();
+    inline for (s.field_names, s.field_types) |f_name, f_type| {
+        const skip = comptime f_type == void or is_hidden_field(f_name) or
+            (if (omit_field) |omit| std.mem.eql(u8, f_name, omit) else false);
+        if (!skip) {
+            try jw.objectField(f_name);
+            try write_json_value(jw, f_type, @field(val, f_name));
+        }
+    }
+    try jw.endObject();
+}
+
+fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
+    if (comptime has_decl(T, "json_serialize"))
+        return try val.json_serialize(jw);
+
+    switch (@typeInfo(T)) {
+        .void => {
+            try jw.beginObject();
+            try jw.endObject();
+        },
+        .bool, .int, .@"enum", .error_set => try jw.write(val),
+        .float => if (std.math.isNan(val) or std.math.isInf(val))
+            try jw.write(null)
+        else
+            try jw.write(val),
+        .error_union => |eu| {
+            try jw.beginObject();
+            if (val) |payload| {
+                try jw.objectField("ok");
+                try write_json_value(jw, eu.payload, payload);
+            } else |err| {
+                try jw.objectField("err");
+                try jw.write(@errorName(err));
+            }
+            try jw.endObject();
+        },
+        .optional => |o| if (val) |payload|
+            try write_json_value(jw, o.child, payload)
+        else
+            try jw.write(null),
+        .pointer => |p| switch (p.size) {
+            .slice => if (p.child == u8)
+                try jw.write(val)
+            else {
+                try jw.beginArray();
+                for (val) |item|
+                    try write_json_value(jw, p.child, item);
+                try jw.endArray();
+            },
+            .one => try write_json_value(jw, p.child, val.*),
+            else => @compileError("Unsupported pointer size for json: " ++ @typeName(T)),
+        },
+        .array => |a| if (a.child == u8)
+            try jw.write(@as([]const u8, &val))
+        else {
+            try jw.beginArray();
+            for (val) |item|
+                try write_json_value(jw, a.child, item);
+            try jw.endArray();
+        },
+        .@"struct" => |s| if (s.is_tuple) {
+            try jw.beginArray();
+            inline for (s.field_names, s.field_types) |f_name, f_type|
+                try write_json_value(jw, f_type, @field(val, f_name));
+            try jw.endArray();
+        } else try write_json_struct(jw, T, val, null),
+        .@"union" => |u| {
+            if (u.tag_type == null)
+                @compileError("Union must be tagged for json: " ++ @typeName(T));
+            switch (val) {
+                inline else => |payload, tag| if (@TypeOf(payload) == void)
+                    try jw.write(@tagName(tag))
+                else {
+                    try jw.beginObject();
+                    try jw.objectField(@tagName(tag));
+                    try write_json_value(jw, @TypeOf(payload), payload);
+                    try jw.endObject();
+                },
+            }
+        },
+        else => @compileError("Unsupported type for json serialization: " ++ @typeName(T)),
+    }
 }
 
 fn serialize_struct(

@@ -1,17 +1,17 @@
 const std = @import("std");
 
-const Deployment = @import("../client/Deployment.zig");
 const paths = @import("../domain/paths.zig");
-const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
-const zoto = @import("zoto.zig");
 
 prev_ticks: ?CpuTicks = null,
+cpu_model: ?[]const u8 = null,
 
 pub const Stats = struct {
     pub const Cpu = struct {
         model: []const u8,
         usage: u8,
+        iowait: u8,
+        steal: u8,
         freq: u32,
         cores: u16,
     };
@@ -20,6 +20,7 @@ pub const Stats = struct {
         total: u64,
         used: u64,
         avail: u64,
+        cached: u64,
     };
 
     pub const Swap = struct {
@@ -40,12 +41,9 @@ pub const Stats = struct {
         tcp_conns: u32,
     };
 
-    pub const Service = struct {
-        task: Task,
-        cpu_usage_usec: u64,
-        memory_bytes: u64,
-        memory_peak_bytes: u64,
-        pids: u32,
+    pub const ActiveTask = struct {
+        id: Task.Id,
+        status: Task.Status,
     };
 
     time: std.Io.Timestamp,
@@ -56,13 +54,13 @@ pub const Stats = struct {
     net: Net,
     load: [3]f32,
     threads: [2]u32,
-    services: []const Service,
+    active_tasks: []const ActiveTask,
 
     pub fn free(self: @This(), gpa: std.mem.Allocator) void {
         gpa.free(self.cpu.model);
-        for (self.services) |svc|
-            svc.task.free_duped(gpa);
-        gpa.free(self.services);
+        for (self.active_tasks) |active|
+            active.id.free_duped(gpa);
+        gpa.free(self.active_tasks);
     }
 };
 
@@ -83,46 +81,34 @@ const CpuTicks = struct {
     fn busy(self: @This()) u64 {
         return self.user + self.nice + self.system + self.irq + self.softirq + self.steal;
     }
-
-    fn calc_usage(curr: @This(), prev: ?@This()) u8 {
-        if (prev) |p| {
-            const tot_diff = curr.total() -| p.total();
-            const busy_diff = curr.busy() -| p.busy();
-            if (tot_diff == 0) return 0;
-            return @intCast(@min(100, (busy_diff * 100) / tot_diff));
-        }
-        const tot = curr.total();
-        if (tot == 0) return 0;
-        return @intCast(@min(100, (curr.busy() * 100) / tot));
-    }
 };
 
-pub const Monitor = @This();
-
 pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
-    _ = self;
-    _ = gpa;
+    if (self.cpu_model) |m|
+        gpa.free(m);
+    self.cpu_model = null;
 }
 
 pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
     const time = std.Io.Clock.now(.real, io);
     const cpu = try self.fetch_cpu(gpa, io);
-    const ram_swap = fetch_ram_swap(io);
+    errdefer gpa.free(cpu.model);
+    const mem = fetch_ram_swap(io);
     const disk = fetch_disk(io);
     const net = fetch_net(io);
-    const load_thr = fetch_load(io);
-    const services = fetch_services(gpa, io) catch &.{};
+    const sched = fetch_load(io);
+    const active_tasks = fetch_active_tasks(gpa, io) catch &.{};
 
     return .{
         .time = time,
         .cpu = cpu,
-        .ram = ram_swap.ram,
-        .swap = ram_swap.swap,
+        .ram = mem.ram,
+        .swap = mem.swap,
         .disk = disk,
         .net = net,
-        .load = load_thr.load,
-        .threads = load_thr.threads,
-        .services = services,
+        .load = sched.load,
+        .threads = sched.threads,
+        .active_tasks = active_tasks,
     };
 }
 
@@ -130,66 +116,72 @@ fn fetch_cpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
     var stat_buf: [4096]u8 = undefined;
     const stat_content = read_file(io, "/proc/stat", &stat_buf) orelse "";
 
-    var cur_ticks = CpuTicks{};
+    var cur: CpuTicks = .{};
     var core_count: u16 = 0;
     var lines = std.mem.splitScalar(u8, stat_content, '\n');
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (std.mem.startsWith(u8, trimmed, "cpu ")) {
             var it = std.mem.tokenizeScalar(u8, trimmed[4..], ' ');
-            cur_ticks.user = parse_next_u64(&it);
-            cur_ticks.nice = parse_next_u64(&it);
-            cur_ticks.system = parse_next_u64(&it);
-            cur_ticks.idle = parse_next_u64(&it);
-            cur_ticks.iowait = parse_next_u64(&it);
-            cur_ticks.irq = parse_next_u64(&it);
-            cur_ticks.softirq = parse_next_u64(&it);
-            cur_ticks.steal = parse_next_u64(&it);
-        } else if (std.mem.startsWith(u8, trimmed, "cpu") and trimmed.len > 3 and std.ascii.isDigit(trimmed[3])) {
+            cur.user = parse_next_u64(&it);
+            cur.nice = parse_next_u64(&it);
+            cur.system = parse_next_u64(&it);
+            cur.idle = parse_next_u64(&it);
+            cur.iowait = parse_next_u64(&it);
+            cur.irq = parse_next_u64(&it);
+            cur.softirq = parse_next_u64(&it);
+            cur.steal = parse_next_u64(&it);
+        } else if (std.mem.startsWith(u8, trimmed, "cpu") and trimmed.len > 3 and std.ascii.isDigit(trimmed[3]))
             core_count += 1;
-        }
     }
 
-    const usage = cur_ticks.calc_usage(self.prev_ticks);
-    self.prev_ticks = cur_ticks;
+    const rates: struct { usage: u8, iowait: u8, steal: u8 } = rates: {
+        const tot_diff = if (self.prev_ticks) |p| cur.total() -| p.total() else cur.total();
+        if (tot_diff == 0)
+            break :rates .{ .usage = 0, .iowait = 0, .steal = 0 };
+        const busy_diff = if (self.prev_ticks) |p| cur.busy() -| p.busy() else cur.busy();
+        const iow_diff = if (self.prev_ticks) |p| cur.iowait -| p.iowait else cur.iowait;
+        const stl_diff = if (self.prev_ticks) |p| cur.steal -| p.steal else cur.steal;
+        break :rates .{
+            .usage = @intCast(@min(100, (busy_diff * 100) / tot_diff)),
+            .iowait = @intCast(@min(100, (iow_diff * 100) / tot_diff)),
+            .steal = @intCast(@min(100, (stl_diff * 100) / tot_diff)),
+        };
+    };
+    self.prev_ticks = cur;
 
-    var model_buf: [256]u8 = undefined;
-    var model_slice: []const u8 = "Unknown";
     var freq: u32 = 0;
+    var freq_buf: [64]u8 = undefined;
+    if (read_file(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
+        const khz = std.fmt.parseInt(u32, std.mem.trim(u8, content, " \t\r\n"), 10) catch 0;
+        freq = khz / 1000;
+    }
 
-    var cpuinfo_buf: [8192]u8 = undefined;
-    if (read_file(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
-        var clines = std.mem.splitScalar(u8, cpuinfo, '\n');
-        while (clines.next()) |cline| {
-            const trimmed = std.mem.trim(u8, cline, " \t\r");
-            if (std.mem.startsWith(u8, trimmed, "model name") and std.mem.eql(u8, model_slice, "Unknown")) {
-                if (std.mem.indexOfScalar(u8, trimmed, ':')) |sep| {
-                    const val = std.mem.trim(u8, trimmed[sep + 1 ..], " \t");
-                    const copy_len = @min(val.len, model_buf.len);
-                    @memcpy(model_buf[0..copy_len], val[0..copy_len]);
-                    model_slice = model_buf[0..copy_len];
-                }
-            } else if (std.mem.startsWith(u8, trimmed, "cpu MHz") and freq == 0) {
-                if (std.mem.indexOfScalar(u8, trimmed, ':')) |sep| {
-                    const val = std.mem.trim(u8, trimmed[sep + 1 ..], " \t");
-                    const mhz = std.fmt.parseFloat(f64, val) catch 0;
-                    freq = @intFromFloat(mhz);
-                }
+    if (self.cpu_model == null or freq == 0) {
+        var cpuinfo_buf: [8192]u8 = undefined;
+        if (read_file(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
+            var clines = std.mem.splitScalar(u8, cpuinfo, '\n');
+            while (clines.next()) |cline| {
+                const trimmed = std.mem.trim(u8, cline, " \t\r");
+                if (self.cpu_model == null and std.mem.startsWith(u8, trimmed, "model name")) {
+                    if (std.mem.indexOfScalar(u8, trimmed, ':')) |sep| {
+                        const val = std.mem.trim(u8, trimmed[sep + 1 ..], " \t");
+                        self.cpu_model = try gpa.dupe(u8, val);
+                    }
+                } else if (freq == 0 and std.mem.startsWith(u8, trimmed, "cpu MHz"))
+                    if (std.mem.indexOfScalar(u8, trimmed, ':')) |sep| {
+                        const val = std.mem.trim(u8, trimmed[sep + 1 ..], " \t");
+                        freq = @intFromFloat(std.fmt.parseFloat(f64, val) catch 0);
+                    };
             }
         }
     }
 
-    if (freq == 0) {
-        var freq_buf: [64]u8 = undefined;
-        if (read_file(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
-            const khz = std.fmt.parseInt(u32, std.mem.trim(u8, content, " \t\r\n"), 10) catch 0;
-            freq = khz / 1000;
-        }
-    }
-
     return .{
-        .model = try gpa.dupe(u8, model_slice),
-        .usage = usage,
+        .model = try gpa.dupe(u8, self.cpu_model orelse "Unknown"),
+        .usage = rates.usage,
+        .iowait = rates.iowait,
+        .steal = rates.steal,
         .freq = freq,
         .cores = if (core_count > 0) core_count else 1,
     };
@@ -202,34 +194,33 @@ fn fetch_ram_swap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
     var mem_total: u64 = 0;
     var mem_avail: u64 = 0;
     var mem_free: u64 = 0;
+    var mem_cached: u64 = 0;
     var swap_total: u64 = 0;
     var swap_free: u64 = 0;
 
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "MemTotal:")) {
-            mem_total = parse_meminfo_kb(line) * 1024;
-        } else if (std.mem.startsWith(u8, line, "MemAvailable:")) {
-            mem_avail = parse_meminfo_kb(line) * 1024;
-        } else if (std.mem.startsWith(u8, line, "MemFree:")) {
-            mem_free = parse_meminfo_kb(line) * 1024;
-        } else if (std.mem.startsWith(u8, line, "SwapTotal:")) {
-            swap_total = parse_meminfo_kb(line) * 1024;
-        } else if (std.mem.startsWith(u8, line, "SwapFree:")) {
+        if (std.mem.startsWith(u8, line, "MemTotal:"))
+            mem_total = parse_meminfo_kb(line) * 1024
+        else if (std.mem.startsWith(u8, line, "MemAvailable:"))
+            mem_avail = parse_meminfo_kb(line) * 1024
+        else if (std.mem.startsWith(u8, line, "MemFree:"))
+            mem_free = parse_meminfo_kb(line) * 1024
+        else if (std.mem.startsWith(u8, line, "Cached:"))
+            mem_cached = parse_meminfo_kb(line) * 1024
+        else if (std.mem.startsWith(u8, line, "SwapTotal:"))
+            swap_total = parse_meminfo_kb(line) * 1024
+        else if (std.mem.startsWith(u8, line, "SwapFree:"))
             swap_free = parse_meminfo_kb(line) * 1024;
-        }
     }
 
-    const ram_used = if (mem_avail > 0 and mem_total >= mem_avail)
-        mem_total - mem_avail
-    else
-        mem_total -| mem_free;
-
+    const avail = if (mem_avail > 0) mem_avail else mem_free;
     return .{
         .ram = .{
             .total = mem_total,
-            .used = ram_used,
-            .avail = if (mem_avail > 0) mem_avail else mem_free,
+            .used = mem_total -| avail,
+            .avail = avail,
+            .cached = mem_cached,
         },
         .swap = .{
             .total = swap_total,
@@ -257,7 +248,9 @@ fn fetch_disk(io: std.Io) Stats.Disk {
     var st: Statfs = undefined;
     var disk_total: u64 = 0;
     var disk_used: u64 = 0;
-    const rc = std.os.linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&st));
+    var rc = std.os.linux.syscall2(.statfs, @intFromPtr(paths.weft_lib.ptr), @intFromPtr(&st));
+    if (rc != 0)
+        rc = std.os.linux.syscall2(.statfs, @intFromPtr("/"), @intFromPtr(&st));
     if (rc == 0 and st.f_blocks > 0) {
         const bsize: u64 = @intCast(if (st.f_frsize > 0) st.f_frsize else st.f_bsize);
         disk_total = st.f_blocks * bsize;
@@ -270,13 +263,11 @@ fn fetch_disk(io: std.Io) Stats.Disk {
     if (read_file(io, "/proc/diskstats", &ds_buf)) |content| {
         var dlines = std.mem.splitScalar(u8, content, '\n');
         while (dlines.next()) |line| {
-            const trimmed = std.mem.trim(u8, line, " \t\r");
-            if (trimmed.len == 0) continue;
-            var it = std.mem.tokenizeAny(u8, trimmed, " \t");
+            var it = std.mem.tokenizeAny(u8, line, " \t\r");
             _ = it.next();
             _ = it.next();
-            const dev_name = it.next() orelse continue;
-            if (std.mem.startsWith(u8, dev_name, "loop") or std.mem.startsWith(u8, dev_name, "ram"))
+            const dev = it.next() orelse continue;
+            if (std.mem.startsWith(u8, dev, "loop") or std.mem.startsWith(u8, dev, "ram"))
                 continue;
             _ = it.next();
             _ = it.next();
@@ -310,7 +301,8 @@ fn fetch_net(io: std.Io) Stats.Net {
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (trimmed.len == 0 or std.mem.indexOfScalar(u8, trimmed, '|') != null) continue;
+        if (trimmed.len == 0 or std.mem.indexOfScalar(u8, trimmed, '|') != null)
+            continue;
         const colon = std.mem.indexOfScalar(u8, trimmed, ':') orelse continue;
         const iface = std.mem.trim(u8, trimmed[0..colon], " \t");
         var it = std.mem.tokenizeAny(u8, trimmed[colon + 1 ..], " \t");
@@ -328,37 +320,28 @@ fn fetch_net(io: std.Io) Stats.Net {
         }
     }
 
-    if (!has_phys) {
-        total_rx = lo_rx;
-        total_tx = lo_tx;
-    }
-
-    const tcp = fetch_tcp(io);
-
-    return .{
-        .rx_bytes = total_rx,
-        .tx_bytes = total_tx,
-        .tcp_conns = tcp,
-    };
-}
-
-fn fetch_tcp(io: std.Io) u32 {
-    var buf: [512]u8 = undefined;
-    const content = read_file(io, "/proc/net/sockstat", &buf) orelse return 0;
-    var lines = std.mem.splitScalar(u8, content, '\n');
-    while (lines.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (std.mem.startsWith(u8, trimmed, "TCP:")) {
-            var it = std.mem.tokenizeScalar(u8, trimmed[4..], ' ');
-            while (it.next()) |tok| {
-                if (std.mem.eql(u8, tok, "inuse")) {
-                    const s = it.next() orelse return 0;
-                    return std.fmt.parseInt(u32, s, 10) catch 0;
-                }
+    var tcp: u32 = 0;
+    var sock_buf: [512]u8 = undefined;
+    if (read_file(io, "/proc/net/sockstat", &sock_buf)) |sock_content| {
+        var slines = std.mem.splitScalar(u8, sock_content, '\n');
+        sline: while (slines.next()) |sline| {
+            const trimmed = std.mem.trim(u8, sline, " \t\r");
+            if (std.mem.startsWith(u8, trimmed, "TCP:")) {
+                var it = std.mem.tokenizeScalar(u8, trimmed[4..], ' ');
+                while (it.next()) |tok|
+                    if (std.mem.eql(u8, tok, "inuse")) {
+                        tcp = std.fmt.parseInt(u32, it.next() orelse "0", 10) catch 0;
+                        break :sline;
+                    };
             }
         }
     }
-    return 0;
+
+    return .{
+        .rx_bytes = if (has_phys) total_rx else lo_rx,
+        .tx_bytes = if (has_phys) total_tx else lo_tx,
+        .tcp_conns = tcp,
+    };
 }
 
 fn fetch_load(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
@@ -385,255 +368,46 @@ fn fetch_load(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
     };
 }
 
-const TaskMetrics = struct {
-    cpu_usage_usec: u64 = 0,
-    memory_bytes: u64 = 0,
-    memory_peak_bytes: u64 = 0,
-    pids: u32 = 0,
-};
-
-fn collect_proc_tree_metrics(io: std.Io, root_pid: i32, metrics: *TaskMetrics) void {
-    var proc_dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch {
-        metrics.pids = 1;
-        return;
-    };
-    defer proc_dir.close(io);
-
-    const ProcEntry = struct {
-        pid: i32,
-        ppid: i32,
-    };
-    var procs: [512]ProcEntry = undefined;
-    var num_procs: usize = 0;
-
-    var iter = proc_dir.iterate();
-    while (iter.next(io) catch null) |entry| {
-        if (num_procs >= procs.len)
-            break;
-        const pid = std.fmt.parseInt(i32, entry.name, 10) catch continue;
-
-        var stat_path_buf: [64]u8 = undefined;
-        const stat_path = std.fmt.bufPrint(&stat_path_buf, "/proc/{d}/stat", .{pid}) catch continue;
-        var stat_buf: [512]u8 = undefined;
-        const stat_content = read_file(io, stat_path, &stat_buf) orelse continue;
-
-        const rparen = std.mem.lastIndexOfScalar(u8, stat_content, ')') orelse continue;
-        var it = std.mem.tokenizeScalar(u8, stat_content[rparen + 1 ..], ' ');
-        _ = it.next();
-        const ppid_str = it.next() orelse continue;
-        const ppid = std.fmt.parseInt(i32, ppid_str, 10) catch continue;
-
-        procs[num_procs] = .{ .pid = pid, .ppid = ppid };
-        num_procs += 1;
-    }
-
-    var in_tree: [512]bool = @splat(false);
-    for (procs[0..num_procs], 0..) |p, i| {
-        if (p.pid == root_pid) {
-            in_tree[i] = true;
-            break;
-        }
-    }
-
-    var changed = true;
-    while (changed) {
-        changed = false;
-        for (procs[0..num_procs], 0..) |p, i| {
-            if (!in_tree[i]) {
-                for (procs[0..num_procs], 0..) |parent, j| {
-                    if (in_tree[j] and p.ppid == parent.pid) {
-                        in_tree[i] = true;
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    for (procs[0..num_procs], 0..) |p, i| {
-        if (!in_tree[i])
-            continue;
-
-        metrics.pids += 1;
-
-        var statm_path_buf: [64]u8 = undefined;
-        var statm_buf: [128]u8 = undefined;
-        if (std.fmt.bufPrint(&statm_path_buf, "/proc/{d}/statm", .{p.pid})) |statm_path| {
-            if (read_file(io, statm_path, &statm_buf)) |statm_content| {
-                var it = std.mem.tokenizeScalar(u8, statm_content, ' ');
-                _ = it.next();
-                if (it.next()) |rss_str| {
-                    const rss_pages = std.fmt.parseInt(u64, rss_str, 10) catch 0;
-                    metrics.memory_bytes += rss_pages * 4096;
-                }
-            }
-        } else |_| {}
-
-        var stat_path_buf: [64]u8 = undefined;
-        var stat_buf: [512]u8 = undefined;
-        if (std.fmt.bufPrint(&stat_path_buf, "/proc/{d}/stat", .{p.pid})) |stat_path| {
-            if (read_file(io, stat_path, &stat_buf)) |stat_content| {
-                if (std.mem.lastIndexOfScalar(u8, stat_content, ')')) |rparen| {
-                    var it = std.mem.tokenizeScalar(u8, stat_content[rparen + 1 ..], ' ');
-                    var idx: usize = 0;
-                    var utime: u64 = 0;
-                    var stime: u64 = 0;
-                    while (it.next()) |tok| : (idx += 1) {
-                        if (idx == 11)
-                            utime = std.fmt.parseInt(u64, tok, 10) catch 0
-                        else if (idx == 12) {
-                            stime = std.fmt.parseInt(u64, tok, 10) catch 0;
-                            break;
-                        }
-                    }
-                    metrics.cpu_usage_usec += (utime + stime) * 10_000;
-                }
-            }
-        } else |_| {}
-    }
-
-    if (metrics.pids == 0)
-        metrics.pids = 1;
-    metrics.memory_peak_bytes = @max(metrics.memory_peak_bytes, metrics.memory_bytes);
-}
-
-fn is_pid_alive(pid: i32) bool {
-    const rc = std.os.linux.syscall2(.kill, @as(u32, @bitCast(pid)), 0);
-    return std.os.linux.errno(rc) != .SRCH;
-}
-
-fn collect_task_metrics(io: std.Io, tid: Task.Id, sup_pid: ?i32) TaskMetrics {
-    var metrics: TaskMetrics = .{};
-
-    var cg_path_buf: [256]u8 = undefined;
-
-    const cg_path = std.fmt.bufPrint(&cg_path_buf, "/sys/fs/cgroup/weft/{s}-{s}-{s}", .{
-        tid.workspace,
-        tid.pipeline,
-        &tid.deployment.to_string(),
-    }) catch null;
-
-    if (cg_path) |cgp| {
-        if (std.Io.Dir.cwd().openDir(io, cgp, .{})) |svc_dir| {
-            defer svc_dir.close(io);
-            var mem_buf: [64]u8 = undefined;
-            if (svc_dir.openFile(io, "pids.current", .{ .mode = .read_only })) |f| {
-                defer f.close(io);
-                const n = f.readPositionalAll(io, &mem_buf, 0) catch 0;
-                metrics.pids = std.fmt.parseInt(u32, std.mem.trim(u8, mem_buf[0..n], " \t\r\n"), 10) catch 0;
-            } else |_| {}
-
-            if (metrics.pids > 0) {
-                if (svc_dir.openFile(io, "memory.current", .{ .mode = .read_only })) |f| {
-                    defer f.close(io);
-                    const n = f.readPositionalAll(io, &mem_buf, 0) catch 0;
-                    metrics.memory_bytes = std.fmt.parseInt(u64, std.mem.trim(u8, mem_buf[0..n], " \t\r\n"), 10) catch 0;
-                } else |_| {}
-
-                if (svc_dir.openFile(io, "memory.peak", .{ .mode = .read_only })) |f| {
-                    defer f.close(io);
-                    const n = f.readPositionalAll(io, &mem_buf, 0) catch 0;
-                    metrics.memory_peak_bytes = std.fmt.parseInt(u64, std.mem.trim(u8, mem_buf[0..n], " \t\r\n"), 10) catch 0;
-                } else |_| {}
-
-                var cpu_stat_buf: [512]u8 = undefined;
-                if (svc_dir.openFile(io, "cpu.stat", .{ .mode = .read_only })) |f| {
-                    defer f.close(io);
-                    const n = f.readPositionalAll(io, &cpu_stat_buf, 0) catch 0;
-                    var clines = std.mem.splitScalar(u8, cpu_stat_buf[0..n], '\n');
-                    while (clines.next()) |cline| {
-                        if (std.mem.startsWith(u8, cline, "usage_usec ")) {
-                            var it = std.mem.tokenizeScalar(u8, cline["usage_usec ".len..], ' ');
-                            metrics.cpu_usage_usec = parse_next_u64(&it);
-                        }
-                    }
-                } else |_| {}
-
-                return metrics;
-            }
-        } else |_| {}
-    }
-
-    if (sup_pid) |sp|
-        collect_proc_tree_metrics(io, sp, &metrics);
-
-    return metrics;
-}
-
-fn fetch_services(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.Service {
-    var list: std.ArrayList(Stats.Service) = .empty;
+fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTask {
+    var list: std.ArrayList(Stats.ActiveTask) = .empty;
     errdefer {
-        for (list.items) |svc|
-            svc.task.free_duped(gpa);
+        for (list.items) |active|
+            active.id.free_duped(gpa);
         list.deinit(gpa);
     }
 
-    if (std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true })) |active_dir| {
-        defer active_dir.close(io);
-        var iter = active_dir.iterate();
-        while (iter.next(io) catch null) |entry| {
-            var link_buf: [std.posix.PATH_MAX]u8 = undefined;
-            const link_len = active_dir.readLink(io, entry.name, &link_buf) catch continue;
+    var active_dir = std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true }) catch return &.{};
+    defer active_dir.close(io);
 
-            const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse continue;
+    var iter = active_dir.iterate();
+    while (iter.next(io) catch null) |entry| {
+        var link_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const link_len = active_dir.readLink(io, entry.name, &link_buf) catch continue;
+        const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse continue;
 
-            const already_added = existing: for (list.items) |existing| {
-                if (std.mem.eql(u8, existing.task.id.workspace, tid.workspace) and
-                    std.mem.eql(u8, existing.task.id.pipeline, tid.pipeline) and
-                    existing.task.id.deployment.eq(tid.deployment))
-                    break :existing true;
-            } else false;
-            if (already_added)
-                continue;
+        const duplicate = existing: for (list.items) |existing| {
+            if (std.mem.eql(u8, existing.id.workspace, tid.workspace) and
+                std.mem.eql(u8, existing.id.pipeline, tid.pipeline) and
+                existing.id.deployment.eq(tid.deployment))
+                break :existing true;
+        } else false;
+        if (duplicate)
+            continue;
 
-            var task_dir = active_dir.openDir(io, entry.name, .{}) catch continue;
-            defer task_dir.close(io);
-
-            var status_buf: [128]u8 = undefined;
-            const status_len = if (task_dir.openFile(io, "status", .{ .mode = .read_only })) |f| blk: {
-                defer f.close(io);
-                break :blk f.readPositionalAll(io, &status_buf, 0) catch 0;
-            } else |_| 0;
-            if (status_len == 0)
-                continue;
-
-            var slice: []const u8 = status_buf[0..status_len];
-            const status = zoto.deserialize(null, &slice, Task.Status, .{ .header = true }) catch continue;
-            switch (status) {
-                .preparing, .running, .harvesting, .frozen => {},
-                .done, .skipped, .failed, .killed, .not_found => continue,
-            }
-
-            var pid_path_buf: [256]u8 = undefined;
-            const pid_path = std.fmt.bufPrint(&pid_path_buf, paths.task_run_pid, .{ tid.workspace, tid.pipeline, tid.deployment }) catch null;
-            var sup_pid: ?i32 = null;
-            if (pid_path) |pp| {
-                var pid_buf: [32]u8 = undefined;
-                if (read_file(io, pp, &pid_buf)) |pid_str| {
-                    const trimmed = std.mem.trim(u8, pid_str, " \t\r\n");
-                    if (std.fmt.parseInt(i32, trimmed, 10)) |p| {
-                        if (!is_pid_alive(p))
-                            continue;
-                        sup_pid = p;
-                    } else |_| {}
-                }
-            }
-
-            const metrics = collect_task_metrics(io, tid, sup_pid);
-            if (metrics.pids == 0)
-                continue;
-
-            const t = Task{ .id = tid };
-            try list.append(gpa, .{
-                .task = try t.dupe(gpa),
-                .cpu_usage_usec = metrics.cpu_usage_usec,
-                .memory_bytes = metrics.memory_bytes,
-                .memory_peak_bytes = metrics.memory_peak_bytes,
-                .pids = metrics.pids,
-            });
+        const task: Task = .{ .id = tid };
+        if (!(task.is_active(gpa, io) catch false))
+            continue;
+        const status = task.read_status(gpa, io) catch continue;
+        switch (status) {
+            .preparing, .running, .harvesting, .frozen => {},
+            .done, .skipped, .failed, .killed, .not_found => continue,
         }
-    } else |_| {}
+
+        try list.append(gpa, .{
+            .id = try tid.dupe(gpa),
+            .status = status,
+        });
+    }
 
     return try list.toOwnedSlice(gpa);
 }

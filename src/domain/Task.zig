@@ -5,7 +5,6 @@ const domain = @import("../domain/domain.zig");
 const DotEnv = @import("../domain/DotEnv.zig");
 const log = @import("log.zig").log;
 const paths = @import("../domain/paths.zig");
-const proto = @import("../domain/proto.zig");
 const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const CGroup2 = @import("../util/CGroup2.zig");
@@ -326,26 +325,185 @@ pub fn free_duped(self: @This(), alloc: std.mem.Allocator) void {
     self.id.free_duped(alloc);
 }
 
-pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?proto.task.poll.TaskUsage {
-    const cg = self.cgroup(gpa) catch return null;
-    defer cg.deinit(gpa);
+pub const Usage = struct {
+    time: std.Io.Timestamp,
+    pids: u32 = 0,
+    cpu_usec: u64 = 0,
+    user_usec: u64 = 0,
+    system_usec: u64 = 0,
+    throttled_usec: u64 = 0,
+    memory_bytes: u64 = 0,
+    memory_peak_bytes: u64 = 0,
+    swap_bytes: u64 = 0,
+    io_read_bytes: u64 = 0,
+    io_write_bytes: u64 = 0,
+    oom_kills: u64 = 0,
+};
 
-    const mem_bytes = cg.memory_current_get(gpa, io) catch |e|
-        if (e == error.Canceled)
-            return e
-        else
-            0;
+pub const Limits = struct {
+    cpu_quota: ?u64 = null,
+    cpu_period: u64 = 100000,
+    memory_max: ?u64 = null,
+    memory_high: ?u64 = null,
+    swap_max: ?u64 = null,
+    pids_max: ?u64 = null,
+};
 
-    const cpu: CGroup2.CpuStat = cg.cpu_stat_get(gpa, io) catch |e|
-        if (e == error.Canceled)
-            return e
-        else
-            .{};
+pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) ?Limits {
+    from_cgroup: {
+        const cg = self.cgroup(gpa) catch break :from_cgroup;
+        defer cg.deinit(gpa);
+        const lim = cg.limits_get(gpa, io) catch break :from_cgroup;
+        return .{
+            .cpu_quota = lim.cpu_max.quota,
+            .cpu_period = lim.cpu_max.period,
+            .memory_max = lim.memory_max,
+            .memory_high = lim.memory_high,
+            .swap_max = lim.swap_max,
+            .pids_max = lim.pids_max,
+        };
+    }
 
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const spec = self.read_spec(gpa, arena.allocator(), io) catch return null;
     return .{
-        .cpu_usec = cpu.usage_usec,
-        .memory_bytes = mem_bytes,
+        .cpu_quota = spec.tune.cpu.quota,
+        .cpu_period = spec.tune.cpu.max orelse 100000,
+        .memory_max = spec.tune.mem.max,
+        .memory_high = spec.tune.mem.high,
+        .swap_max = spec.tune.mem.swap.max,
+        .pids_max = spec.tune.io.pids_max,
     };
+}
+
+pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
+    const now = std.Io.Clock.now(.real, io);
+
+    from_cgroup: {
+        const cg = self.cgroup(gpa) catch break :from_cgroup;
+        defer cg.deinit(gpa);
+        const m = cg.metrics_get(gpa, io) catch |err|
+            if (err == error.Canceled)
+                return err
+            else
+                break :from_cgroup;
+        if (m.pids == 0)
+            break :from_cgroup;
+        return .{
+            .time = now,
+            .pids = m.pids,
+            .cpu_usec = m.cpu.usage_usec,
+            .user_usec = m.cpu.user_usec,
+            .system_usec = m.cpu.system_usec,
+            .throttled_usec = m.cpu.throttled_usec,
+            .memory_bytes = m.memory_bytes,
+            .memory_peak_bytes = m.memory_peak_bytes,
+            .swap_bytes = m.swap_bytes,
+            .io_read_bytes = m.io.read_bytes,
+            .io_write_bytes = m.io.write_bytes,
+            .oom_kills = m.memory_events.oom_kill,
+        };
+    }
+
+    const root_pid = (try self.read_supervisor_pid(gpa, io)) orelse return null;
+    const kill_rc = std.os.linux.syscall2(.kill, @as(u32, @bitCast(root_pid)), 0);
+    if (std.os.linux.errno(kill_rc) == .SRCH)
+        return null;
+
+    var res: Usage = .{ .time = now };
+    proc_tree: {
+        var proc_dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch {
+            res.pids = 1;
+            break :proc_tree;
+        };
+        defer proc_dir.close(io);
+
+        const ProcEntry = struct { pid: i32, ppid: i32 };
+        var procs: [512]ProcEntry = undefined;
+        var num_procs: usize = 0;
+
+        var iter = proc_dir.iterate();
+        while (iter.next(io) catch null) |entry| {
+            if (num_procs >= procs.len)
+                break;
+            const pid = std.fmt.parseInt(i32, entry.name, 10) catch continue;
+            var path_buf: [64]u8 = undefined;
+            const stat_path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch continue;
+            var stat_buf: [512]u8 = undefined;
+            const stat_str = std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch continue;
+            const rparen = std.mem.lastIndexOfScalar(u8, stat_str, ')') orelse continue;
+            var it = std.mem.tokenizeScalar(u8, stat_str[rparen + 1 ..], ' ');
+            _ = it.next();
+            const ppid = std.fmt.parseInt(i32, it.next() orelse continue, 10) catch continue;
+            procs[num_procs] = .{ .pid = pid, .ppid = ppid };
+            num_procs += 1;
+        }
+
+        var in_tree: [512]bool = @splat(false);
+        p_entry: for (procs[0..num_procs], 0..) |p_entry, i|
+            if (p_entry.pid == root_pid) {
+                in_tree[i] = true;
+                break :p_entry;
+            };
+
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (procs[0..num_procs], 0..) |child, i|
+                if (!in_tree[i])
+                    parent: for (procs[0..num_procs], 0..) |parent, j|
+                        if (in_tree[j] and child.ppid == parent.pid) {
+                            in_tree[i] = true;
+                            changed = true;
+                            break :parent;
+                        };
+        }
+
+        for (procs[0..num_procs], 0..) |proc, i| {
+            if (!in_tree[i])
+                continue;
+            res.pids += 1;
+
+            var path_buf: [64]u8 = undefined;
+            if (std.fmt.bufPrint(&path_buf, "/proc/{d}/statm", .{proc.pid})) |statm_path| {
+                var statm_buf: [128]u8 = undefined;
+                if (std.Io.Dir.cwd().readFile(io, statm_path, &statm_buf)) |statm_str| {
+                    var it = std.mem.tokenizeScalar(u8, statm_str, ' ');
+                    _ = it.next();
+                    if (it.next()) |rss_str|
+                        res.memory_bytes += (std.fmt.parseInt(u64, rss_str, 10) catch 0) * 4096;
+                } else |_| {}
+            } else |_| {}
+
+            if (std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{proc.pid})) |stat_path| {
+                var stat_buf: [512]u8 = undefined;
+                if (std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch null) |stat_str|
+                    if (std.mem.lastIndexOfScalar(u8, stat_str, ')')) |rparen| {
+                        var it = std.mem.tokenizeScalar(u8, stat_str[rparen + 1 ..], ' ');
+                        var idx: usize = 0;
+                        var utime: u64 = 0;
+                        var stime: u64 = 0;
+                        tok: while (it.next()) |tok| : (idx += 1)
+                            if (idx == 11) {
+                                utime = std.fmt.parseInt(u64, tok, 10) catch 0;
+                            } else if (idx == 12) {
+                                stime = std.fmt.parseInt(u64, tok, 10) catch 0;
+                                break :tok;
+                            };
+                        res.user_usec += utime * 10_000;
+                        res.system_usec += stime * 10_000;
+                        res.cpu_usec += (utime + stime) * 10_000;
+                    };
+            } else |_| {}
+        }
+
+        if (res.pids == 0)
+            res.pids = 1;
+        res.memory_peak_bytes = res.memory_bytes;
+    }
+
+    return res;
 }
 
 pub const Spec = struct {
