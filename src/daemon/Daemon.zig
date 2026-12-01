@@ -38,6 +38,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
     const alloc = arena.allocator();
     const config = try DaemonInstall.read_config(alloc, io);
 
+    log(.daemon, .info, "{any}", .{config});
+
     var server = try Server.init(
         io,
         config.port,
@@ -77,6 +79,7 @@ pub fn reload(self: *@This()) !void {
     self.keys = new_keys;
     self.config = try DaemonInstall.read_config(self.arena.allocator(), self.io);
     log(.daemon_keys, .info, "Daemon reloaded", .{});
+    log(.daemon, .info, "{any}", .{self.config});
 }
 
 pub fn run_client_server(self: *@This()) !void {

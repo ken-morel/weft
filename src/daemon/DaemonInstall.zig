@@ -14,7 +14,7 @@ pub const Isolate = bitpack struct(u8) {
     mount: bool,
     pid: bool,
     net: bool,
-    bin: bool = true,
+    bin: bool = false,
     __pad: u3 = 0,
 
     pub const templates = [_]struct { []const u8, @This() }{
