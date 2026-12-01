@@ -2,6 +2,10 @@
 
 ## v0.2.0-dev
 
+- **Sources patterns**:
+  - Sources now accept multiline strings, the first line is the bast path(folder), and the rest of the lines are glob patterns to specify files to include(making it a whiltelist) or exclude.
+- **Migration to zoton**:
+  - Weft now uses `zoton` for handling configuration files, allowing for maps to be specified in sources and others.
 - **Native Linux Task Supervisor & Isolation**:
   - Replaced `systemd-run` task execution with native Linux namespaces (`CLONE_NEWNS`, `NEWUTS`, `NEWIPC`, `NEWPID`, `NEWNET`, `NEWCGROUP`) and cgroups v2 (`CGroup2.zig`).
   - Added dedicated supervisor process (`weft supervisor supervise`, `weft supervisor spawn`) to manage task sandboxes, `pivot_root`, tmpfs mounts, read-only overlays, sibling policies, and signal propagation.
@@ -51,7 +55,7 @@
 
 ## v0.1.0
 
-- Weft daemon, running pipelines on remotes using systemd. 
+- Weft daemon, running pipelines on remotes using systemd.
 - Weft client, in the same binary and querying the remote.
 - Initial weft.zon schema version, firuging remotes, pipelines, environments, sources.
 - Wire protocol usinz zoto, Ed2519 for ssh-like authentication and XChaCha20Poly1305.

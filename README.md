@@ -63,80 +63,80 @@ The binary is output to `zig-out/bin/weft`.
 
 #### `weft init` and `weft check`
 
-- `weft init`  
+- `weft init`
   Initializes a workspace in the current directory by creating `weft/weft.zon`, `weft/.gitignore`, `weft/do/`, and `weft/cache/`.
-- `weft check`  
+- `weft check`
   Validates `weft/weft.zon`: verifies workspace/pipeline/mode/environment identifiers, checks that all pipeline inputs and sources exist, detects dependency cycles and duplicate outputs, checks remote group constraints (`.on`), and ensures referenced script files and required environment variables resolve.
 
 #### `weft do` and `weft resume`
 
-- `weft do {[mode:][remote.]pipeline | - ...}`  
+- `weft do {[mode:][remote.]pipeline | - ...}`
   Packages local sources, resolves the dependency graph for the specified targets, transfers required artifacts across remotes, and runs the tasks.
   - Omitting `<remote>.` defaults to `local`.
   - Omitting `<mode>:` on the first target defaults to `default`. Subsequent targets without an explicit `<mode>:` inherit the preceding target's mode (e.g. `weft do prod:db.migrate db.server` runs both in `prod` mode).
   - A standalone `-` token acts as an execution barrier: all targets before `-` must complete before any target after `-` is scheduled (e.g. `weft do site_fetch - site_build`). Targets within the same stage run concurrently.
   - Each deployment is assigned an 8-character lowercase Crockford Base32 ID (30-bit 250ms timestamp + 10-bit random salt) and recorded under `weft/do/<deployment>/deployment.zon`.
-- `weft resume [deployment]`  
+- `weft resume [deployment]`
   Resumes an interrupted or failed deployment from `weft/do/`, skipping steps already marked done and retrying failed or pending steps.
   - `deployment` accepts a full 8-character ID or a unique suffix (minimum 2 characters), defaulting to the latest deployment.
 
 #### `weft env`
 
-- `weft env [mode:]name[,name...] [-- cmds...]`  
+- `weft env [mode:]name[,name...] [-- cmds...]`
   Resolves Nix packages and environment variables for one or more comma-separated pipelines or environments (matching `pipelines` first, then `environments`), provisions any missing `/nix/store/` packages through the `local` daemon, and spawns `cmds` (or `$SHELL` if omitted) in the current working directory.
   - Multiple environments are merged left-to-right, deduplicating packages and allowing later variables to override earlier ones.
   - Prepends `/nix/store/<pkg>/bin` paths to `PATH` and exports `WEFT_ENV`, `WEFT_MODE`, `WEFT_WORKSPACE`, and `WEFT_VERSION`.
 
 #### `weft task`
 
-- `weft task spawn {[mode:][remote.]pipeline} [deployment]`  
+- `weft task spawn {[mode:][remote.]pipeline} [deployment]`
   Executes a single pipeline step inside an existing deployment (defaulting to latest) without scheduling its upstream dependencies. All input artifacts required by the pipeline must already exist in that deployment.
-- `weft task kill {[remote.]pipeline} [deployment]`  
+- `weft task kill {[remote.]pipeline} [deployment]`
   Sends a termination request to the supervisor for the specified task in `deployment` (defaulting to latest).
-- `weft task logs {[remote.]pipeline} [deployment] [-from <offset>]`  
+- `weft task logs {[remote.]pipeline} [deployment] [-from <offset>]`
   Streams combined stdout/stderr for a running or completed task starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
 
 #### `weft artifact`
 
-- `weft artifact pull <name> [remote] [deployment]`  
+- `weft artifact pull <name> [remote] [deployment]`
   Downloads artifact `<name>` from `<remote>` (default `local`) into `weft/do/<deployment>/<name>/`.
-- `weft artifact push <name> [remote] [deployment]`  
+- `weft artifact push <name> [remote] [deployment]`
   Uploads artifact or source `<name>` from `weft/do/<deployment>/<name>/` to `<remote>` (default `local`).
-- `weft artifact register <name> [remote] [deployment]`  
+- `weft artifact register <name> [remote] [deployment]`
   Records `<remote>` (default `local`) as holding `<name>` in `deployment.zon` without transferring files, and prints the local artifact directory path to `stdout`.
-- `weft artifact path <name> [deployment]`  
+- `weft artifact path <name> [deployment]`
   Prints the local filesystem path `weft/do/<deployment>/<name>` to `stdout`.
 
 #### `weft cache`
 
 `pull` transfers persistent workspace caches from a remote into `weft/cache/<remote>/<cache>/`. `push` transfers from `weft/cache/` to a remote.
 
-- `weft cache pull {remote[.cache]}`  
+- `weft cache pull {remote[.cache]}`
   Pulls a specific cache (`remote.cache`), or all caches referenced in `keep` across `weft/weft.zon` (`remote`).
-- `weft cache push {src_remote[.src_cache]} [dst_remote[.dst_cache]]`  
+- `weft cache push {src_remote[.src_cache]} [dst_remote[.dst_cache]]`
   Pushes one or more local caches to a remote:
   - `a.foo` — pushes `weft/cache/a/foo` to remote `a` as `foo`.
   - `a` — pushes all caches under `weft/cache/a/` to remote `a`.
   - `a.foo b` or `a.foo b.foo` — pushes `weft/cache/a/foo` to remote `b` as `foo`.
   - `a.foo b.bar` — pushes `weft/cache/a/foo` to remote `b` renamed as `bar`.
   - `a b` — pushes all caches under `weft/cache/a/` to remote `b`.
-- `weft cache path {remote[.cache]}`  
+- `weft cache path {remote[.cache]}`
   Prints `weft/cache/<remote>[/<cache>]`.
 
 #### `weft remote` and `weft daemon`
 
-- `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [template]`  
+- `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [template]`
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [template]`, and registers the local client's public key. `user@` defaults to `root@`.
-- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey]`  
+- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey]`
   Registers a 64-character hex Ed25519 public key (defaulting to the local client's key) on a remote daemon over SSH.
-- `weft remote monitor [{remote_name|domain:port|ip:port|local}]`  
+- `weft remote monitor [{remote_name|domain:port|ip:port|local}]`
   Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`).
-- `weft daemon install [template]`  
+- `weft daemon install [template]`
   Installs the running binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host utilities into `/var/lib/weft/bin/`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`). Requires root.
   - `template` is a hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
-- `weft daemon run`  
+- `weft daemon run`
   Runs the daemon in the foreground.
-- `weft daemon register <key>`  
+- `weft daemon register <key>`
   Appends a 64-character hex Ed25519 public key to `/etc/weft/keys` and signals the local daemon over `/run/weft/weft.pipe` to reload authorized keys.
 
 #### `weft nix`, `weft zoto`, `weft key`, `weft version`
@@ -187,7 +187,10 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
     .retention = .{ .archive = 10, .artifacts = 2 },
     .sources = .{
         .backend = "backend/",
-        .web = "web/",
+        .web =
+        \\web/
+        \\!node_modules
+        ,
     },
     .environments = .{
         .bun = .{ .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"} },
@@ -209,7 +212,10 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
 
 - `workspace` (`[]const u8`, required): Project identifier used by remote daemons to namespace state on disk. Must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
 - `modes` (`[]const []const u8`, default `.{"default"}`): Valid execution modes accepted in `<mode>:<remote>.<pipeline>` targets and `<mode>:<item>` conditional configuration entries.
-- `sources` (optional map of `<name> = "<relative_dir>"`): When omitted or `null`, defaults to `.{ .src = "." }`.
+- `sources` (optional map of `<name> = "<spec>"`): When omitted or `null`, defaults to `.{ .src = "." }`. Each `<spec>` may be a single-line relative directory path or a multiline string where the first line is the root directory and subsequent lines are glob patterns relative to that directory (blank lines and `#` comments are ignored):
+  - Positive patterns (`src/`, `/build.zig`, `*.zig`) include matching paths; `!`-prefixed patterns (`!dist/`, `!*.log`) exclude them. Rules are evaluated in order (last match wins), and directory patterns match nested files.
+  - When at least one include pattern is present, only matched paths are included; when only exclude patterns (or no patterns) are present, everything not ignored by `.gitignore`/`.weftignore`/`.ignore` is included by default.
+  - Patterns without a `/` match at any depth; prefix with `/` or `./` to anchor to the source root (e.g. `/src`).
 - `environments` (map of `<name> = .{ ... }`, default `.{}`): Reusable package/variable bundles referenced from pipeline `.env.uses`.
 - `pipelines` (map of `<name> = .{ ... }`, default `.{}`): Task definitions.
 - `remotes` (map of `<name> = .{ ... }`, default `.{ .local = .{ .groups = "local" } }`): Target hosts.
