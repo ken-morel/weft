@@ -1,6 +1,6 @@
 .{
     .workspace = "weft",
-    .modes = .{ "default", "pages", "release" },
+    .modes = .{ "default", "pages" },
     .remotes = .{
         .local = .{ .groups = "local" },
     },
@@ -9,22 +9,11 @@
         \\site/
         // \\!node_modules
         ,
-        .weft =
-        \\.
-        // \\/build.zig
-        // \\/build.zig.zon
-        // \\/src
-        ,
     },
     .environments = .{
         .bun = .{
             .pkgs = .{
                 "qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2",
-            },
-        },
-        .zvm = .{
-            .pkgs = .{
-                "n6i9l47z2v3n9pgvnnvc69fyjw6374rc-zvm-0.9.1",
             },
         },
     },
@@ -73,27 +62,6 @@
                 .vars = .{
                     .PORT = "6080",
                 },
-            },
-        },
-        .fetch = .{
-            .out = .{},
-            .env = .{
-                .uses = .{"zvm"},
-                .vars = .{
-                    .TIMEOUT = "6000000",
-                },
-            },
-        },
-        .build = .{
-            .in = .{"-weft"},
-            .env = .{
-                .uses = .{"zvm"},
-            },
-            .tune = .{
-                .net = .{ .private = true },
-            },
-            .keep = .{
-                .zig_cache = ".zig-cache",
             },
         },
     },

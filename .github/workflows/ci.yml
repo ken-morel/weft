@@ -21,23 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
         with:
-          version: nightly
-          daemon: kvm-small
-          cache-nix: true
-          cache-keep: true
+          version: master
 
-      - name: Check Weft workspace
-        run: weft check
-
-      - name: Build Weft
-        run: weft do fetch - build
+      - name: Build Weft (ReleaseSafe)
+        run: zig build -Doptimize=ReleaseSafe
 
       - name: Smoke test built binary
         run: |
-          BUILD_DIR="$(weft artifact path build)"
-          "${BUILD_DIR}/weft" version
+          ./zig-out/bin/weft version
+          ./zig-out/bin/weft check
 
   site:
     name: Test & Build Site

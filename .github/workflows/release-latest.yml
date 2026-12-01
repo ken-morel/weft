@@ -17,23 +17,18 @@ jobs:
       - name: Checkout weft
         uses: actions/checkout@v4
 
-      - name: Setup Weft
-        uses: ./
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
         with:
-          version: nightly
-          daemon: kvm-small
-          cache-nix: true
-          cache-keep: true
+          version: master
 
-      - name: Check Weft workspace
-        run: weft check
-
-      - name: Build Weft release binaries with Weft
-        run: weft do fetch - release:build
-
-      - name: Locate build artifact
-        id: artifact
-        run: echo "path=$(weft artifact path build)" >> "$GITHUB_OUTPUT"
+      - name: Build Weft (ReleaseSafe)
+        run: |
+          for arch in x86_64 aarch64; do
+            zig build -Doptimize=ReleaseSafe -Dtarget="${arch}-linux" -p "zig-out-${arch}"
+            tar -czf "weft-linux-${arch}.tar.gz" -C "zig-out-${arch}/bin" weft
+          done
+          sha256sum weft-linux-x86_64.tar.gz weft-linux-aarch64.tar.gz > checksums.txt
 
       - name: Move nightly tag
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -48,6 +43,6 @@ jobs:
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Weft Nightly' }}
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
           files: |
-            ${{ steps.artifact.outputs.path }}/weft-linux-x86_64.tar.gz
-            ${{ steps.artifact.outputs.path }}/weft-linux-aarch64.tar.gz
-            ${{ steps.artifact.outputs.path }}/checksums.txt
+            weft-linux-x86_64.tar.gz
+            weft-linux-aarch64.tar.gz
+            checksums.txt
