@@ -14,7 +14,8 @@ pub const Isolate = bitpack struct(u8) {
     mount: bool,
     pid: bool,
     net: bool,
-    __pad: u4 = 0,
+    bin: bool = true,
+    __pad: u3 = 0,
 
     pub const templates = [_]struct { []const u8, @This() }{
         .{ "kvm", .{ .cgroups = true, .mount = true, .pid = true, .net = true } },
@@ -69,7 +70,9 @@ pub const Config = struct {
             else if (std.fmt.parseInt(u16, part, 10) catch null) |p|
                 cfg.port = p
             else {
-                log(.config, .err,
+                log(
+                    .config,
+                    .err,
                     "unknown template component '{s}'. Valid isolates: kvm, lxc, vz. Valid scales: atomic, tiny, small, large. Or a valid u16 port number",
                     .{part},
                 );
@@ -314,12 +317,13 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         try config_writer.interface.flush();
 
         try config_file.replace(io);
-        log(.daemon_install, .info, "wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}; scale: max_workers={d})", .{
+        log(.daemon_install, .info, "wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}, bin={}; scale: max_workers={d})", .{
             paths.weft_config_file,
             config.isolate.cgroups,
             config.isolate.mount,
             config.isolate.pid,
             config.isolate.net,
+            config.isolate.bin,
             config.scale.max_workers,
         });
         break :write_config;

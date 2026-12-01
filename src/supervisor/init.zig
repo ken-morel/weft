@@ -66,6 +66,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         f.close(io);
 
     if (isolate.mount) {
+        const isolate_bin = isolate.bin or spec.tune.io.isolate_host_bin;
         var flags: usize = std.os.linux.CLONE.NEWNS | std.os.linux.CLONE.NEWUTS | std.os.linux.CLONE.NEWIPC;
         if (isolate.net and spec.tune.net.private)
             flags |= std.os.linux.CLONE.NEWNET;
@@ -100,7 +101,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
 
             const mounts = [_][:0]const u8{ "/lib", "/lib64", "/usr/lib", "/usr/lib64" };
             var has_mount: [mounts.len]bool = @splat(false);
-            for (mounts, &has_mount) |m, *h| {
+            if (!isolate_bin) for (mounts, &has_mount) |m, *h| {
                 const stat = cwd.statFile(
                     io,
                     m,
@@ -114,7 +115,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                     try rootfs_dir.createDirPath(io, m[1..]);
                     h.* = true;
                 } else log(.supervisor_init, .warn, "stat on {s} reported kind {any}", .{ m, stat.kind });
-            }
+            };
 
             const script = spec.script orelse unreachable;
             try rootfs_dir.writeFile(io, .{
@@ -163,24 +164,28 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                 "nix/store",
                 .{ .read_only = true, .allow_exec = true },
             );
-            try mount.bind(
-                paths.weft_bin,
-                "bin",
-                .{ .read_only = true, .allow_exec = true },
-            );
+            if (!isolate_bin) host_bin: {
+                try mount.bind(
+                    paths.weft_bin,
+                    "bin",
+                    .{ .read_only = true, .allow_exec = true },
+                );
 
-            for (mounts, has_mount) |m, h|
-                if (h)
-                    try mount.bind(
-                        m,
-                        m[1..],
-                        .{ .read_only = true, .allow_exec = true },
-                    );
+                for (mounts, has_mount) |m, h|
+                    if (h)
+                        try mount.bind(
+                            m,
+                            m[1..],
+                            .{ .read_only = true, .allow_exec = true },
+                        );
 
-            if (cwd.statFile(io, "/etc/ld.so.cache", .{ .follow_symlinks = true })) |_| {
-                try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "etc/ld.so.cache" });
-                try mount.bind("/etc/ld.so.cache", "etc/ld.so.cache", .{ .read_only = true });
-            } else |_| {}
+                //TODO: Check if we need to link more things in /etc
+                if (cwd.statFile(io, "/etc/ld.so.cache", .{ .follow_symlinks = true })) |_| {
+                    try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "etc/ld.so.cache" });
+                    try mount.bind("/etc/ld.so.cache", "etc/ld.so.cache", .{ .read_only = true });
+                } else |_| {}
+                break :host_bin;
+            }
 
             if (!spec.tune.net.private) {
                 try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "etc/resolv.conf" });
