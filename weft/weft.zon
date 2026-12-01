@@ -5,7 +5,10 @@
         .local = .{ .groups = "local" },
     },
     .sources = .{
-        .site = "site/",
+        .site =
+        \\site/
+        \\!node_modules
+        ,
         .weft =
         \\.
         \\/build.zig
