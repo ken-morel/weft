@@ -61,7 +61,7 @@ pub const Pipeline = struct {
                 enum { tmpfs, read, read_write },
                 []const u8,
             } = &.{},
-            host_bin: bool = true,
+            isolate_host_bin: bool = false,
         };
         cpu: Cpu = .{},
         mem: Mem = .{},

@@ -66,7 +66,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         f.close(io);
 
     if (isolate.mount) {
-        const isolate_bin = isolate.bin or spec.tune.io.host_bin;
+        const isolate_bin = isolate.bin or spec.tune.io.isolate_host_bin;
         var flags: usize = std.os.linux.CLONE.NEWNS | std.os.linux.CLONE.NEWUTS | std.os.linux.CLONE.NEWIPC;
         if (isolate.net and spec.tune.net.private)
             flags |= std.os.linux.CLONE.NEWNET;
