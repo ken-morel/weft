@@ -22,18 +22,20 @@ Commands accept arguments positionally or as named flags (`-<field> <value>`), w
 Prebuilt static binaries are published for Linux `x86_64` and `aarch64`:
 
 ```bash
-curl -fsSL "https://github.com/ken-morel/weft/releases/download/nightly/weft-linux-$(uname -m).tar.gz" | sudo tar -xz -C /usr/local/bin
+curl -fsSL "https://github.com/ken-morel/weft/releases/latest/download/weft-linux-$(uname -m).tar.gz" | sudo tar -xz -C /usr/local/bin
 sudo chmod +x /usr/local/bin/weft
 ```
+
+For nightly builds, replace `latest/download` with `download/nightly`.
 
 #### GitHub Actions
 
 Supports Linux `x86_64` and `aarch64` runners (outputs: `arch`, `public-key`).
 
 ```yaml
-- uses: ken-morel/weft@nightly
+- uses: ken-morel/weft@v0.2.0
   with:
-    version: nightly         # Release tag (default: nightly)
+    version: v0.2.0          # Release tag (default: nightly)
     daemon: kvm-small        # Optional: install & start local daemon (e.g. kvm, kvm-small, lxc, vz, default)
     client-key: ${{ secrets.WEFT_CLIENT_KEY }}     # Optional: 64-char hex or base64 of ~/.config/weft/key
     client-config: |         # Optional: ~/.config/weft/config.zon
@@ -95,6 +97,8 @@ The binary is output to `zig-out/bin/weft`.
   Sends a termination request to the supervisor for the specified task in `deployment` (defaulting to latest).
 - `weft task logs {[remote.]pipeline} [deployment] [-from <offset>]`
   Streams combined stdout/stderr for a running or completed task starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
+- `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]`
+  Monitors a single task on a remote (defaulting to the latest deployment), displaying live CPU and memory graphs. Pass `--raw` to stream raw `zoto` poll responses to `stdout` (e.g. `weft task monitor site_build --raw | weft zoto decode --json`).
 
 #### `weft artifact`
 
@@ -129,8 +133,8 @@ The binary is output to `zig-out/bin/weft`.
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [template]`, and registers the local client's public key. `user@` defaults to `root@`.
 - `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey]`
   Registers a 64-character hex Ed25519 public key (defaulting to the local client's key) on a remote daemon over SSH.
-- `weft remote monitor [{remote_name|domain:port|ip:port|local}]`
-  Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`).
+- `weft remote monitor [{remote_name|domain:port|ip:port|local}] [-samples <n>] [-from <timestamp>] [--raw]`
+  Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`). `-from` accepts `earliest`, `now`, `-<N><s|m|h|d>`, or `YYYY-MM-DDTHH:MM:SS`. Pass `--raw` to emit raw `zoto` frames to `stdout` (e.g. `weft remote monitor --raw | weft zoto decode --json`).
 - `weft daemon install [template]`
   Installs the running binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host utilities into `/var/lib/weft/bin/`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`). Requires root.
   - `template` is a hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
@@ -144,8 +148,8 @@ The binary is output to `zig-out/bin/weft`.
 - `weft nix search <query>` — Searches the Devbox Nix package index.
 - `weft nix query <name>` — Lists available versions, platforms, and store path identifiers (`<hash>-<name>-<version>`) for a package.
 - `weft nix info <pkg>` — Fetches `.narinfo` metadata for `<pkg>` (full identifier or 32-character store hash) from `cache.nixos.org` and prints it as YAML.
-- `weft zoto decode [file] [out]` — Decodes a `zoto` binary file (or `-` for `stdin`) into ZOTON text (written to `out` or `-` for `stdout`), with leading `// zoto:` and `// header:` metadata comments.
-- `weft zoto encode [file] [out] [-type <name>] [-header <bool>]` — Encodes ZOTON text (from `file` or `-` for `stdin`) into a `zoto` binary file (or `-` for `stdout`).
+- `weft zoto decode [file] [out] [--json]` — Decodes one or more consecutive `zoto` binary objects (from `file` or `-` for `stdin`) into ZOTON text with leading `// zoto:` / `// header:` metadata comments, or newline-delimited JSON (NDJSON) when `--json` is passed.
+- `weft zoto encode [file] [out] [-type <name>] [-header <bool>]` — Encodes one or more consecutive ZOTON objects (from `file` or `-` for `stdin`) into a `zoto` binary stream or file (`-` for `stdout`).
 - `weft zoto edit [file]` — Decodes a `zoto` binary file to a temporary `.zon` file, opens `$VISUAL`/`$EDITOR` (falling back to `vi`), and atomically re-encodes on exit. Passing `-` reads binary `zoto` from `stdin`, attaches the editor to `/dev/tty`, and writes the edited binary to `stdout`.
 - `weft key` — Prints the local client's 64-character hex Ed25519 public key.
 - `weft version` — Prints the build version and optimization mode.
@@ -381,6 +385,7 @@ pub const Tune = struct {
             enum { tmpfs, read, read_write },
             []const u8,
         } = &.{},
+        isolate_host_bin: bool = false,
     };
     cpu: Cpu = .{},
     mem: Mem = .{},
@@ -392,7 +397,7 @@ pub const Tune = struct {
 - `cpu`: Configures cgroup v2 `cpu.max` (`max` quota and `quota` period in microseconds).
 - `mem`: Configures cgroup v2 `memory.max`, `memory.high`, `memory.swap.max` (bytes), and `/proc/self/oom_score_adj`.
 - `net`: `private = true` unshares `CLONE_NEWNET` and brings up `lo` (`127.0.0.1` / `::1`) with no external interfaces; `hosts` populates `/etc/hosts` when mount isolation is enabled.
-- `io`: Configures cgroup v2 `io.weight`, `pids.max`, and custom mounts `.{ "<target_path>", .<mode>, "<source_path>" }` (`.tmpfs`, `.read`, or `.read_write`).
+- `io`: Configures cgroup v2 `io.weight`, `pids.max`, custom mounts `.{ "<target_path>", .<mode>, "<source_path>" }` (`.tmpfs`, `.read`, or `.read_write`), and `isolate_host_bin` (when `true`, omits host `/var/lib/weft/bin`, `/lib*`, `/usr/lib*`, and `/etc/ld.so.cache` mounts from the sandbox so the task relies exclusively on Nix packages).
 
 #### `.timeout`, `.retries`, `.restart`, `.retention`
 
@@ -455,11 +460,13 @@ pub const Config = struct {
 
 #### Isolation Profiles (`Isolate`)
 
-| Profile | `cgroups` | `mount` | `pid` | `net` | Target Environment |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| `kvm` *(default)* | `true` | `true` | `true` | `true` | Bare-metal hosts and KVM/QEMU virtual machines |
-| `lxc` | `false` | `true` | `true` | `true` | LXC containers without cgroup v2 delegation |
-| `vz` | `false` | `false` | `false` | `false` | OpenVZ / Virtuozzo / Colab containers blocking `unshare` and `mount` |
+| Profile | `cgroups` | `mount` | `pid` | `net` | `bin` | Target Environment |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `kvm` *(default)* | `true` | `true` | `true` | `true` | `true` | Bare-metal hosts and KVM/QEMU virtual machines |
+| `lxc` | `false` | `true` | `true` | `true` | `true` | LXC containers without cgroup v2 delegation |
+| `vz` | `false` | `false` | `false` | `false` | `true` | OpenVZ / Virtuozzo / Colab containers blocking `unshare` and `mount` |
+
+When `isolate.bin` (daemon-wide) or a pipeline's `tune.io.isolate_host_bin` is `true`, the supervisor does not bind-mount `/var/lib/weft/bin`, host library directories (`/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`), or `/etc/ld.so.cache` into the task sandbox. Set `isolate.bin = false` in `/etc/weft/weft.zon` to expose host coreutils and shared libraries to mount-isolated tasks by default.
 
 #### Scale Profiles (`Scale`)
 
@@ -502,7 +509,7 @@ When a task is spawned, the daemon starts a detached `weft supervisor supervise`
    - Monitors `init` via `pidfd_open` and handles `SIGTERM`, `SIGTSTP`, and `SIGCONT` via `signalfd` and `poll` (forwarding freeze/unfreeze and enforcing `spec.timeout`).
 4. **Sandbox setup and reaping (`weft supervisor init`, `src/supervisor/init.zig`)**:
    - Stays as root outside the task cgroup. When `isolate.cgroups` is enabled, opens `<cgroup>/cgroup.procs` before `pivot_root` so it can be passed as an inherited file descriptor to `spawn`.
-   - When `isolate.mount` is `true`, unshares `CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC` (plus `CLONE_NEWNET` when `net.private` is set), mounts a `16m` `tmpfs` at `root/`, writes minimal `/etc/passwd`, `/etc/group`, and `/etc/hosts`, bind-mounts `/nix/store`, `/bin`, `/usr/lib`, `/lib`, `/lib64`, `/proc`, `/tmp`, `/dev/shm`, device nodes, DNS/CA certificates (unless `net.private`), `/in/<artifact>`, `/out/<output>`, and `/work/<keep>`, remounts `/` read-only, and calls `pivot_root`.
+   - When `isolate.mount` is `true`, unshares `CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC` (plus `CLONE_NEWNET` when `net.private` is set), mounts a `16m` `tmpfs` at `root/`, writes minimal `/etc/passwd`, `/etc/group`, and `/etc/hosts`, bind-mounts `/nix/store`, `/proc`, `/tmp`, `/dev/shm`, device nodes, DNS/CA certificates (unless `net.private`), `/in/<artifact>`, `/out/<output>`, and `/work/<keep>` (plus `/bin`, `/usr/lib`, `/lib`, `/lib64`, and `/etc/ld.so.cache` unless `isolate.bin` or `tune.io.isolate_host_bin` is `true`), remounts `/` read-only, and calls `pivot_root`.
    - When `isolate.mount` is `false`, symlinks `/nix/store`, exposes inputs, outputs, and `keep` caches via symlinks inside `root/` and `cwd/`, and changes directory to `cwd/`.
    - Populates the environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `IN`, `OUT`, `WEFT_VERSION`, `WEFT_MODE`, `WEFT_WORKSPACE`, `WEFT_PIPELINE`, `WEFT_DEPLOYMENT`, and resolved `vars`), spawns `weft supervisor spawn`, closes its own `cgroup.procs` fd, and reaps descendant processes until `spawn` exits.
 5. **Cgroup attachment, privilege drop, and exec (`weft supervisor spawn`, `src/supervisor/spawn.zig`)**:

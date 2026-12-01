@@ -1,22 +1,32 @@
 # Changelog
 
-## v0.2.0-dev
+## v0.2.0
 
-- **Sources patterns**:
-  - Sources now accept multiline strings, the first line is the bast path(folder), and the rest of the lines are glob patterns to specify files to include(making it a whiltelist) or exclude.
-- **Migration to zoton**:
-  - Weft now uses `zoton` for handling configuration files, allowing for maps to be specified in sources and others.
-- **Native Linux Task Supervisor & Isolation**:
-  - Replaced `systemd-run` task execution with native Linux namespaces (`CLONE_NEWNS`, `NEWUTS`, `NEWIPC`, `NEWPID`, `NEWNET`, `NEWCGROUP`) and cgroups v2 (`CGroup2.zig`).
-  - Added dedicated supervisor process (`weft supervisor supervise`, `weft supervisor spawn`) to manage task sandboxes, `pivot_root`, tmpfs mounts, read-only overlays, sibling policies, and signal propagation.
-- **Local Environment Shell (`weft env`)**:
-  - Added `weft env [mode:]name[,name...] [-- cmds...]` to resolve packages and variables across one or more comma-separated pipelines or environments (checking `pipelines` first, then `environments`), install missing Nix packages through the local daemon, and run commands or `$SHELL` in the current working directory.
+- **Host Binary Isolation (`isolate.bin` & `tune.io.isolate_host_bin`)** (#29, #20):
+  - Added `isolate.bin` (`bool`, default `true`) to daemon isolation profiles in `/etc/weft/weft.zon` and `tune.io.isolate_host_bin` (`bool`, default `false`) to pipeline configuration in `weft/weft.zon`.
+  - When either is enabled, the supervisor skips bind-mounting `/var/lib/weft/bin`, host library directories (`/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`), and `/etc/ld.so.cache` into the task sandbox.
+- **Task Monitoring, Raw Streams & Streaming ZOTO/JSON** (#28, #22, #23):
+  - Added `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]` to monitor a single task's CPU, memory, and status with live terminal graphs or raw `zoto` output.
+  - Added `--raw`, `-samples <n>`, and `-from <timestamp>` (`earliest`, `now`, `-<N><s|m|h|d>`, or `YYYY-MM-DDTHH:MM:SS`) to `weft remote monitor`, backed by a reusable graph widget (`src/util/wgraph.zig`).
+  - Updated `weft zoto decode` and `weft zoto encode` to stream multiple consecutive `zoto` objects, and added `--json` to `weft zoto decode` for newline-delimited JSON (NDJSON) output (e.g. `weft task monitor site_build --raw | weft zoto decode --json`).
+- **Source Glob Patterns** (#27):
+  - `.sources` entries now accept multiline strings where the first line is the base directory and subsequent lines are include/exclude glob patterns (`!`-prefixed to exclude, `/` or `./`-prefixed to anchor to the root).
+- **Native Linux Task Supervisor & Three-Stage Isolation** (#25, #16):
+  - Replaced `systemd-run` task execution with native Linux namespaces (`CLONE_NEWNS`, `NEWUTS`, `NEWIPC`, `NEWPID`, `NEWNET`, `NEWCGROUP`) and cgroups v2 (`CGroup2.zig`), with `kvm`, `lxc`, and `vz` isolation profiles and `atomic`/`tiny`/`small`/`large` scale profiles.
+  - Refactored task supervision into a three-stage `supervise` → `init` → `spawn` process hierarchy (`weft supervisor supervise`, `init`, `spawn`) so `init` stays outside the task cgroup, reaps descendants as PID 1, and passes an inherited `cgroup.procs` fd to `spawn` before privilege drop and `execve`.
+  - Added `systemd`, `runit`, `openrc`, and detached (`none`) init system support in `weft daemon install`, loopback (`lo`) bring-up for `tune.net.private`, custom `.tune.io.mount` mounts, and automatic deployment retention (`retention.archive`, `retention.artifacts`).
+- **Scoped Builtin Logger** (#24):
+  - Replaced `std.log` with a custom scoped logger (`src/domain/log.zig`) supporting expanded log levels across client, daemon, supervisor, and runner subsystems; interactive TTY `View` automatically caps runtime logging at `.info`.
+- **Workspace Initialization, Execution Barriers & Local Environment Shell**:
+  - Added `weft init` to scaffold `weft/weft.zon`, `weft/.gitignore`, `weft/do/`, and `weft/cache/`.
+  - Added standalone `-` execution barrier in `weft do` to chain sequential stages while running targets within a stage concurrently.
+  - Added `weft env [mode:]name[,name...] [-- cmds...]` to resolve packages and variables across comma-separated pipelines or environments, install missing Nix packages through the local daemon, and run commands or `$SHELL` in the current working directory.
   - Added `--` end-of-options passthrough in CLI argument parsing (`argz.zig`).
 - **Nix & Package Provisioning (`src/nix/`)**:
   - Added `weft nix search <query>` to search packages via the Devbox API.
   - Added `weft nix query <name>` to inspect available versions, platforms, and output store paths.
   - Added `weft nix info <pkg>` to fetch `.narinfo` metadata from `cache.nixos.org` and display it as YAML.
-  - Custom streaming NAR unpacker (`NarUnpacker.zig`) supporting zstd/xz decompression directly into `/var/lib/weft/store/` with atomic locking.
+  - Custom streaming NAR unpacker (`NarUnpacker.zig`) supporting zstd/xz decompression directly into `/var/lib/weft/nix/store/` with atomic locking and resumable downloads with retries.
 - **ZOTON & `weft zoto` CLI**:
   - Replaced `weft decode` with `weft zoto` (`decode`, `encode`, `edit`, including `weft zoto edit -` for stdin-to-stdout interactive editing via a temporary `.zon` file and `/dev/tty`).
   - Introduced standalone `src/util/zoton.zig` (re-exported as `zoto.n`) built on `std.zig.Ast`/`Zoir`, adding support for closed `error_set`, `error_union`, `zoton.Map(V)`, `zoton.NamedMap(key, V)`, `__`-prefixed hidden fields, custom `zoton_serialize`/`zoton_deserialize_leaky` hooks, and `line:col` error logging.
@@ -28,22 +38,15 @@
 - **ZOTO & Wire Protocol Improvements**:
   - Fixed closed `error_set` serialization in `zoto.zig` to encode/decode by error name rather than build-local error IDs, fixed full-width enum tag hashing, fixed `serializeAlloc` slice ownership, and added scoped `.zoto` deserialization error logging.
   - Replaced global protocol hash check with per-request type-hash verification and upgraded `Task.Status.failed` to carry `TaskError!u16`.
-- **Artifact & Cache CLI Operations**:
-  - Added `weft artifact push` and `weft artifact pull` commands for remote artifact sync.
-  - Added `weft artifact register` and `weft artifact path`.
+  - Unified artifact push/pull into the wire transfer layer (`src/wire/transfer.zig`) with `zstd` compression negotiation.
+- **Artifact, Cache & Task CLI Operations**:
+  - Added `weft artifact push`, `pull`, `register`, and `path`.
   - Added `weft cache` (`push`, `pull`, `path`) to manage shared workspace caches across remotes.
-- **Task Management**:
-  - Added `weft task spawn` to trigger single pipeline steps without resolving artifacts.
-  - Added `weft task kill` to terminate remote tasks/deployments.
-  - `weft run` now accepts task specs matching `weft do`.
-- **Wire & Transfer Protocol**:
-  - Unified artifact push/pull into wire transfer layer (`src/wire/transfer.zig`) with compression negotiation.
-- **Client & TUI Enhancements**:
-  - `weft monitor` now supports explicit remote addresses.
-  - Added provided remote addresses (`~<script> [args...]`) that spawn an address-provider process (such as a port forwarder), resolve the address printed on its first line of `stdout`, and keep it running for the session.
-  - Deduped runner polling and deployment step rendering into a unified step renderer (`DeploymentView.zig`).
-  - Improved error propagation on resumed deployments and config loading.
-  - Scoped `.debug` and `.info` logging added across client connections, transports, address providers, daemon, supervisor, and runner subsystems; interactive TTY `View` automatically caps runtime logging at `.info`.
+  - Added `weft task spawn`, `weft task kill`, `weft task logs`, and `weft task monitor`.
+- **Client, Transports & Site**:
+  - Added stdio proxy remotes (`!<script> [args...]`) and dynamic address-provider remotes (`~<script> [args...]`).
+  - Deduped runner polling and deployment step rendering into a unified `View.zig` / `DeploymentView.zig`, and improved error propagation on resumed deployments and config loading.
+  - Added multi-architecture Linux releases (`x86_64` and `aarch64`) with SHA-256 `checksums.txt`, expanded GitHub Action (`ken-morel/weft`), and static SvelteKit landing page with GitHub Pages workflow (#14).
 
 ## v0.1.1-dev
 
