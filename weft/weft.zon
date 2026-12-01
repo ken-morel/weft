@@ -7,7 +7,7 @@
     .sources = .{
         .site =
         \\site/
-        // \\!node_modules
+        \\!node_modules
         ,
     },
     .environments = .{
