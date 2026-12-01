@@ -311,56 +311,6 @@ pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val:
     };
 }
 
-pub const SocketAddr = struct {
-    host: []const u8,
-    port: ?u16 = null,
-
-    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, str: []const u8) anyerror!@This() {
-        if (str.len > 0 and str[0] == '[') {
-            if (std.mem.indexOfScalar(u8, str, ']')) |close_bracket| {
-                const host = str[1..close_bracket];
-                if (close_bracket + 1 < str.len and str[close_bracket + 1] == ':') {
-                    const port = try std.fmt.parseInt(u16, str[close_bracket + 2 ..], 10);
-                    return .{ .host = host, .port = port };
-                }
-                return .{ .host = host, .port = null };
-            }
-        }
-        if (std.mem.lastIndexOfScalar(u8, str, ':')) |colon| {
-            if (std.mem.indexOfScalar(u8, str[0..colon], ':') == null) {
-                const port_str = str[colon + 1 ..];
-                if (std.fmt.parseInt(u16, port_str, 10)) |port| {
-                    return .{
-                        .host = str[0..colon],
-                        .port = port,
-                    };
-                } else |_| {}
-            }
-        }
-        return .{
-            .host = str,
-            .port = null,
-        };
-    }
-    pub fn ip_address(self: @This()) !std.Io.net.IpAddress {
-        return try .parse(self.host, self.port orelse 0);
-    }
-};
-
-pub const ExistingPath = struct {
-    value: []const u8,
-    pub fn argz_parse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
-        if (io) |i|
-            std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound
-        else
-            return error.ArgzParseNeedsIo;
-
-        return .{
-            .value = str,
-        };
-    }
-};
-
 pub fn is_hidden(comptime P: type, comptime name: []const u8, comptime T: type) bool {
     return if (@hasDecl(P, "hidden_" ++ name))
         @field(P, "hidden_" ++ name)
@@ -534,3 +484,53 @@ pub fn doc_path(comptime prog_name: []const u8, comptime T: type, path: []const 
         else => return doc(prog_name, T),
     }
 }
+
+pub const SocketAddr = struct {
+    host: []const u8,
+    port: ?u16 = null,
+
+    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, str: []const u8) anyerror!@This() {
+        if (str.len > 0 and str[0] == '[') {
+            if (std.mem.indexOfScalar(u8, str, ']')) |close_bracket| {
+                const host = str[1..close_bracket];
+                if (close_bracket + 1 < str.len and str[close_bracket + 1] == ':') {
+                    const port = try std.fmt.parseInt(u16, str[close_bracket + 2 ..], 10);
+                    return .{ .host = host, .port = port };
+                }
+                return .{ .host = host, .port = null };
+            }
+        }
+        if (std.mem.lastIndexOfScalar(u8, str, ':')) |colon| {
+            if (std.mem.indexOfScalar(u8, str[0..colon], ':') == null) {
+                const port_str = str[colon + 1 ..];
+                if (std.fmt.parseInt(u16, port_str, 10)) |port| {
+                    return .{
+                        .host = str[0..colon],
+                        .port = port,
+                    };
+                } else |_| {}
+            }
+        }
+        return .{
+            .host = str,
+            .port = null,
+        };
+    }
+    pub fn ip_address(self: @This()) !std.Io.net.IpAddress {
+        return try .parse(self.host, self.port orelse 0);
+    }
+};
+
+pub const ExistingPath = struct {
+    value: []const u8,
+    pub fn argz_parse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
+        if (io) |i|
+            std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound
+        else
+            return error.ArgzParseNeedsIo;
+
+        return .{
+            .value = str,
+        };
+    }
+};

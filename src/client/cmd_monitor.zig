@@ -13,91 +13,12 @@ const ClientInstall = @import("ClientInstall.zig");
 const Project = @import("Project.zig");
 const Remote = @import("Remote.zig");
 
-fn format_time_only(buf: *[8]u8, ns: i128) []const u8 {
-    const epoch_seconds: u64 = if (ns > 0) @intCast(@divTrunc(ns, std.time.ns_per_s)) else 0;
-    const epoch = std.time.epoch.EpochSeconds{ .secs = epoch_seconds };
-    const day_seconds = epoch.getDaySeconds();
-    return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{
-        day_seconds.getHoursIntoDay(),
-        day_seconds.getMinutesIntoHour(),
-        day_seconds.getSecondsIntoMinute(),
-    }) catch "00:00:00";
-}
-
-fn format_date_only(buf: []u8, ns: i128) []const u8 {
-    const epoch_seconds: u64 = if (ns > 0) @intCast(@divTrunc(ns, std.time.ns_per_s)) else 0;
-    const epoch = std.time.epoch.EpochSeconds{ .secs = epoch_seconds };
-    const day = epoch.getEpochDay();
-    const yd = day.calculateYearDay();
-    const md = yd.calculateMonthDay();
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
-        yd.year,
-        @backingInt(md.month),
-        md.day_index + 1,
-    }) catch "----";
-}
-
-fn pad_10(buf: *[10]u8, s: []const u8) []const u8 {
-    @memset(buf, ' ');
-    if (s.len >= 10)
-        @memcpy(buf[0..10], s[0..10])
-    else {
-        const left = (10 - s.len) / 2;
-        @memcpy(buf[left .. left + s.len], s);
-    }
-    return buf;
-}
-
 fn format_rate(buf: []u8, rate: u64) []const u8 {
     if (rate == 0)
         return "0 B/s";
     var b_buf: [32]u8 = undefined;
     const b_str = format_bytes(&b_buf, rate) catch "...";
     return std.fmt.bufPrint(buf, "{s}/s", .{b_str}) catch "0 B/s";
-}
-
-fn render_cell(term: *Term, cell: *const [10]u8, filled: u8, color: Term.Color) !void {
-    if (!term.is_tty) {
-        try term.writer().writeAll(cell);
-        return;
-    }
-
-    const fill_count = @min(filled, 10);
-
-    term.set_reverse(true);
-    term.set_color(color);
-    term.writer().writeAll(cell[0..fill_count]) catch {};
-    term.set_reverse(false);
-    term.set_color(.dim);
-    term.writer().writeAll(cell[fill_count..10]) catch {};
-
-    term.set_color(.reset);
-}
-
-fn render_header(term: *Term, date_str: []const u8) void {
-    if (term.is_tty)
-        term.clear_line();
-    term.styled(.dim, "─── {s} ───\n", .{date_str});
-    if (term.is_tty)
-        term.clear_line();
-    term.styled(.bold, "   TIME   ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "   CPU    ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "   RAM    ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "   SWAP   ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "   DISK   ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "  DISK RX ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "  DISK TX ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "  NET RX  ", .{});
-    term.print("  ", .{});
-    term.styled(.bold, "  NET TX  ", .{});
-    term.println("", .{});
 }
 
 fn connect(
@@ -132,9 +53,10 @@ pub fn run(
     term: *Term,
     inst: ClientInstall,
     remote: Remote,
-    env: ?*std.process.Environ.Map,
+    max_samples: ?u32,
+    raw: bool,
 ) !void {
-    var clients: *Client.Manager = try .create(gpa, inst.identity, env);
+    var clients: *Client.Manager = try .create(gpa, inst.identity, inst.env);
     defer clients.destroy(io);
 
     var arena: std.heap.ArenaAllocator = .init(gpa);

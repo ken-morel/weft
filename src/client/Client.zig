@@ -195,11 +195,11 @@ pub const Manager = struct {
 
     gpa: std.mem.Allocator,
     identity: Identity,
-    env: ?*std.process.Environ.Map,
+    env: ?*const std.process.Environ.Map,
     inst: ?ClientInstall = null,
     project: ?Project = null,
 
-    pub fn create(gpa: std.mem.Allocator, identity: Identity, env: ?*std.process.Environ.Map) !*@This() {
+    pub fn create(gpa: std.mem.Allocator, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
         const self = try gpa.create(@This());
         errdefer gpa.destroy(self);
         self.* = .{

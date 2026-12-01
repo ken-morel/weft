@@ -239,8 +239,12 @@ const Argz = union(enum) {
         monitor: struct {
             pub const doc = "Monitor a remote";
             pub const doc_remote = "The remote name to monitor or it's 'ip:[port]' tuple. Follows 'local' by default.";
+            pub const doc_samples = "Number of samples to take";
+            pub const doc_zoto = "Output raw zoto data stream from the remote";
 
             remote: []const u8 = "local",
+            samples: ?u32 = null,
+            zoto: bool = false,
         },
     },
 
@@ -672,7 +676,8 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     &term,
                     installation,
                     remote,
-                    &environ_map,
+                    cmd.samples,
+                    cmd.zoto,
                 );
             },
         },
