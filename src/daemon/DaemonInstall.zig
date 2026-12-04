@@ -7,7 +7,107 @@ const read_only_user_permissions = domain.read_only_user_permissions;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
+const Compermit = @import("../util/compermit.zig").Compermit;
+const Glob = @import("../util/Glob.zig");
+const zoto = @import("../util/zoto.zig");
 const zoton = @import("../util/zoton.zig");
+const Crypt = @import("../wire/Crypt.zig");
+
+pub const WorkspacePermissions = Compermit(enum(u16) {
+    task_spawn,
+    task_kill,
+    task_logs,
+    task_monitor,
+
+    artifact_push,
+    artifact_pull,
+
+    cache_push,
+    cache_pull,
+
+    workspace_create,
+}, struct {
+    pub const read = &.{ .task_logs, .task_monitor, .artifact_pull, .cache_pull };
+    pub const ci = &.{ .task_spawn, .task_logs, .task_monitor, .artifact_push, .artifact_pull, .cache_push, .cache_pull };
+    pub const deploy = &.{ .task_spawn, .task_kill, .task_logs, .task_monitor, .artifact_push, .artifact_pull, .cache_push, .cache_pull };
+}, struct {
+    pub const sudo = &.{};
+});
+
+pub const DaemonPermissions = Compermit(enum(u8) {
+    system_monitor,
+    workspace_create,
+    task_tune,
+    sudo,
+}, struct {
+    pub const monitor = &.{.system_monitor};
+}, struct {
+    pub const sudo = &.{};
+});
+
+pub const WorkspaceRule = struct {
+    pattern: []const u8,
+    permissions: WorkspacePermissions,
+
+    pub fn matches(self: @This(), workspace: []const u8) bool {
+        return if (workspace.len > 0 and workspace[0] == '@' and (self.pattern.len == 0 or self.pattern[0] != '@'))
+            false
+        else
+            Glob.parse(self.pattern, null).match(workspace, false);
+    }
+};
+
+pub const Client = struct {
+    name: []const u8,
+    key: Crypt.Key,
+    disabled: bool = false,
+    expires: ?std.Io.Timestamp = null,
+
+    daemon: DaemonPermissions = .none,
+    workspaces: []const WorkspaceRule = &.{},
+
+    pub fn is_active(self: @This(), now: std.Io.Timestamp) bool {
+        return if (self.disabled)
+            false
+        else if (self.expires) |exp|
+            now.nanoseconds < exp.nanoseconds
+        else
+            true;
+    }
+
+    pub fn perms_for(self: @This(), workspace: []const u8) WorkspacePermissions {
+        return if (self.daemon.has_literal(.sudo))
+            .all
+        else for (self.workspaces) |rule| {
+            if (rule.matches(workspace))
+                break rule.permissions;
+        } else .none;
+    }
+};
+
+pub const Clients = struct {
+    items: []const Client = &.{},
+
+    pub fn find_by_name(self: @This(), name: []const u8) ?*const Client {
+        return for (self.items) |*c| {
+            if (std.mem.eql(u8, c.name, name))
+                break c;
+        } else null;
+    }
+
+    pub fn find_by_key(self: @This(), key: Crypt.Key, now: std.Io.Timestamp) ?*const Client {
+        var found: ?*const Client = null;
+        for (self.items) |*c|
+            if (std.crypto.timing_safe.eql([32]u8, c.key.bytes, key.bytes) and c.is_active(now)) {
+                found = c;
+            };
+        return found;
+    }
+};
+
+pub const client_versions = .{
+    Clients,
+};
 
 pub const Isolate = bitpack struct(u8) {
     cgroups: bool,
@@ -406,65 +506,181 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
     return try zoton.deserialize_leaky(gpa, arena.allocator(), content, Config);
 }
 
-pub fn get_keys(gpa: std.mem.Allocator, io: std.Io) ![][32]u8 {
-    const file = std.Io.Dir.cwd().openFile(io, paths.weft_config_keys, .{
-        .allow_directory = false,
-        .follow_symlinks = false,
-        .lock = .shared,
-        .mode = .read_only,
-    }) catch |err| {
-        if (err == error.FileNotFound)
-            return &.{};
-        return err;
-    };
-    defer file.close(io);
-    var buf: [1 << 6]u8 = undefined;
-    var reader = file.reader(io, &buf);
+pub fn read_clients_leaky(ara: std.mem.Allocator, io: std.Io) !Clients {
+    const content = std.Io.Dir.cwd().readFileAlloc(
+        io,
+        paths.weft_config_clients,
+        ara,
+        .unlimited,
+    ) catch |err|
+        return if (err == error.FileNotFound)
+            .{}
+        else
+            err;
 
-    const content = try reader.interface.allocRemaining(gpa, .unlimited);
-    defer gpa.free(content);
-
-    var list: std.ArrayList([32]u8) = .empty;
-    defer list.deinit(gpa);
-
-    var iter = std.mem.splitScalar(u8, content, '\n');
-    var ln: usize = 0;
-    while (iter.next()) |entry| : (ln += 1) {
-        if (entry.len == 0)
-            continue
-        else if (entry.len != 64) {
-            log(.load_keys, .err, "Invalid client key with length {d} at {s}:{d}", .{ entry.len, paths.weft_config_keys, ln });
-            continue;
-        } else {
-            var key: [32]u8 = undefined;
-            _ = std.fmt.hexToBytes(&key, entry) catch |err| {
-                log(.load_keys, .err, "Error decoding key at {s}:{d} {any}", .{ paths.weft_config_keys, ln, err });
-                continue;
-            };
-            try list.append(gpa, key);
-        }
+    var slice: []const u8 = content;
+    const res = try zoto.deserialize_versioned_leaky(ara, &slice, client_versions, .{ .header = true });
+    if (res.upgraded) {
+        log(.load_keys, .info, "upgraded {s} to latest schema", .{paths.weft_config_clients});
+        write_clients(io, res.value) catch |err|
+            log(.load_keys, .warn, "could not persist upgraded {s}: {any}", .{ paths.weft_config_clients, err });
     }
-
-    return try list.toOwnedSlice(gpa);
+    return res.value;
 }
 
-pub fn add_key(io: std.Io, key: [32]u8) !void {
+pub fn write_clients(io: std.Io, clients: Clients) !void {
     const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, paths.weft_config);
 
-    var file = try cwd.createFile(io, paths.weft_config_keys, .{
-        .truncate = false,
-        .permissions = read_only_user_permissions,
-        .lock = .exclusive,
+    var atomic = try cwd.createFileAtomic(io, paths.weft_config_clients, .{
+        .replace = true,
+        .permissions = domain.readable_file_permissions,
     });
-    defer file.close(io);
+    defer atomic.deinit(io);
 
-    const offset = try file.length(io);
-    const hex = std.fmt.bytesToHex(key, .upper);
+    var buf: [256]u8 = undefined;
+    var writer = atomic.file.writer(io, &buf);
 
-    if (offset > 0) {
-        var entry: [65]u8 = undefined;
-        entry[0] = '\n';
-        @memcpy(entry[1..], &hex);
-        try file.writePositionalAll(io, &entry, offset);
-    } else try file.writePositionalAll(io, &hex, 0);
+    try zoto.serialize(&writer.interface, Clients, clients, .{ .header = true });
+    try writer.interface.flush();
+    try atomic.replace(io);
+}
+
+pub fn add_client(gpa: std.mem.Allocator, io: std.Io, client: Client) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const clients = try read_clients_leaky(alloc, io);
+    for (clients.items) |existing| {
+        if (std.mem.eql(u8, existing.name, client.name))
+            return error.ClientAlreadyExists;
+        if (std.mem.eql(u8, &existing.key.bytes, &client.key.bytes))
+            return error.KeyAlreadyRegistered;
+    }
+
+    const updated = try alloc.alloc(Client, clients.items.len + 1);
+    @memcpy(updated[0..clients.items.len], clients.items);
+    updated[clients.items.len] = client;
+
+    try write_clients(io, .{ .items = updated });
+}
+
+pub fn set_workspace_rule(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    client_name: []const u8,
+    pattern: []const u8,
+    spec: []const u8,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const clients = try read_clients_leaky(alloc, io);
+    const updated = try alloc.dupe(Client, clients.items);
+
+    const target = for (updated) |*c| {
+        if (std.mem.eql(u8, c.name, client_name))
+            break c;
+    } else return error.ClientNotFound;
+
+    const existing_idx: ?usize = for (target.workspaces, 0..) |r, i| {
+        if (std.mem.eql(u8, r.pattern, pattern))
+            break i;
+    } else null;
+
+    const base_perms = if (existing_idx) |i|
+        target.workspaces[i].permissions
+    else
+        WorkspacePermissions.none;
+    const new_perms = try base_perms.apply(spec);
+
+    if (new_perms.is_none()) {
+        if (existing_idx) |idx| {
+            const new_rules = try alloc.alloc(WorkspaceRule, target.workspaces.len - 1);
+            @memcpy(new_rules[0..idx], target.workspaces[0..idx]);
+            @memcpy(new_rules[idx..], target.workspaces[idx + 1 ..]);
+            target.workspaces = new_rules;
+        }
+    } else if (existing_idx) |idx| {
+        const new_rules = try alloc.dupe(WorkspaceRule, target.workspaces);
+        new_rules[idx].permissions = new_perms;
+        target.workspaces = new_rules;
+    } else {
+        const new_rules = try alloc.alloc(WorkspaceRule, target.workspaces.len + 1);
+        @memcpy(new_rules[0..target.workspaces.len], target.workspaces);
+        new_rules[target.workspaces.len] = .{
+            .pattern = pattern,
+            .permissions = new_perms,
+        };
+        target.workspaces = new_rules;
+    }
+
+    try write_clients(io, .{ .items = updated });
+}
+
+pub fn set_client_opts(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    client_name: []const u8,
+    daemon_spec: ?[]const u8,
+    expires: ?std.Io.Timestamp,
+    clear_expires: bool,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const clients = try read_clients_leaky(alloc, io);
+    const updated = try alloc.dupe(Client, clients.items);
+
+    const target = for (updated) |*c| {
+        if (std.mem.eql(u8, c.name, client_name))
+            break c;
+    } else return error.ClientNotFound;
+
+    if (daemon_spec) |spec|
+        target.daemon = try target.daemon.apply(spec);
+    if (clear_expires)
+        target.expires = null
+    else if (expires) |exp|
+        target.expires = exp;
+
+    try write_clients(io, .{ .items = updated });
+}
+
+pub fn set_client_disabled(gpa: std.mem.Allocator, io: std.Io, client_name: []const u8, disabled: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const clients = try read_clients_leaky(alloc, io);
+    const updated = try alloc.dupe(Client, clients.items);
+
+    const target = for (updated) |*c| {
+        if (std.mem.eql(u8, c.name, client_name))
+            break c;
+    } else return error.ClientNotFound;
+
+    target.disabled = disabled;
+    try write_clients(io, .{ .items = updated });
+}
+
+pub fn remove_client(gpa: std.mem.Allocator, io: std.Io, client_name: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const clients = try read_clients_leaky(alloc, io);
+    const idx = for (clients.items, 0..) |c, i| {
+        if (std.mem.eql(u8, c.name, client_name))
+            break i;
+    } else return error.ClientNotFound;
+
+    const updated = try alloc.alloc(Client, clients.items.len - 1);
+    @memcpy(updated[0..idx], clients.items[0..idx]);
+    @memcpy(updated[idx..], clients.items[idx + 1 ..]);
+
+    try write_clients(io, .{ .items = updated });
 }

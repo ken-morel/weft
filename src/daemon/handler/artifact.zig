@@ -1,11 +1,13 @@
 const std = @import("std");
 
+const domain = @import("../../domain/domain.zig");
 const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
 const zoto = @import("../../util/zoto.zig");
 const Connection = @import("../../wire/Connection.zig");
+const Crypt = @import("../../wire/Crypt.zig");
 const Packer = @import("../../wire/Packer.zig");
 const Pressor = @import("../../wire/Pressor.zig");
 const transfer = @import("../../wire/transfer.zig");
@@ -14,13 +16,19 @@ const Daemon = @import("../Daemon.zig");
 const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
 
-pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.artifact.has.Res) {
+pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.has.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
     const alloc = arena.allocator();
     const io = daemon.io;
 
     const req = try conn.recv_object(alloc, proto.artifact.has.Req);
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, false))
+        return error.InvalidName;
+    const perms = daemon.workspace_perms(client_key, req.id.workspace);
+    if (!perms.has_literal(.artifact_pull) and !perms.has_literal(.artifact_push))
+        return error.Unauthorized;
     log(.handle_artifact_has, .debug, "has {s}/{s}/{d}?", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     return if (std.Io.Dir.cwd().access(
@@ -35,12 +43,16 @@ pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.artifact.has.Res) {
         err;
 }
 
-pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.artifact.pull.Res) {
+pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.pull.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.artifact.pull.Req);
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, false))
+        return error.InvalidName;
+    if (!daemon.can_workspace(client_key, req.id.workspace, .artifact_pull))
+        return error.Unauthorized;
 
     log(.handle_artifact_pull, .debug, "pulling artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
@@ -54,11 +66,15 @@ pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.artifact.pull.Res)
     return .{};
 }
 
-pub fn push(daemon: *Daemon, conn: *Connection) proto.R(proto.artifact.push.Res) {
+pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.push.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.artifact.push.Req);
+    try daemon.ensure_workspace_write(client_key, req.id.workspace, .artifact_push);
+    if (!domain.is_valid_name(req.id.pipeline, false))
+        return error.InvalidName;
 
     log(.handle_artifact_push, .info, "pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 

@@ -50,6 +50,7 @@ pub fn register(
     inst: *const ClientInstall,
     ssh_target: []const u8,
     maybe_pubkey: ?[]const u8,
+    maybe_name: ?[]const u8,
 ) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -62,8 +63,10 @@ pub fn register(
         const hex = std.fmt.bytesToHex(client_pub, .lower);
         break :pubkey_hex try alloc.dupe(u8, &hex);
     };
+    const client_name: []const u8 = maybe_name orelse
+        try alloc.print("client-{s}", .{pubkey_hex[0..@min(8, pubkey_hex.len)]});
 
-    log(.remote_register, .info, "registering client key on {s}...", .{target.ssh_dest});
+    log(.remote_register, .info, "registering client '{s}' on {s}...", .{ client_name, target.ssh_dest });
     var reg_argv: std.ArrayList([]const u8) = .empty;
     try reg_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -72,8 +75,12 @@ pub fn register(
         target.ssh_dest,
         "/usr/local/bin/weft",
         "daemon",
+        "client",
         "register",
+        client_name,
         pubkey_hex,
+        "-daemon",
+        "sudo",
     });
 
     const reg_res = try std.process.run(alloc, io, .{
@@ -176,7 +183,7 @@ pub fn install(
     if (daemon_res.stdout.len > 0)
         log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
 
-    return try register(gpa, io, installation, ssh_target, null);
+    return try register(gpa, io, installation, ssh_target, null, null);
 }
 
 pub const MonitorFrom = union(enum) {

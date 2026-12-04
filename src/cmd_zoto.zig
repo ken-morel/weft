@@ -25,6 +25,8 @@ pub const types = [_]type{
     Monitor.Stats,
 
     DaemonInstall.Config,
+    DaemonInstall.Clients,
+    DaemonInstall.Client,
     ClientInstall.Config,
 
     proto.Request,

@@ -18,25 +18,31 @@ const StatsServer = @import("StatsServer.zig");
 
 io: std.Io,
 gpa: std.mem.Allocator,
-arena: std.heap.ArenaAllocator,
+config_arena: std.heap.ArenaAllocator,
+clients_arena: std.heap.ArenaAllocator,
 install: DaemonInstall,
 server: Server,
 config: DaemonInstall.Config,
 stats_server: StatsServer,
-keys: [][32]u8,
-keys_lock: std.Io.Mutex,
+clients: DaemonInstall.Clients,
+clients_lock: std.Io.Mutex,
+
+pub const AuthConn = struct {
+    conn: Connection,
+    key: Crypt.Key,
+};
 
 pub fn deinit(self: *@This()) void {
-    self.gpa.free(self.keys);
     self.server.deinit(self.io);
     self.stats_server.deinit();
-    self.arena.deinit();
+    self.clients_arena.deinit();
+    self.config_arena.deinit();
 }
+
 pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This() {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    errdefer arena.deinit();
-    const alloc = arena.allocator();
-    const config = try DaemonInstall.read_config(alloc, io);
+    var config_arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer config_arena.deinit();
+    const config = try DaemonInstall.read_config(config_arena.allocator(), io);
 
     log(.daemon, .info, "{any}", .{config});
 
@@ -46,39 +52,113 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
     );
     errdefer server.deinit(io);
 
-    const keys = try DaemonInstall.get_keys(gpa, io);
-    errdefer gpa.free(keys);
+    var clients_arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer clients_arena.deinit();
+    const clients = try DaemonInstall.read_clients_leaky(clients_arena.allocator(), io);
 
     return .{
         .gpa = gpa,
-        .arena = arena,
+        .config_arena = config_arena,
+        .clients_arena = clients_arena,
         .io = io,
         .install = install,
         .config = config,
         .server = server,
         .stats_server = try .init(gpa, io),
-        .keys = keys,
-        .keys_lock = .init,
+        .clients = clients,
+        .clients_lock = .init,
     };
 }
 
-pub fn validate_key(self: *@This(), key: [32]u8) bool {
-    self.keys_lock.lockUncancelable(self.io);
-    defer self.keys_lock.unlock(self.io);
-    return for (self.keys) |vkey| {
-        if (std.crypto.timing_safe.eql([32]u8, key, vkey))
-            break true;
-    } else false;
+pub fn is_authorized(self: *@This(), key: Crypt.Key) bool {
+    const now = std.Io.Clock.now(.real, self.io);
+    self.clients_lock.lockUncancelable(self.io);
+    defer self.clients_lock.unlock(self.io);
+    return self.clients.find_by_key(key, now) != null;
+}
+
+pub fn can_daemon(self: *@This(), key: Crypt.Key, comptime perm: @EnumLiteral()) bool {
+    const now = std.Io.Clock.now(.real, self.io);
+    self.clients_lock.lockUncancelable(self.io);
+    defer self.clients_lock.unlock(self.io);
+    const client = self.clients.find_by_key(key, now) orelse return false;
+    return client.daemon.has_literal(.sudo) or client.daemon.has_literal(perm);
+}
+
+pub fn workspace_perms(self: *@This(), key: Crypt.Key, workspace: []const u8) DaemonInstall.WorkspacePermissions {
+    const now = std.Io.Clock.now(.real, self.io);
+    self.clients_lock.lockUncancelable(self.io);
+    defer self.clients_lock.unlock(self.io);
+    const client = self.clients.find_by_key(key, now) orelse return .none;
+    return client.perms_for(workspace);
+}
+
+pub fn can_workspace(self: *@This(), key: Crypt.Key, workspace: []const u8, comptime perm: @EnumLiteral()) bool {
+    return self.workspace_perms(key, workspace).has_literal(perm);
+}
+
+pub fn can_create_workspace(self: *@This(), key: Crypt.Key, workspace: []const u8) bool {
+    const now = std.Io.Clock.now(.real, self.io);
+    self.clients_lock.lockUncancelable(self.io);
+    defer self.clients_lock.unlock(self.io);
+    const client = self.clients.find_by_key(key, now) orelse return false;
+    return if (client.daemon.has_literal(.sudo))
+        true
+    else perms: {
+        const ws_perms = client.perms_for(workspace);
+        break :perms !ws_perms.is_none() and
+            (client.daemon.has_literal(.workspace_create) or ws_perms.has_literal(.workspace_create));
+    };
+}
+
+pub fn ensure_workspace_write(
+    self: *@This(),
+    key: Crypt.Key,
+    workspace: []const u8,
+    comptime perm: @EnumLiteral(),
+) !void {
+    if (!domain.is_valid_name(workspace, true))
+        return error.InvalidName;
+    if (!self.can_workspace(key, workspace, perm))
+        return error.Unauthorized;
+
+    var ws_buf: [128]u8 = undefined;
+    const ws_dir = std.fmt.bufPrint(&ws_buf, paths.workspace, .{workspace}) catch return error.NameTooLong;
+    const exists = if (std.Io.Dir.cwd().access(self.io, ws_dir, .{})) |_|
+        true
+    else |_|
+        false;
+    if (!exists and !self.can_create_workspace(key, workspace))
+        return error.Unauthorized;
 }
 
 pub fn reload(self: *@This()) !void {
-    const new_keys = try DaemonInstall.get_keys(self.gpa, self.io);
-    self.keys_lock.lockUncancelable(self.io);
-    defer self.keys_lock.unlock(self.io);
-    self.gpa.free(self.keys);
-    self.keys = new_keys;
-    self.config = try DaemonInstall.read_config(self.arena.allocator(), self.io);
-    log(.daemon_keys, .info, "Daemon reloaded", .{});
+    var new_clients_arena: std.heap.ArenaAllocator = .init(self.gpa);
+    errdefer new_clients_arena.deinit();
+    const new_clients = try DaemonInstall.read_clients_leaky(new_clients_arena.allocator(), self.io);
+
+    var new_config_arena: std.heap.ArenaAllocator = .init(self.gpa);
+    errdefer new_config_arena.deinit();
+    const new_config = try DaemonInstall.read_config(new_config_arena.allocator(), self.io);
+
+    var old_clients_arena: std.heap.ArenaAllocator = undefined;
+    var old_config_arena: std.heap.ArenaAllocator = undefined;
+    {
+        self.clients_lock.lockUncancelable(self.io);
+        defer self.clients_lock.unlock(self.io);
+
+        old_clients_arena = self.clients_arena;
+        old_config_arena = self.config_arena;
+
+        self.clients_arena = new_clients_arena;
+        self.clients = new_clients;
+        self.config_arena = new_config_arena;
+        self.config = new_config;
+    }
+    old_clients_arena.deinit();
+    old_config_arena.deinit();
+
+    log(.daemon_keys, .info, "Daemon reloaded ({d} clients)", .{self.clients.items.len});
     log(.daemon, .info, "{any}", .{self.config});
 }
 
@@ -298,13 +378,14 @@ pub fn run(self: *@This()) !void {
     try group.await(self.io);
 }
 
-pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !Connection {
+pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {
     var hello: Crypt.ClientHello = undefined;
     try reader.readSliceAll(std.mem.asBytes(&hello));
     if (!std.mem.eql(u8, &hello.magic, &Crypt.magick))
         return error.InvalidProtocol;
 
-    if (!self.validate_key(hello.client_public)) {
+    const client_key: Crypt.Key = .{ .bytes = hello.client_public };
+    if (!self.is_authorized(client_key)) {
         log(.client_server, .warn, "rejecting client: key not authorized", .{});
         var reject_msg: Crypt.ServerChallenge = .{
             .status = .unauthorized,
@@ -347,9 +428,12 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     const in_nonce = try Crypt.Nonce.from_bytes(&in_nonce_bytes);
 
     return .{
-        .reader = reader,
-        .writer = writer,
-        .write_crypt = .init(&shared_secret, out_nonce),
-        .read_crypt = .init(&shared_secret, in_nonce),
+        .conn = .{
+            .reader = reader,
+            .writer = writer,
+            .write_crypt = .init(&shared_secret, out_nonce),
+            .read_crypt = .init(&shared_secret, in_nonce),
+        },
+        .key = client_key,
     };
 }

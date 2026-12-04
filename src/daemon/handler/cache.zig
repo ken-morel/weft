@@ -1,13 +1,15 @@
 const std = @import("std");
 
+const domain = @import("../../domain/domain.zig");
 const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Connection = @import("../../wire/Connection.zig");
+const Crypt = @import("../../wire/Crypt.zig");
 const transfer = @import("../../wire/transfer.zig");
 const Daemon = @import("../Daemon.zig");
 
-pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
+pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.has.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -15,6 +17,11 @@ pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
     const io = daemon.io;
 
     const req = try conn.recv_object(alloc, proto.cache.has.Req);
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.name, false))
+        return error.InvalidName;
+    const perms = daemon.workspace_perms(client_key, req.id.workspace);
+    if (!perms.has_literal(.cache_pull) and !perms.has_literal(.cache_push))
+        return error.Unauthorized;
     log(.handle_cache_has, .debug, "has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
@@ -26,12 +33,16 @@ pub fn has(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.has.Res) {
         err;
 }
 
-pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.pull.Res) {
+pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.pull.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.cache.pull.Req);
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.name, false))
+        return error.InvalidName;
+    if (!daemon.can_workspace(client_key, req.id.workspace, .cache_pull))
+        return error.Unauthorized;
 
     log(.handle_cache_pull, .info, "pulling cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
@@ -45,12 +56,15 @@ pub fn pull(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.pull.Res) {
     return .{};
 }
 
-pub fn push(daemon: *Daemon, conn: *Connection) proto.R(proto.cache.push.Res) {
+pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.push.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.cache.push.Req);
+    try daemon.ensure_workspace_write(client_key, req.id.workspace, .cache_push);
+    if (!domain.is_valid_name(req.id.name, false))
+        return error.InvalidName;
 
     log(.handle_cache_push, .info, "pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
 

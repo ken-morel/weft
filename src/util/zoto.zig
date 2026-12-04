@@ -145,14 +145,14 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wri
             try writer.writeByte(std.math.maxInt(u8));
             try serializeValue(writer, o.child, payload);
         } else try writer.writeByte(std.math.minInt(u8)),
-        inline .@"struct" => |s| {
-            inline for (s.field_names, s.field_types) |f_name, f_type|
-                try serializeValue(
-                    writer,
-                    f_type,
-                    @field(value, f_name),
-                );
-        },
+        inline .@"struct" => |s| if (s.layout == .@"bitpack")
+            try writeInt(writer, s.backing_integer orelse unreachable, @backingInt(value))
+        else inline for (s.field_names, s.field_types) |f_name, f_type|
+            try serializeValue(
+                writer,
+                f_type,
+                @field(value, f_name),
+            ),
 
         inline .@"enum" => try writeInt(writer, std.meta.BackingInt(T), @backingInt(value)),
         inline .@"union" => {
@@ -216,6 +216,61 @@ pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, 
     return try deserializeValue(ara, src, T);
 }
 
+pub fn VersionedResult(comptime Latest: type) type {
+    return struct {
+        value: Latest,
+        upgraded: bool,
+    };
+}
+
+fn upgrade_to_latest_leaky(
+    comptime versions: anytype,
+    comptime idx: usize,
+    val: versions[idx],
+    ara: ?std.mem.Allocator,
+) !versions[versions.len - 1] {
+    if (comptime idx + 1 == versions.len)
+        return val
+    else {
+        const alloc = ara orelse return error.AllocationRequired;
+        const next = try val.upgrade(alloc);
+        return try upgrade_to_latest_leaky(versions, idx + 1, next, ara);
+    }
+}
+
+pub fn deserialize_versioned_leaky(
+    ara: ?std.mem.Allocator,
+    src: *[]const u8,
+    comptime versions: anytype,
+    opts: Options,
+) !VersionedResult(versions[versions.len - 1]) {
+    const Latest = versions[versions.len - 1];
+    if (opts.header) {
+        const header = try readSlice(src, 4);
+        if (!std.mem.eql(u8, header, "ZOTO")) {
+            log(.zoto, .err, "invalid zoto header for versioned {s}", .{@typeName(Latest)});
+            return error.InvalidHeader;
+        }
+    }
+
+    const actual_hash = try readInt(src, u64);
+    comptime var idx: usize = versions.len;
+    inline while (idx > 0) {
+        idx -= 1;
+        const V = versions[idx];
+        if (actual_hash == comptime hashType(V)) {
+            const val = try deserializeValue(ara, src, V);
+            return .{
+                .value = try upgrade_to_latest_leaky(versions, idx, val, ara),
+                .upgraded = idx + 1 < versions.len,
+            };
+        }
+    }
+
+    log(.zoto, .err, "unknown versioned type hash 0x{x:0>16} for {s}", .{ actual_hash, @typeName(Latest) });
+    return error.TypeMismatch;
+}
+
 pub const DeserializeError = std.mem.Allocator.Error || error{
     BufferTooSmall,
     InvalidUnionTag,
@@ -275,7 +330,9 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             };
         },
 
-        inline .@"struct" => |s| {
+        inline .@"struct" => |s| if (s.layout == .@"bitpack")
+            return @fromBackingInt(try readInt(src, s.backing_integer orelse unreachable))
+        else {
             var result: T = undefined;
             inline for (s.field_names, s.field_types) |f_name, f_type|
                 @field(result, f_name) = if (comptime @typeInfo(f_type) == .error_set)

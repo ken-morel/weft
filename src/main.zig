@@ -39,7 +39,6 @@ pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .http_enable_ssl_key_log_file = false,
 };
-
 const Argz = union(enum) {
     pub const doc =
         \\Weft, a deployment tool https://github.com/ken-morel/weft
@@ -56,9 +55,53 @@ const Argz = union(enum) {
         run: struct {
             pub const doc = "Run the weft daemon, requires superuser priviledges";
         },
-        register: struct {
-            pub const doc = "Register an authorized client public key";
-            key: []const u8,
+        client: union(enum) {
+            pub const doc = "Manage authorized daemon clients in /etc/weft/clients.zoto";
+            register: struct {
+                pub const doc = "Register an authorized client";
+                pub const doc_name = "Unique client name";
+                pub const doc_key = "Client Ed25519 public key (64 hex chars)";
+                pub const doc_daemon = "Daemon permission spec (e.g. sudo, monitor, none)";
+                pub const doc_workspace = "Optional initial workspace glob pattern";
+                pub const doc_perms = "Workspace permission spec (e.g. deploy, read+task_spawn, sudo-task_kill)";
+                pub const doc_expires = "Optional expiry unix timestamp (seconds)";
+
+                name: []const u8,
+                key: []const u8,
+                daemon: ?[]const u8 = null,
+                workspace: ?[]const u8 = null,
+                perms: ?[]const u8 = null,
+                expires: ?i64 = null,
+            },
+            allow: struct {
+                pub const doc = "Set or update a workspace rule for a client (pass 'none' to remove)";
+                name: []const u8,
+                pattern: []const u8,
+                perms: []const u8,
+            },
+            set: struct {
+                pub const doc = "Update daemon permissions or expiry for a client";
+                name: []const u8,
+                daemon: ?[]const u8 = null,
+                expires: ?i64 = null,
+                clear_expires: bool = false,
+            },
+            enable: struct {
+                pub const doc = "Re-enable a disabled client";
+                name: []const u8,
+            },
+            disable: struct {
+                pub const doc = "Disable a client without removing it";
+                name: []const u8,
+            },
+            rm: struct {
+                pub const doc = "Remove a client";
+                name: []const u8,
+            },
+            list: struct {
+                pub const doc = "List registered clients (or one client by name)";
+                name: ?[]const u8 = null,
+            },
         },
         reload: struct {},
     },
@@ -238,9 +281,11 @@ const Argz = union(enum) {
             pub const doc = "Register a client public key to the remote daemon over ssh";
             pub const doc_ssh = "The ssh address of the remote (e.g. user@host:22)";
             pub const doc_pubkey = "Optional client public key (hex), defaults to local client key";
+            pub const doc_name = "Optional client name on the remote daemon";
 
             ssh: []const u8,
             pubkey: ?[]const u8 = null,
+            name: ?[]const u8 = null,
         },
         install: struct {
             pub const doc = "Install weft daemon on a remote via ssh and register the client";
@@ -393,14 +438,89 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 defer daemon.deinit();
                 return daemon.run();
             },
-            .register => |r| {
-                var key: [32]u8 = undefined;
-                _ = std.fmt.hexToBytes(&key, r.key) catch |err| {
-                    log(.default, .err, "Invalid client public key: {any}", .{err});
-                    return err;
-                };
-                try DaemonInstall.add_key(io, key);
-                clinternal.reload(io);
+            .client => |c| switch (c) {
+                .register => |r| {
+                    if (r.key.len != 64) {
+                        log(.default, .err, "Invalid client public key length: expected 64 hex chars, got {d}", .{r.key.len});
+                        return error.InvalidKey;
+                    }
+                    var key_bytes: [32]u8 = undefined;
+                    _ = std.fmt.hexToBytes(&key_bytes, r.key) catch |err| {
+                        log(.default, .err, "Invalid client public key: {any}", .{err});
+                        return err;
+                    };
+                    const daemon_perms = if (r.daemon) |spec|
+                        try DaemonInstall.DaemonPermissions.parse(spec)
+                    else
+                        DaemonInstall.DaemonPermissions.none;
+
+                    var single_rule: [1]DaemonInstall.WorkspaceRule = undefined;
+                    const rules: []const DaemonInstall.WorkspaceRule = if (r.workspace) |pat| rules: {
+                        const ws_perms = if (r.perms) |ps|
+                            try DaemonInstall.WorkspacePermissions.parse(ps)
+                        else
+                            DaemonInstall.WorkspacePermissions.template("deploy") orelse unreachable;
+                        single_rule[0] = .{ .pattern = pat, .permissions = ws_perms };
+                        break :rules &single_rule;
+                    } else &.{};
+
+                    const expires: ?std.Io.Timestamp = if (r.expires) |sec|
+                        .{ .nanoseconds = @as(i96, sec) * std.time.ns_per_s }
+                    else
+                        null;
+                    try DaemonInstall.add_client(gpa, io, .{
+                        .name = r.name,
+                        .key = .{ .bytes = key_bytes },
+                        .expires = expires,
+                        .daemon = daemon_perms,
+                        .workspaces = rules,
+                    });
+                    clinternal.reload(io);
+                },
+                .allow => |a| {
+                    try DaemonInstall.set_workspace_rule(gpa, io, a.name, a.pattern, a.perms);
+                    clinternal.reload(io);
+                },
+                .set => |s| {
+                    const expires: ?std.Io.Timestamp = if (s.expires) |sec|
+                        .{ .nanoseconds = @as(i96, sec) * std.time.ns_per_s }
+                    else
+                        null;
+                    try DaemonInstall.set_client_opts(gpa, io, s.name, s.daemon, expires, s.clear_expires);
+                    clinternal.reload(io);
+                },
+                .enable => |e| {
+                    try DaemonInstall.set_client_disabled(gpa, io, e.name, false);
+                    clinternal.reload(io);
+                },
+                .disable => |dis| {
+                    try DaemonInstall.set_client_disabled(gpa, io, dis.name, true);
+                    clinternal.reload(io);
+                },
+                .rm => |rm| {
+                    try DaemonInstall.remove_client(gpa, io, rm.name);
+                    clinternal.reload(io);
+                },
+                .list => |l| {
+                    const clients = try DaemonInstall.read_clients_leaky(alloc, io);
+                    for (clients.items) |cl| {
+                        if (l.name) |filter|
+                            if (!std.mem.eql(u8, cl.name, filter))
+                                continue;
+                        const status = if (cl.disabled)
+                            "disabled"
+                        else
+                            "active";
+                        term.println("{s} [{s}] key={X} daemon={f}", .{
+                            cl.name,
+                            status,
+                            &cl.key.bytes,
+                            cl.daemon,
+                        });
+                        for (cl.workspaces) |rule|
+                            term.println("  {s}: {f}", .{ rule.pattern, rule.permissions });
+                    }
+                },
             },
             .reload => {
                 clinternal.reload(io);
@@ -673,6 +793,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     &installation,
                     reg.ssh,
                     reg.pubkey,
+                    reg.name,
                 );
             },
             .install => |inst_arg| {

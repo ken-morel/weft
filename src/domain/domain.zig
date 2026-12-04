@@ -8,6 +8,36 @@ pub const read_only_user_permissions = @as(std.Io.File.Permissions, if (builtin.
 else
     .default_file);
 
+pub const readable_file_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
+    @fromBackingInt(@intCast(@as(u32, std.os.linux.S.IRUSR | std.os.linux.S.IWUSR | std.os.linux.S.IRGRP | std.os.linux.S.IROTH)))
+else
+    .default_file);
+
+pub fn is_valid_name(name: []const u8, allow_at: bool) bool {
+    if (name.len == 0 or name.len > 64)
+        return false;
+    const body = if (allow_at and name[0] == '@')
+        name[1..]
+    else
+        name;
+    if (body.len == 0 or std.mem.eql(u8, body, ".") or std.mem.eql(u8, body, ".."))
+        return false;
+    return for (body) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-')
+            break false;
+    } else true;
+}
+
+pub fn is_safe_rel_path(path: []const u8) bool {
+    if (path.len == 0 or path[0] == '/')
+        return false;
+    var iter = std.mem.splitScalar(u8, path, '/');
+    return while (iter.next()) |part| {
+        if (std.mem.eql(u8, part, "..") or std.mem.indexOfScalar(u8, part, 0) != null)
+            break false;
+    } else true;
+}
+
 pub fn write_file_atomic(
     io: std.Io,
     dir: std.Io.Dir,

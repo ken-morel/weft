@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Deployment = @import("../../client/Deployment.zig");
+const domain = @import("../../domain/domain.zig");
 const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
@@ -8,6 +9,7 @@ const Task = @import("../../domain/Task.zig");
 const supervisor = @import("../../supervisor/supervisor.zig");
 const zoto = @import("../../util/zoto.zig");
 const Connection = @import("../../wire/Connection.zig");
+const Crypt = @import("../../wire/Crypt.zig");
 const Packer = @import("../../wire/Packer.zig");
 const Pressor = @import("../../wire/Pressor.zig");
 const clinternal = @import("../clinternal.zig");
@@ -15,7 +17,7 @@ const Daemon = @import("../Daemon.zig");
 const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
 
-pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(proto.task.poll.Res) {
+pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_buf: []u8) proto.R(proto.task.poll.Res) {
     const cwd: std.Io.Dir = .cwd();
     const gpa = daemon.gpa;
 
@@ -29,6 +31,20 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
         defer _ = barena.reset(.free_all);
 
         const id = req.task;
+        if (!domain.is_valid_name(id.workspace, true) or !domain.is_valid_name(id.pipeline, false))
+            return error.InvalidName;
+
+        const perms = daemon.workspace_perms(client_key, id.workspace);
+        const can_logs = perms.has_literal(.task_logs);
+        const can_monitor = perms.has_literal(.task_monitor);
+        const can_spawn = perms.has_literal(.task_spawn);
+        if (!can_logs and !can_monitor and !can_spawn)
+            return error.Unauthorized;
+        if (req.logs_offset != null and !can_logs)
+            return error.Unauthorized;
+        if (req.include_limits and !can_monitor)
+            return error.Unauthorized;
+
         const task: Task = .{ .id = id };
 
         const status = task.read_status(gpa, io) catch |err|
@@ -80,7 +96,7 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
             };
         } else null;
 
-        const usage: ?Task.Usage = try task.usage(gpa, io);
+        const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
 
         try conn.send_object(response_buf, proto.R(proto.task.poll.Res), .{
@@ -95,12 +111,16 @@ pub fn poll(daemon: *Daemon, conn: *Connection, response_buf: []u8) proto.R(prot
     return null;
 }
 
-pub fn kill(daemon: *Daemon, conn: *Connection) proto.R(proto.task.kill.Res) {
+pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.kill.Res) {
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const req = try conn.recv_object(alloc, proto.task.kill.Req);
+    if (!domain.is_valid_name(req.workspace, true) or !domain.is_valid_name(req.pipeline, false))
+        return error.InvalidName;
+    if (!daemon.can_workspace(client_key, req.workspace, .task_kill))
+        return error.Unauthorized;
     log(.handle_task_kill, .info, "killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
@@ -214,13 +234,49 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
     }
 }
 
-pub fn spawn(daemon: *Daemon, conn: *Connection) proto.R(proto.task.spawn.Res) {
+fn has_restricted_tune(tune: Task.Spec.Tune) bool {
+    return tune.io.mount.len > 0 or
+        tune.cpu.max != null or
+        tune.cpu.quota != null or
+        tune.mem.max != null or
+        tune.mem.high != null or
+        tune.mem.oom_score_adjust != null or
+        tune.mem.swap.max != null or
+        tune.io.io_weight != null or
+        tune.io.pids_max != null;
+}
+
+pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const spec = (try conn.recv_object(alloc, proto.task.spawn.Req)).spec;
+
+    try daemon.ensure_workspace_write(client_key, spec.id.workspace, .task_spawn);
+    if (!domain.is_valid_name(spec.id.pipeline, false))
+        return error.InvalidName;
+    for (spec.inputs) |inp|
+        if (!domain.is_valid_name(inp, false))
+            return error.InvalidName;
+    for (spec.outputs) |out|
+        if (!domain.is_valid_name(out, false))
+            return error.InvalidName;
+    for (spec.keep) |k| {
+        if (!domain.is_valid_name(k.@"0", false))
+            return error.InvalidName;
+        if (!domain.is_safe_rel_path(k.@"1"))
+            return error.InvalidPath;
+    }
+    if (has_restricted_tune(spec.tune) and !daemon.can_daemon(client_key, .task_tune))
+        return error.Unauthorized;
+    for (spec.tune.io.mount) |m| {
+        if (!domain.is_safe_rel_path(m.@"0"))
+            return error.InvalidPath;
+        if (m.@"1" != .tmpfs and !domain.is_safe_rel_path(m.@"2"))
+            return error.InvalidPath;
+    }
 
     const task: Task = .{ .id = spec.id };
 

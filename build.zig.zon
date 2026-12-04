@@ -1,6 +1,6 @@
 .{
     .name = .weft,
-    .version = "0.2.0",
+    .version = "0.3.0",
     .dependencies = .{},
     .fingerprint = 0xfd7f37f6c6be10f2,
     .minimum_zig_version = "0.18.0",
