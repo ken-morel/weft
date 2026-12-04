@@ -7,7 +7,55 @@ const read_only_user_permissions = domain.read_only_user_permissions;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
+const Compermit = @import("../util/compermit.zig").Compermit;
+const Glob = @import("../util/Glob.zig");
+const zoto = @import("../util/zoto.zig");
 const zoton = @import("../util/zoton.zig");
+const Crypt = @import("../wire/Crypt.zig");
+
+pub const WorkspacePermissions = Compermit(enum(u16) {
+    task_spawn,
+    task_kill,
+    task_logs,
+    task_monitor,
+
+    artifact_push,
+    artifact_pull,
+
+    cache_push,
+    cache_pull,
+
+    workspace_create,
+}, struct {
+    pub const read = &.{ .task_logs, .task_monitor, .artifact_pull, .cache_pull };
+}, struct {
+    pub const sudo = &.{};
+});
+
+pub const DaemonPermissions = Compermit(enum(u8) {
+    monitor,
+    workspace_create,
+    system_monitor,
+}, struct {}, struct {});
+
+pub const WorkspaceRule = struct {
+    pattern: []const u8,
+    permissions: WorkspacePermissions,
+
+    pub fn matches(self: @This(), workspace: []const u8) bool {
+        return Glob.parse(self.pattern).match(workspace, false);
+    }
+};
+
+pub const Client = struct {
+    name: []const u8,
+    key: Crypt.Key,
+    disabled: bool = false,
+    expires: ?std.Io.Timestamp = null,
+
+    daemon: DaemonPermissions,
+    workspaces: []const WorkspaceRule = &.{},
+};
 
 pub const Isolate = bitpack struct(u8) {
     cgroups: bool,
@@ -406,65 +454,36 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
     return try zoton.deserialize_leaky(gpa, arena.allocator(), content, Config);
 }
 
-pub fn get_keys(gpa: std.mem.Allocator, io: std.Io) ![][32]u8 {
-    const file = std.Io.Dir.cwd().openFile(io, paths.weft_config_keys, .{
-        .allow_directory = false,
-        .follow_symlinks = false,
-        .lock = .shared,
-        .mode = .read_only,
-    }) catch |err| {
-        if (err == error.FileNotFound)
-            return &.{};
-        return err;
-    };
-    defer file.close(io);
-    var buf: [1 << 6]u8 = undefined;
-    var reader = file.reader(io, &buf);
+pub fn read_clients_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io) ![]Client {
+    const content = try std.Io.Dir.cwd().readFileAllocOptions(io, paths.weft_config_clients, ara, .unlimited, .of(u8), 0);
 
-    const content = try reader.interface.allocRemaining(gpa, .unlimited);
-    defer gpa.free(content);
+    return try zoto.deserialize(gpa, ara, content, []Client);
+}
+pub fn write_clients(io: std.Io, clients: []Client) !void {
+    var atomic = try std.Io.Dir.cwd().createFileAtomic(io, paths.weft_config_clients, .{
+        .replace = true,
+    });
+    defer atomic.deinit(io);
 
-    var list: std.ArrayList([32]u8) = .empty;
-    defer list.deinit(gpa);
+    var buf: [1 << 5]u8 = undefined;
 
-    var iter = std.mem.splitScalar(u8, content, '\n');
-    var ln: usize = 0;
-    while (iter.next()) |entry| : (ln += 1) {
-        if (entry.len == 0)
-            continue
-        else if (entry.len != 64) {
-            log(.load_keys, .err, "Invalid client key with length {d} at {s}:{d}", .{ entry.len, paths.weft_config_keys, ln });
-            continue;
-        } else {
-            var key: [32]u8 = undefined;
-            _ = std.fmt.hexToBytes(&key, entry) catch |err| {
-                log(.load_keys, .err, "Error decoding key at {s}:{d} {any}", .{ paths.weft_config_keys, ln, err });
-                continue;
-            };
-            try list.append(gpa, key);
-        }
-    }
+    var writer = atomic.file.writer(io, &buf);
 
-    return try list.toOwnedSlice(gpa);
+    try zoto.serialize(&writer, []Client, clients);
+
+    try writer.flush();
+    try atomic.replace(io);
 }
 
-pub fn add_key(io: std.Io, key: [32]u8) !void {
-    const cwd = std.Io.Dir.cwd();
+pub fn add_client(gpa: std.mem.Allocator, io: std.Io, client: Client) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
 
-    var file = try cwd.createFile(io, paths.weft_config_keys, .{
-        .truncate = false,
-        .permissions = read_only_user_permissions,
-        .lock = .exclusive,
-    });
-    defer file.close(io);
+    const clients = try read_clients_leaky(gpa, alloc, io);
 
-    const offset = try file.length(io);
-    const hex = std.fmt.bytesToHex(key, .upper);
+    const new_clients = try alloc.realloc(clients, clients.len + 1);
+    new_clients[clients.len] = client;
 
-    if (offset > 0) {
-        var entry: [65]u8 = undefined;
-        entry[0] = '\n';
-        @memcpy(entry[1..], &hex);
-        try file.writePositionalAll(io, &entry, offset);
-    } else try file.writePositionalAll(io, &hex, 0);
+    try write_clients(io, new_clients);
 }

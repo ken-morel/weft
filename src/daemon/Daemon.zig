@@ -23,11 +23,11 @@ install: DaemonInstall,
 server: Server,
 config: DaemonInstall.Config,
 stats_server: StatsServer,
-keys: [][32]u8,
+clients: [][32]u8,
 keys_lock: std.Io.Mutex,
 
 pub fn deinit(self: *@This()) void {
-    self.gpa.free(self.keys);
+    self.gpa.free(self.clients);
     self.server.deinit(self.io);
     self.stats_server.deinit();
     self.arena.deinit();
@@ -46,8 +46,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
     );
     errdefer server.deinit(io);
 
-    const keys = try DaemonInstall.get_keys(gpa, io);
-    errdefer gpa.free(keys);
+    const clients = try DaemonInstall.read_clients_leaky(gpa, alloc, io);
+    errdefer gpa.free(clients);
 
     return .{
         .gpa = gpa,
@@ -57,7 +57,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
         .config = config,
         .server = server,
         .stats_server = try .init(gpa, io),
-        .keys = keys,
+        .clients = clients,
         .keys_lock = .init,
     };
 }
@@ -65,7 +65,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
 pub fn validate_key(self: *@This(), key: [32]u8) bool {
     self.keys_lock.lockUncancelable(self.io);
     defer self.keys_lock.unlock(self.io);
-    return for (self.keys) |vkey| {
+    return for (self.clients) |vkey| {
         if (std.crypto.timing_safe.eql([32]u8, key, vkey))
             break true;
     } else false;
@@ -75,8 +75,8 @@ pub fn reload(self: *@This()) !void {
     const new_keys = try DaemonInstall.get_keys(self.gpa, self.io);
     self.keys_lock.lockUncancelable(self.io);
     defer self.keys_lock.unlock(self.io);
-    self.gpa.free(self.keys);
-    self.keys = new_keys;
+    self.gpa.free(self.clients);
+    self.clients = new_keys;
     self.config = try DaemonInstall.read_config(self.arena.allocator(), self.io);
     log(.daemon_keys, .info, "Daemon reloaded", .{});
     log(.daemon, .info, "{any}", .{self.config});

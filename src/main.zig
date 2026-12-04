@@ -39,7 +39,6 @@ pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .http_enable_ssl_key_log_file = false,
 };
-
 const Argz = union(enum) {
     pub const doc =
         \\Weft, a deployment tool https://github.com/ken-morel/weft
@@ -400,7 +399,6 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     return err;
                 };
                 try DaemonInstall.add_key(io, key);
-                clinternal.reload(io);
             },
             .reload => {
                 clinternal.reload(io);

@@ -14,7 +14,7 @@ pub const weft_nix = weft_lib ++ "nix/";
 
 pub const weft_pid = weft_run ++ "pid";
 
-pub const weft_config_keys = weft_config ++ "keys";
+pub const weft_config_clients = weft_config ++ "clients.zoto";
 pub const weft_config_file = weft_config ++ "weft.zon";
 
 /// UID monilithic counter, and lock.
