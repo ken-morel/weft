@@ -133,11 +133,20 @@ pub fn set_task(self: *@This(), io: std.Io, remote: []const u8, pipeline: []cons
 
         if (patch.status) |s| {
             const can_update = switch (t.status) {
-                .done, .failed, .killed, .skipped => false,
+                .done, .skipped => false,
+                .failed, .killed => s == .preparing,
                 else => true,
             };
             if (can_update) {
-                if (t.status == .preparing and (s == .running or s == .serving))
+                if (s == .preparing and (t.status == .failed or t.status == .killed)) {
+                    t.reported = null;
+                    t.log_offset = 0;
+                    t.started = .now(io, .real);
+                    if (t.err) |old| {
+                        self.gpa.free(old);
+                        t.err = null;
+                    }
+                } else if (t.status == .preparing and (s == .running or s == .serving))
                     t.started = .now(io, .real);
                 t.status = s;
             }
