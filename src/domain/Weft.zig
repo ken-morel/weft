@@ -145,7 +145,7 @@ pub fn remote_has_group(remote: anytype, group: []const u8) bool {
 modes: []const []const u8 = &.{"default"},
 environments: zoton.NamedMap(.name, Env) = .{},
 workspace: []const u8,
-sources: ?zoton.Map([]const u8) = null,
+sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n/weft" }} },
 
 pipelines: zoton.NamedMap(.name, Pipeline) = .{},
 remotes: zoton.NamedMap(.name, Remote) = .{
@@ -183,10 +183,7 @@ pub fn get_producer(self: @This(), output: []const u8) ?*const Pipeline {
     } else null;
 }
 pub inline fn get_sources(self: @This()) []const struct { []const u8, []const u8 } {
-    return if (self.sources) |s|
-        s.items
-    else
-        &.{.{ "src", "." }};
+    return self.sources.items;
 }
 
 pub inline fn is_source_artifact(p: []const u8) bool {
