@@ -97,37 +97,41 @@ pub fn resolve_target_leaky(
             };
         }
 
-        const config = try proj.get_config_leaky(ara, io);
-        const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, config, inst, proj);
-        const remote_name = if (std.mem.eql(u8, step.remote, "_"))
-            "local"
-        else
-            step.remote;
+        if (proj.get_config_leaky(ara, io)) |config| {
+            const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, config, inst, proj);
+            const remote_name = if (std.mem.eql(u8, step.remote, "_"))
+                "local"
+            else
+                step.remote;
 
-        const remote: Remote = remote: {
-            if (Step.is_valid_name(remote_name)) {
-                for (remotes) |rem|
-                    if (std.mem.eql(u8, rem.name, remote_name))
-                        break :remote rem;
-                log(.task, .err, "remote '{s}' not found", .{remote_name});
-                return error.RemoteNotFound;
-            }
-            break :remote .{
-                .name = remote_name,
-                .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, proj),
-                .groups = "",
+            const remote: Remote = remote: {
+                if (Step.is_valid_name(remote_name)) {
+                    for (remotes) |rem|
+                        if (std.mem.eql(u8, rem.name, remote_name))
+                            break :remote rem;
+                    log(.task, .err, "remote '{s}' not found", .{remote_name});
+                    return error.RemoteNotFound;
+                }
+                break :remote .{
+                    .name = remote_name,
+                    .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, proj),
+                    .groups = "",
+                };
             };
-        };
 
-        return .{
-            .remote = remote,
-            .task_id = .{
-                .workspace = workspace_override orelse config.workspace,
-                .deployment = dep_id,
-                .pipeline = step.pipeline,
-            },
-            .key = try ara.print("{s}.{s}", .{ remote.name, step.pipeline }),
-        };
+            return .{
+                .remote = remote,
+                .task_id = .{
+                    .workspace = workspace_override orelse config.workspace,
+                    .deployment = dep_id,
+                    .pipeline = step.pipeline,
+                },
+                .key = try ara.print("{s}.{s}", .{ remote.name, step.pipeline }),
+            };
+        } else |err| {
+            if (workspace_override == null)
+                return err;
+        }
     }
 
     const workspace = workspace_override orelse {
