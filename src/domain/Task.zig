@@ -165,6 +165,7 @@ pub fn read_spec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, 
 pub fn write_status(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
     log(.task_io, .debug, "status -> {s}", .{@tagName(status)});
     const str = try zoto.serializeAlloc(gpa, Status, status, .{ .header = true });
+    defer gpa.free(str);
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
     try domain.write_file_atomic(io, .cwd(), status_path, str, .{ .replace = true });
@@ -172,9 +173,10 @@ pub fn write_status(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: S
 pub fn read_status(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
-    var content: []const u8 = try std.Io.Dir.cwd().readFileAlloc(io, status_path, gpa, .unlimited);
+    const content = try std.Io.Dir.cwd().readFileAlloc(io, status_path, gpa, .unlimited);
     defer gpa.free(content);
-    return zoto.deserialize(null, &content, Status, .{ .header = true });
+    var slice: []const u8 = content;
+    return zoto.deserialize(null, &slice, Status, .{ .header = true });
 }
 
 fn read_supervisor_pid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {

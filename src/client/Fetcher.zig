@@ -116,7 +116,7 @@ pub fn fetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
 
 pub fn upload(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
     if (try self.has_artifact(io, remote, artifact)) {
-        try self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null);
+        try self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null);
         return;
     }
 
@@ -136,8 +136,8 @@ pub fn upload(self: *@This(), io: std.Io, remote: *const Remote, artifact: []con
 
 pub fn push_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
     log(.artifact_push, .debug, "pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
-    try self.view.set_transfer(io, artifact, remote.name, null, .pushing, 0.0, null, null);
-    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null) catch {};
+    try self.view.set_transfer(io, artifact, remote.name, null, .pushing, 0.0, null, null, null);
+    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
     const artifact_dir_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_dir_path);
@@ -179,8 +179,8 @@ pub fn pull_artifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     };
 
     log(.artifact_pull, .debug, "pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
-    try self.view.set_transfer(io, artifact, remote.name, null, .pulling, 0.0, null, null);
-    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null) catch {};
+    try self.view.set_transfer(io, artifact, remote.name, null, .pulling, 0.0, null, null, null);
+    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
     const artifact_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_path);

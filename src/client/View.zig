@@ -38,6 +38,7 @@ pub const TransferItem = struct {
     compress: ?bool,
     reported: ?Status = null,
     total: u64,
+    wire_total: u64 = 0,
     speed: u64,
     started: std.Io.Timestamp,
 };
@@ -181,7 +182,7 @@ pub fn has_error(self: *@This(), io: std.Io) bool {
     } else false;
 }
 
-pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []const u8, compress: ?bool, status: TransferItem.Status, percent: f32, total: ?u64, speed: ?u64) !void {
+pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []const u8, compress: ?bool, status: TransferItem.Status, percent: f32, total: ?u64, wire_total: ?u64, speed: ?u64) !void {
     {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -198,6 +199,7 @@ pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []cons
             a.percent = percent;
             a.compress = compress orelse a.compress;
             a.total = total orelse a.total;
+            a.wire_total = wire_total orelse a.wire_total;
             a.speed = speed orelse a.speed;
         } else {
             try self.transfers.append(self.gpa, .{
@@ -207,6 +209,7 @@ pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []cons
                 .status = status,
                 .percent = percent,
                 .total = total orelse 0,
+                .wire_total = wire_total orelse 0,
                 .speed = speed orelse 0,
                 .started = .now(io, .real),
             });
@@ -319,14 +322,17 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
             .pushing => self.term.write_event(.yellow, "> {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
             .ready => if (a.reported) |prev| {
                 const duration_ms: u64 = @intCast(@max(a.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
+                const avg_speed: u64 = if (duration_ms > 0) (a.total * 1000) / duration_ms else a.total;
                 var total_buf: [1 << 5]u8 = undefined;
+                var wire_buf: [1 << 5]u8 = undefined;
                 var speed_buf: [1 << 5]u8 = undefined;
                 const total = try sizes.format_bytes(&total_buf, a.total);
-                const speed = try sizes.format_speed_bytes(&speed_buf, a.speed);
+                const wire = try sizes.format_bytes(&wire_buf, a.wire_total);
+                const speed = try sizes.format_speed_bytes(&speed_buf, avg_speed);
                 if (prev == .pulling)
-                    self.term.write_event(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} @{s})", .{ a.name, a.remote, comp, duration_ms, total, speed })
+                    self.term.write_event(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed })
                 else if (prev == .pushing)
-                    self.term.write_event(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} @{s})", .{ a.name, a.remote, comp, duration_ms, total, speed });
+                    self.term.write_event(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed });
             },
         }
 
@@ -408,14 +414,16 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
             const pct: u32 = @intFromFloat(@max(0.0, @min(100.0, a.percent * 100.0)));
             const comp = compressed_ui(a.compress);
             var total_buf: [1 << 5]u8 = undefined;
+            var wire_buf: [1 << 5]u8 = undefined;
             var speed_buf: [1 << 5]u8 = undefined;
             const total = try sizes.format_bytes(&total_buf, a.total);
+            const wire = try sizes.format_bytes(&wire_buf, a.wire_total);
             const speed = try sizes.format_speed_bytes(&speed_buf, a.speed);
 
             if (a.status == .pulling)
-                self.term.styled_ln(.cyan, "< .{s}@{s}{s} {s}~{d}% @{s}", .{ a.name, a.remote, comp, total, pct, speed })
+                self.term.styled_ln(.cyan, "< .{s}@{s}{s} {s} ({s} wire)~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
             else if (a.status == .pushing)
-                self.term.styled_ln(.yellow, "> {s}@{s}{s} {s}~{d}% @{s}", .{ a.name, a.remote, comp, total, pct, speed });
+                self.term.styled_ln(.yellow, "> {s}@{s}{s} {s} ({s} wire)~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
         }
     }
 

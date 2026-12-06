@@ -59,7 +59,7 @@ pub fn run(
 
     const status: View.TransferItem.Status = if (direction == .pull) .pulling else .pushing;
 
-    try view.set_transfer(io, name, remote_name, null, status, 0.0, null, null);
+    try view.set_transfer(io, name, remote_name, null, status, 0.0, null, null, null);
 
     var managed = clients.connect_blocking(
         io,
@@ -88,7 +88,7 @@ pub fn run(
         };
     }
 
-    try view.set_transfer(io, name, remote_name, null, .ready, 1.0, null, null);
+    try view.set_transfer(io, name, remote_name, null, .ready, 1.0, null, null, null);
 
     term.success("Transferred {s}@{s}", .{ name, remote_name });
 }

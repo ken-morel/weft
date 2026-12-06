@@ -38,14 +38,14 @@ pub fn pull_dir(
     {
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.set_transfer(io, artifact, remote_name, status.compressed, .pulling, progress(&status), status.bytes_sent, status.speed);
+            try view.set_transfer(io, artifact, remote_name, status.compressed, .pulling, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
     }
     try group.await(io);
     if (status.err) |err|
         return err;
 
     _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.artifact.pull.Res));
-    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.speed);
+    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
 pub fn push_dir(
@@ -73,7 +73,7 @@ pub fn push_dir(
 
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
-            try view.set_transfer(io, artifact, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.speed);
+            try view.set_transfer(io, artifact, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
 
         try group.await(io);
     }
@@ -81,7 +81,7 @@ pub fn push_dir(
         return err;
 
     _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.artifact.push.Res));
-    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.speed);
+    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
 pub fn pull_cache(
@@ -122,6 +122,7 @@ pub fn pull_cache(
                 .pulling,
                 progress(&status),
                 status.bytes_sent,
+                status.wire_bytes,
                 status.speed,
             );
     }
@@ -130,7 +131,7 @@ pub fn pull_cache(
         return err;
 
     _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.cache.pull.Res));
-    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.speed);
+    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
 pub fn push_cache(
@@ -157,14 +158,14 @@ pub fn push_cache(
     {
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.set_transfer(io, cache_name, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.speed);
+            try view.set_transfer(io, cache_name, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
     }
     try group.await(io);
     if (status.err) |err|
         return err;
 
     _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.cache.push.Res));
-    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.speed);
+    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
 fn progress(status: *const transfer.Status) f32 {
