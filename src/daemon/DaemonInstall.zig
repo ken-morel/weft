@@ -37,8 +37,8 @@ pub const WorkspacePermissions = Compermit(enum(u16) {
 pub const DaemonPermissions = Compermit(enum(u8) {
     system_monitor,
     workspace_create,
-    task_tune,
-    sudo,
+    workspace_all,
+    workspace_system,
 }, struct {
     pub const monitor = &.{.system_monitor};
 }, struct {
@@ -76,7 +76,8 @@ pub const Client = struct {
     }
 
     pub fn perms_for(self: @This(), workspace: []const u8) WorkspacePermissions {
-        return if (self.daemon.has_literal(.sudo))
+        const is_system = workspace.len > 0 and workspace[0] == '@';
+        return if (self.daemon.has_literal(.workspace_all) and (!is_system or self.daemon.has_literal(.workspace_system)))
             .all
         else for (self.workspaces) |rule| {
             if (rule.matches(workspace))
@@ -301,10 +302,6 @@ pub const InitSystem = enum {
                     .sub_path = "/etc/systemd/system/weft.service",
                 });
 
-                _ = _do(io, &.{ "systemctl", "stop", "weftd.service" }) catch {};
-                _ = _do(io, &.{ "systemctl", "disable", "weftd.service" }) catch {};
-                cwd.deleteFile(io, "/etc/systemd/system/weftd.service") catch {};
-
                 _ = try _do(io, &.{ "systemctl", "daemon-reload" });
                 _ = try _do(io, &.{ "systemctl", "enable", "weft.service" });
                 _ = try _do(io, &.{ "systemctl", "restart", "weft.service" });
@@ -382,8 +379,14 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         return error.NoInitSystemFound;
     };
 
-    pid1.stop(io, "weft") catch |err|
-        log(.daemon_install, .info, "Could not stop existing service: {any}", .{err});
+    const should_stop = if (pid1 == .systemd)
+        if (cwd.access(io, "/etc/systemd/system/weft.service", .{})) |_| true else |_| false
+    else
+        true;
+
+    if (should_stop)
+        pid1.stop(io, "weft") catch |err|
+            log(.daemon_install, .info, "Could not stop existing service: {any}", .{err});
 
     install_exe: {
         const exe_path = try std.process.executablePathAlloc(io, alloc);

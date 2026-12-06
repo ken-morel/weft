@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.0-dev
+
+- **Capability-Based Client Authorization (`/etc/weft/clients.zoto`)**:
+  - Replaced `/etc/weft/keys` with a binary ZOTO client store at `/etc/weft/clients.zoto` (`0644`, root-owned, inspectable and editable via `weft zoto decode` / `weft zoto edit /etc/weft/clients.zoto`).
+  - Added `Compermit` (`src/util/compermit.zig`) bitpack permission sets with built-in templates and `+`/`-` spec modifiers (`read+task_spawn`, `sudo-task_kill`, `+task_kill`, `-artifact_push`):
+    - **Workspace permissions**: `task_spawn`, `task_kill`, `task_logs`, `task_monitor`, `artifact_push`, `artifact_pull`, `cache_push`, `cache_pull`, `workspace_create` (templates: `none`, `all`, `read`, `ci`, `deploy`, `sudo`).
+    - **Daemon permissions**: `system_monitor`, `workspace_create`, `workspace_all`, `workspace_system` (templates: `none`, `all`, `monitor`, `sudo`).
+  - Added ordered glob-matched `WorkspaceRule` entries per client with `@`-workspace isolation (wildcards like `*` never match `@`-prefixed system workspaces unless the rule pattern itself starts with `@`).
+  - Added `disabled` and `expires` support on clients, live per-request permission checks on `Daemon` (so revocations and reloads take effect immediately on open connections), and atomic arena-swapped reload of both `/etc/weft/weft.zon` and `/etc/weft/clients.zoto`.
+  - Added strict identifier and relative-path validation across daemon handlers (`task`, `artifact`, `cache`) and `spec.tune.io.mount` / `spec.keep` to prevent path traversal and mount escapes.
+- **Source Artifact Prefix (`@`)**:
+  - Changed source artifact references from `-<source>` to `@<source>` (`@src`, `@backend`, etc.) in `weft.zon` and `/in/@<source>` inside task sandboxes.
+- **Daemon Client CLI, GitHub Action & Install**:
+  - Replaced `weft daemon register` with `weft daemon client` subcommands: `register`, `rule`, `set`, `enable`, `disable`, `delete`, and `list` (mutating commands automatically signal `weft daemon reload`).
+  - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client register <name> <pubkey> sudo`.
+  - Updated `action.yml` for v0.3.0 (`client.zon`, `weft daemon client register`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
+  - Added `zoto.deserialize_versioned_leaky` for forward-upgrading historical `.zoto` schemas by typehash, and compact `@backingInt` serialization for `.@"bitpack"` structs in `zoto.zig`.
+
 ## v0.2.0
 
 - **Host Binary Isolation (`isolate.bin` & `tune.io.isolate_host_bin`)** (#29, #20):

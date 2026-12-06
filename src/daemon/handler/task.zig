@@ -234,18 +234,6 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
     }
 }
 
-fn has_restricted_tune(tune: Task.Spec.Tune) bool {
-    return tune.io.mount.len > 0 or
-        tune.cpu.max != null or
-        tune.cpu.quota != null or
-        tune.mem.max != null or
-        tune.mem.high != null or
-        tune.mem.oom_score_adjust != null or
-        tune.mem.swap.max != null or
-        tune.io.io_weight != null or
-        tune.io.pids_max != null;
-}
-
 pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -258,7 +246,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     if (!domain.is_valid_name(spec.id.pipeline, false))
         return error.InvalidName;
     for (spec.inputs) |inp|
-        if (!domain.is_valid_name(inp, false))
+        if (!domain.is_valid_name(inp, true))
             return error.InvalidName;
     for (spec.outputs) |out|
         if (!domain.is_valid_name(out, false))
@@ -269,8 +257,6 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
         if (!domain.is_safe_rel_path(k.@"1"))
             return error.InvalidPath;
     }
-    if (has_restricted_tune(spec.tune) and !daemon.can_daemon(client_key, .task_tune))
-        return error.Unauthorized;
     for (spec.tune.io.mount) |m| {
         if (!domain.is_safe_rel_path(m.@"0"))
             return error.InvalidPath;

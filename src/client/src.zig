@@ -30,7 +30,7 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: Client
         var source_iter = std.mem.splitScalar(u8, spec, '\n');
         const folder = std.mem.trim(u8, source_iter.next() orelse unreachable, " \t\r");
         const source_dir_path = source_dir_path: {
-            const source_name = try std.mem.join(gpa, "", &.{ "-", name });
+            const source_name = try std.mem.join(gpa, "", &.{ "@", name });
             defer gpa.free(source_name);
             break :source_dir_path try project.artifact_dir_path(gpa, io, deployment.id, source_name);
         };

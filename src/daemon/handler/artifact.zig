@@ -24,7 +24,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
     const io = daemon.io;
 
     const req = try conn.recv_object(alloc, proto.artifact.has.Req);
-    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, false))
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, true))
         return error.InvalidName;
     const perms = daemon.workspace_perms(client_key, req.id.workspace);
     if (!perms.has_literal(.artifact_pull) and !perms.has_literal(.artifact_push))
@@ -49,7 +49,7 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     defer arena.deinit();
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.artifact.pull.Req);
-    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, false))
+    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, true))
         return error.InvalidName;
     if (!daemon.can_workspace(client_key, req.id.workspace, .artifact_pull))
         return error.Unauthorized;
@@ -73,7 +73,7 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     const alloc = arena.allocator();
     const req = try conn.recv_object(alloc, proto.artifact.push.Req);
     try daemon.ensure_workspace_write(client_key, req.id.workspace, .artifact_push);
-    if (!domain.is_valid_name(req.id.pipeline, false))
+    if (!domain.is_valid_name(req.id.pipeline, true))
         return error.InvalidName;
 
     log(.handle_artifact_push, .info, "pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });

@@ -28,27 +28,6 @@ sudo chmod +x /usr/local/bin/weft
 
 For nightly builds, replace `latest/download` with `download/nightly`.
 
-#### GitHub Actions
-
-Supports Linux `x86_64` and `aarch64` runners (outputs: `arch`, `public-key`).
-
-```yaml
-- uses: ken-morel/weft@v0.2.0
-  with:
-    version: v0.2.0          # Release tag (default: nightly)
-    daemon: kvm-small        # Optional: install & start local daemon (e.g. kvm, kvm-small, lxc, vz, default)
-    client-key: ${{ secrets.WEFT_CLIENT_KEY }}     # Optional: 64-char hex or base64 of ~/.config/weft/key
-    client-config: |         # Optional: ~/.config/weft/config.zon
-      .{ .remotes = .{ .local = "127.0.0.1:9338", .prod = "195.201.10.42:9338" } }
-    daemon-config: |         # Optional: /etc/weft/weft.zon
-      .{ .port = 9338 }
-    authorized-keys: |       # Optional: newline-separated 64-char hex Ed25519 public keys
-      ...
-    cache-nix: true          # Optional: cache /var/lib/weft/nix/store
-    cache-keep: true         # Optional: 'true' (auto-detect from weft/weft.zon) or workspace name(s)
-    cache-key-prefix: weft   # Optional: prefix for GitHub Actions cache keys
-```
-
 #### Building from Source
 
 Requires Zig `0.18.0-dev` (master):
@@ -131,17 +110,26 @@ The binary is output to `zig-out/bin/weft`.
 
 - `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [template]`
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [template]`, and registers the local client's public key. `user@` defaults to `root@`.
-- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey]`
-  Registers a 64-character hex Ed25519 public key (defaulting to the local client's key) on a remote daemon over SSH.
+- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey] [-name <name>]`
+  Registers a 64-character hex Ed25519 public key (defaulting to the local client's key) as a `sudo` client on a remote daemon over SSH (`weft daemon client register`).
 - `weft remote monitor [{remote_name|domain:port|ip:port|local}] [-samples <n>] [-from <timestamp>] [--raw]`
-  Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`). `-from` accepts `earliest`, `now`, `-<N><s|m|h|d>`, or `YYYY-MM-DDTHH:MM:SS`. Pass `--raw` to emit raw `zoto` frames to `stdout` (e.g. `weft remote monitor --raw | weft zoto decode --json`).
+  Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`, requires `system_monitor` or `sudo` daemon permission). `-from` accepts `earliest`, `now`, `-<N><s|m|h|d>`, or `YYYY-MM-DDTHH:MM:SS`. Pass `--raw` to emit raw `zoto` frames to `stdout` (e.g. `weft remote monitor --raw | weft zoto decode --json`).
 - `weft daemon install [template]`
   Installs the running binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host utilities into `/var/lib/weft/bin/`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`). Requires root.
   - `template` is a hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
 - `weft daemon run`
   Runs the daemon in the foreground.
-- `weft daemon register <key>`
-  Appends a 64-character hex Ed25519 public key to `/etc/weft/keys` and signals the local daemon over `/run/weft/weft.pipe` to reload authorized keys.
+- `weft daemon reload`
+  Signals the running daemon over `/run/weft/weft.pipe` to atomically reload `/etc/weft/weft.zon` and `/etc/weft/clients.zoto`.
+- `weft daemon client <subcommand>`
+  Manages authorized clients in `/etc/weft/clients.zoto` and reloads the daemon automatically:
+  - `register <name> <key> [daemon_perms]` — Registers a named client (daemon perms default to `none`; e.g. `sudo`, `monitor`).
+  - `rule <name> <pattern> <perms>` — Adds or updates a workspace glob rule (pass `none` to remove the rule; supports templates and `+`/`-` modifiers like `read+task_spawn` or `sudo-task_kill`).
+  - `set <name> [-daemon <spec>] [-expires <unix_s>] [--clear-expires]` — Updates daemon-wide permissions or expiry.
+  - `enable <name>` / `disable <name>` — Re-enables or disables a client without removing it.
+  - `delete <name>` — Deletes a client.
+  - `list [name]` — Lists registered clients and their permissions.
+  - `/etc/weft/clients.zoto` can also be inspected or edited directly with `weft zoto decode /etc/weft/clients.zoto` and `weft zoto edit /etc/weft/clients.zoto` (followed by `weft daemon reload`).
 
 #### `weft nix`, `weft zoto`, `weft key`, `weft version`
 
@@ -173,7 +161,7 @@ A project is defined by `weft/weft.zon`, pipeline scripts in `weft/`, and option
     ├── do/
     │   └── <deployment>/
     │       ├── deployment.zon
-    │       ├── -<source>/  # Packaged source snapshots
+    │       ├── @<source>/  # Packaged source snapshots
     │       └── <artifact>/ # Pulled target output artifacts
     └── cache/
         └── <remote>/
@@ -202,7 +190,7 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
     .pipelines = .{
         .web_build = .{
             .on = .{"build"},
-            .in = .{"-web"},
+            .in = .{"@web"},
             .keep = .{ .web_modules = "node_modules/" },
             .env = .{ .uses = .{"bun"} },
         },
@@ -254,7 +242,7 @@ Each entry under `.pipelines` is declared as `.<name> = .{ ... }`; the key is th
 
 #### `.in` and `.out`
 
-- **Source inputs (`-<source>`)**: An entry in `.in` starting with `-` (e.g. `"-backend"`, or `"-src"` for the default root source) references an entry in `.sources`. During `weft do`, the client snapshots the source directory (respecting `.gitignore`, `.weftignore`, and `.ignore`, and always excluding `.git`, `.jj`, `weft/do`, and `weft/cache`), uploads it to the target remote, and extracts it directly into the task's working directory.
+- **Source inputs (`@<source>`)**: An entry in `.in` starting with `@` (e.g. `"@backend"`, or `"@src"` for the default root source) references an entry in `.sources`. During `weft do`, the client snapshots the source directory (respecting `.gitignore`, `.weftignore`, and `.ignore`, and always excluding `.git`, `.jj`, `weft/do`, and `weft/cache`), uploads it to the target remote, and extracts it directly into the task's working directory.
 - **Artifact inputs (`<artifact>`)**: An entry in `.in` without a leading `-` references an output produced by another pipeline. Upstream producer pipelines run on the same target remote as the consumer step; their harvested outputs are mounted read-only at `$IN/<artifact>`.
 - **Outputs**: When `.out` is `null` (default), the pipeline implicitly declares a single output named `<pipeline.name>`. Providing `.out` overrides the output list (use `.out = &.{}` for tasks that produce no artifacts). Files written to `$OUT/<output>` during execution are harvested when the script exits with code `0`; outputs of top-level deployment targets are automatically pulled back to `weft/do/<deployment>/<output>/`.
 - **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, and `.env.vars` keys may be prefixed with `<mode>:` (e.g. `"prod:migrate"`), activating that entry only when the step runs under `<mode>`.
@@ -479,10 +467,20 @@ When `isolate.bin` (daemon-wide) or a pipeline's `tune.io.isolate_host_bin` is `
 
 ---
 
+### Client Authorization (`/etc/weft/clients.zoto`)
+
+Authorized clients are stored in `/etc/weft/clients.zoto` (`0644`, root-owned) as a versioned ZOTO record. Each client has a unique `name`, Ed25519 `key`, `disabled` flag, optional `expires` timestamp, daemon-wide permissions (`DaemonPermissions`), and an ordered list of glob-matched workspace rules (`WorkspaceRule`, first match wins):
+
+- **Daemon permissions**: `system_monitor` (`weft remote monitor`), `workspace_create`, `workspace_all` (full access to all non-`@` workspaces), `workspace_system` (access to `@`-prefixed workspaces when combined with `workspace_all`). Templates: `none`, `all`, `monitor`, `sudo` (enables all daemon permissions).
+- **Workspace permissions**: `task_spawn`, `task_kill`, `task_logs`, `task_monitor`, `artifact_push`, `artifact_pull`, `cache_push`, `cache_pull`, `workspace_create`. Templates: `none`, `all`, `read`, `ci`, `deploy`, `sudo`.
+- **Reserved `@` workspaces**: Wildcard patterns such as `*` never match `@`-prefixed workspaces (e.g. `@weft`); a non-`sudo` client only matches an `@` workspace if the rule pattern itself starts with `@`.
+
+---
+
 ### Daemon Filesystem Layout (`src/domain/paths.zig`)
 
 - `/etc/weft/weft.zon` — Daemon configuration (`0600`).
-- `/etc/weft/keys` — Newline-separated 64-character hex Ed25519 public keys of authorized clients (`0600`).
+- `/etc/weft/clients.zoto` — Authorized clients and capability rules (`0644`, inspectable/editable with `weft zoto decode`/`edit`).
 - `/var/lib/weft/bin/` — Hardlinks (with copy fallback) to host coreutils (`sh`, `bash`, `cp`, `mv`, `rm`, `tar`, `gzip`, `zstd`, `grep`, `sed`, `awk`, `find`, `weft`, etc.) bind-mounted as `/bin` inside mount-isolated sandboxes.
 - `/var/lib/weft/nix/store/` — Shared unpacked Nix store closures guarded by `/var/lib/weft/nix/store/.lock`, with cached NAR info in `/var/lib/weft/nix/narinfo/`.
 - `/var/lib/weft/active/` — Symlinks named `<workspace>-<pipeline>-<deployment>` pointing to `/var/lib/weft/workspace/<workspace>/task/<pipeline>/<deployment>/` for active tasks. On startup, the daemon scans this directory to prune stale links and respawn tasks configured with `restart = true`.
@@ -516,6 +514,60 @@ When a task is spawned, the daemon starts a detached `weft supervisor supervise`
    - When given `--cgroup-fd`, writes `"0\n"` to the inherited `cgroup.procs` fd to move itself into the task cgroup before any user code runs, closes the fd, and calls `unshare(CLONE_NEWCGROUP)`.
    - Clears supplementary groups, drops UID/GID via `setresgid`/`setresuid` to the workspace UID, sets `PR_SET_NO_NEW_PRIVS`, and calls `execve` on the entry script.
 6. **Harvesting**: If `init` exits with code `0`, the supervisor transitions status to `harvesting`, recursively strips write permissions and resets ownership to `root:root` on each staged output directory, atomically moves each output to `artifact/<output>/<deployment>/`, and marks the task `done`. Otherwise, it marks the task `failed` (or `killed`) and tears down the cgroup and runtime directory.
+
+---
+
+## 4. GitHub Actions
+
+Weft provides a composite GitHub Action (`ken-morel/weft`) for Linux `x86_64` and `aarch64` runners (outputs: `arch`, `public-key`).
+
+### Local Runner Builds (with Nix & Keep Caching)
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ken-morel/weft@nightly
+        with:
+          version: nightly          # Release tag or 'nightly'
+          daemon: kvm-small         # Installs the weft daemon and registers runner key as sudo
+          cache-nix: true           # Caches /var/lib/weft/nix/store
+          cache-keep: true          # Caches /var/lib/weft/workspace/<ws>/keep
+      - run: weft do
+```
+
+### Deploying to a Remote Daemon (Scoped CI Client)
+
+1. Generate or store a dedicated CI client seed key (`head -c 32 /dev/urandom | xxd -p -c 64`) in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key`.
+2. Register the CI key on the target daemon with minimal workspace permissions:
+   ```sh
+   sudo weft daemon client register ci <64hex_pubkey>
+   sudo weft daemon client rule ci myapp ci
+   ```
+3. Configure the workflow step without `daemon` (client-only):
+   ```yaml
+   - uses: ken-morel/weft@nightly
+     with:
+       version: nightly
+       client-key: ${{ secrets.WEFT_CLIENT_KEY }}
+       client-config: |
+         .{ .remotes = .{ .prod = "195.201.10.42:9338" } }
+   - run: weft do prod.deploy
+   ```
+
+| Input | Description |
+| :--- | :--- |
+| `version` | Release tag or `nightly` (default: `nightly`) |
+| `daemon` | Daemon install template (`kvm`, `kvm-small`, `lxc`, `vz`, `default`). Omit for client-only jobs |
+| `client-key` | 64-char hex or base64 Ed25519 private key seed written to `~/.config/weft/key` |
+| `client-config` | Contents written to `~/.config/weft/client.zon` |
+| `daemon-config` | Contents written to `/etc/weft/weft.zon` |
+| `authorized-keys` | Newline-separated entries (`<64hex>` or `<name> <64hex> [daemon_perms]`) registered via `weft daemon client register` |
+| `cache-nix` | Cache `/var/lib/weft/nix/store` across runs (`true`/`false`) |
+| `cache-keep` | `true` (auto-detect workspace from `weft/weft.zon`) or comma/newline-separated workspace names |
+| `cache-key-prefix` | Prefix for GitHub Actions cache keys (default: `weft`) |
 
 ---
 

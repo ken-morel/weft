@@ -82,7 +82,7 @@ pub fn can_daemon(self: *@This(), key: Crypt.Key, comptime perm: @EnumLiteral())
     self.clients_lock.lockUncancelable(self.io);
     defer self.clients_lock.unlock(self.io);
     const client = self.clients.find_by_key(key, now) orelse return false;
-    return client.daemon.has_literal(.sudo) or client.daemon.has_literal(perm);
+    return client.daemon.has_literal(perm);
 }
 
 pub fn workspace_perms(self: *@This(), key: Crypt.Key, workspace: []const u8) DaemonInstall.WorkspacePermissions {
@@ -102,13 +102,9 @@ pub fn can_create_workspace(self: *@This(), key: Crypt.Key, workspace: []const u
     self.clients_lock.lockUncancelable(self.io);
     defer self.clients_lock.unlock(self.io);
     const client = self.clients.find_by_key(key, now) orelse return false;
-    return if (client.daemon.has_literal(.sudo))
-        true
-    else perms: {
-        const ws_perms = client.perms_for(workspace);
-        break :perms !ws_perms.is_none() and
-            (client.daemon.has_literal(.workspace_create) or ws_perms.has_literal(.workspace_create));
-    };
+    const ws_perms = client.perms_for(workspace);
+    return !ws_perms.is_none() and
+        (client.daemon.has_literal(.workspace_create) or ws_perms.has_literal(.workspace_create));
 }
 
 pub fn ensure_workspace_write(

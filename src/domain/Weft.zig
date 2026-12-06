@@ -178,7 +178,7 @@ pub inline fn get_sources(self: @This()) []const struct { []const u8, []const u8
 }
 
 pub inline fn is_source_artifact(p: []const u8) bool {
-    return p.len > 0 and p[0] == '-';
+    return p.len > 0 and p[0] == '@';
 }
 
 pub fn get_environment(self: @This(), name: []const u8) ?*const Env {
@@ -212,7 +212,7 @@ pub fn strip_mode(mode: ?[]const u8, name: []const u8) ?[]const u8 {
 
 pub fn is_valid_artifact_name(name: []const u8) bool {
     return name.len > 0 and
-        (std.ascii.isAlphanumeric(name[0]) or name[0] == '-') and
+        (std.ascii.isAlphanumeric(name[0]) or name[0] == '@') and
         for (name[1..]) |c| {
             if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.')
                 break false;

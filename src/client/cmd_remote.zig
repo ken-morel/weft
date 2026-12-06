@@ -79,7 +79,6 @@ pub fn register(
         "register",
         client_name,
         pubkey_hex,
-        "-daemon",
         "sudo",
     });
 

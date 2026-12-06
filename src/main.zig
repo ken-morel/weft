@@ -61,19 +61,13 @@ const Argz = union(enum) {
                 pub const doc = "Register an authorized client";
                 pub const doc_name = "Unique client name";
                 pub const doc_key = "Client Ed25519 public key (64 hex chars)";
-                pub const doc_daemon = "Daemon permission spec (e.g. sudo, monitor, none)";
-                pub const doc_workspace = "Optional initial workspace glob pattern";
-                pub const doc_perms = "Workspace permission spec (e.g. deploy, read+task_spawn, sudo-task_kill)";
-                pub const doc_expires = "Optional expiry unix timestamp (seconds)";
+                pub const doc_daemon = "Daemon permission spec (default: none; e.g. sudo, monitor)";
 
                 name: []const u8,
                 key: []const u8,
-                daemon: ?[]const u8 = null,
-                workspace: ?[]const u8 = null,
-                perms: ?[]const u8 = null,
-                expires: ?i64 = null,
+                daemon: []const u8 = "none",
             },
-            allow: struct {
+            rule: struct {
                 pub const doc = "Set or update a workspace rule for a client (pass 'none' to remove)";
                 name: []const u8,
                 pattern: []const u8,
@@ -94,8 +88,8 @@ const Argz = union(enum) {
                 pub const doc = "Disable a client without removing it";
                 name: []const u8,
             },
-            rm: struct {
-                pub const doc = "Remove a client";
+            delete: struct {
+                pub const doc = "Delete a client";
                 name: []const u8,
             },
             list: struct {
@@ -449,35 +443,15 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                         log(.default, .err, "Invalid client public key: {any}", .{err});
                         return err;
                     };
-                    const daemon_perms = if (r.daemon) |spec|
-                        try DaemonInstall.DaemonPermissions.parse(spec)
-                    else
-                        DaemonInstall.DaemonPermissions.none;
-
-                    var single_rule: [1]DaemonInstall.WorkspaceRule = undefined;
-                    const rules: []const DaemonInstall.WorkspaceRule = if (r.workspace) |pat| rules: {
-                        const ws_perms = if (r.perms) |ps|
-                            try DaemonInstall.WorkspacePermissions.parse(ps)
-                        else
-                            DaemonInstall.WorkspacePermissions.template("deploy") orelse unreachable;
-                        single_rule[0] = .{ .pattern = pat, .permissions = ws_perms };
-                        break :rules &single_rule;
-                    } else &.{};
-
-                    const expires: ?std.Io.Timestamp = if (r.expires) |sec|
-                        .{ .nanoseconds = @as(i96, sec) * std.time.ns_per_s }
-                    else
-                        null;
+                    const daemon_perms = try DaemonInstall.DaemonPermissions.parse(r.daemon);
                     try DaemonInstall.add_client(gpa, io, .{
                         .name = r.name,
                         .key = .{ .bytes = key_bytes },
-                        .expires = expires,
                         .daemon = daemon_perms,
-                        .workspaces = rules,
                     });
                     clinternal.reload(io);
                 },
-                .allow => |a| {
+                .rule => |a| {
                     try DaemonInstall.set_workspace_rule(gpa, io, a.name, a.pattern, a.perms);
                     clinternal.reload(io);
                 },
@@ -497,8 +471,8 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     try DaemonInstall.set_client_disabled(gpa, io, dis.name, true);
                     clinternal.reload(io);
                 },
-                .rm => |rm| {
-                    try DaemonInstall.remove_client(gpa, io, rm.name);
+                .delete => |del| {
+                    try DaemonInstall.remove_client(gpa, io, del.name);
                     clinternal.reload(io);
                 },
                 .list => |l| {
