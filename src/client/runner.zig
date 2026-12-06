@@ -329,6 +329,24 @@ fn poll_item(
                 return;
             deployment.remove_running(gpa, remote_name, pipeline_name);
             try deployment.add_done(gpa, pipeline_name);
+            if (deployment.config.get_pipeline(pipeline_name)) |p| {
+                const is_target = for (deployment.targets) |target| {
+                    if (std.mem.eql(u8, target.pipeline, pipeline_name))
+                        break true;
+                } else false;
+
+                for (p.out orelse &.{p.name}) |output| {
+                    try deployment.add_artifact(gpa, .{
+                        .remote = remote_name,
+                        .pipeline = p.name,
+                        .name = output,
+                    });
+
+                    if (fetcher) |f|
+                        if (is_target)
+                            try f.spawn_fetch(io, output);
+                }
+            }
         },
         .done => {
             deployment.remove_running(gpa, remote_name, pipeline_name);

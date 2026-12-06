@@ -17,7 +17,7 @@ Weft is a Linux deployment and task orchestration tool written in Zig. A single 
 
 ```bash
 # 1. Install the daemon locally (registers your client key automatically)
-sudo weft daemon install kvm-small
+sudo weft daemon install kvm-large
 
 # 2. Initialize a project
 mkdir myapp && cd myapp

@@ -68,7 +68,7 @@ prev_log_level: ?log_mod.Level = null,
 pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
     var prev_log_level: ?log_mod.Level = null;
     if (term.is_tty) {
-        if (@intFromEnum(log_mod.log_level.load(.monotonic)) < @intFromEnum(log_mod.Level.info))
+        if (@backingInt(log_mod.log_level.load(.monotonic)) < @backingInt(log_mod.Level.info))
             prev_log_level = log_mod.log_level.swap(.info, .monotonic);
     }
     return .{
@@ -421,9 +421,9 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
             const speed = try sizes.format_speed_bytes(&speed_buf, a.speed);
 
             if (a.status == .pulling)
-                self.term.styled_ln(.cyan, "< .{s}@{s}{s} {s} ({s} wire)~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
+                self.term.styled_ln(.cyan, "< {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
             else if (a.status == .pushing)
-                self.term.styled_ln(.yellow, "> {s}@{s}{s} {s} ({s} wire)~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
+                self.term.styled_ln(.yellow, "> {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
         }
     }
 

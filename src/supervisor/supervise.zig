@@ -123,6 +123,45 @@ fn freeze_dir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
     }
 }
 
+fn harvest_outputs(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cwd: std.Io.Dir,
+    task: Task,
+    outputs: []const []const u8,
+) !void {
+    var barena: std.heap.ArenaAllocator = .init(gpa);
+    defer barena.deinit();
+    const balloc = barena.allocator();
+
+    log(.supervisor_supervise, .info, "harvesting {d} output(s)", .{outputs.len});
+    for (outputs) |output| {
+        defer _ = barena.reset(.free_all);
+        log(.supervisor_supervise, .debug, "harvesting output {s}", .{output});
+        const out_sub = try balloc.printSentinel(paths.scratch_output, task.id.wpd_(output), 0);
+
+        {
+            var staged = try cwd.openDir(io, out_sub, .{ .iterate = true });
+            defer staged.close(io);
+            try freeze_dir(io, staged, 0);
+        }
+
+        const artifact_path = try balloc.print(paths.artifact, task.id.w_d(output));
+
+        cwd.deleteTree(
+            io,
+            artifact_path,
+        ) catch |e|
+            if (e != error.FileNotFound)
+                return e;
+
+        if (std.fs.path.dirname(artifact_path)) |artifact_parent|
+            try cwd.createDirPath(io, artifact_parent);
+
+        try cwd.rename(out_sub, cwd, artifact_path, io);
+    }
+}
+
 pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 10);
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -272,6 +311,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         try handle_siblings(gpa, io, &task, spec.sibling)
     else
         false;
+    var harvested = false;
 
     while (read_signal(sig_fd)) |sig|
         if (sig == .TERM) {
@@ -513,6 +553,11 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                             continue;
                         }
                     }
+                    if (!harvested) {
+                        harvest_outputs(gpa, io, cwd, task, spec.outputs) catch |err|
+                            log(.supervisor_supervise, .warn, "failed to harvest service outputs: {s}", .{@errorName(err)});
+                        harvested = true;
+                    }
                     serving = true;
                     log(.supervisor_supervise, .info, "service ready, transitioning to serving", .{});
                     task.write_status(gpa, io, .serving) catch |err|
@@ -569,33 +614,9 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             return;
         }
     }
-    try task.write_status(gpa, io, .harvesting);
-    log(.supervisor_supervise, .info, "harvesting {d} output(s)", .{spec.outputs.len});
-
-    for (spec.outputs) |output| {
-        defer _ = barena.reset(.free_all);
-        log(.supervisor_supervise, .debug, "harvesting output {s}", .{output});
-        const out_sub = try balloc.printSentinel(paths.scratch_output, task.id.wpd_(output), 0);
-
-        {
-            var staged = try cwd.openDir(io, out_sub, .{ .iterate = true });
-            defer staged.close(io);
-            try freeze_dir(io, staged, 0);
-        }
-
-        const artifact_path = try balloc.print(paths.artifact, task.id.w_d(output));
-
-        cwd.deleteTree(
-            io,
-            artifact_path,
-        ) catch |e|
-            if (e != error.FileNotFound)
-                return e;
-
-        if (std.fs.path.dirname(artifact_path)) |artifact_parent|
-            try cwd.createDirPath(io, artifact_parent);
-
-        try cwd.rename(out_sub, cwd, artifact_path, io);
+    if (!harvested) {
+        try task.write_status(gpa, io, .harvesting);
+        try harvest_outputs(gpa, io, cwd, task, spec.outputs);
     }
 
     if (skip)
