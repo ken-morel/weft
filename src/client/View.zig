@@ -23,7 +23,7 @@ pub const TaskItem = struct {
 
     pub fn is_active(self: @This()) bool {
         return switch (self.status) {
-            .preparing, .running, .harvesting, .frozen => true,
+            .preparing, .running, .serving, .harvesting, .frozen => true,
             .done, .skipped, .failed, .killed, .not_found => false,
         };
     }
@@ -39,6 +39,7 @@ pub const TransferItem = struct {
     reported: ?Status = null,
     total: u64,
     speed: u64,
+    started: std.Io.Timestamp,
 };
 
 pub const TaskPatch = struct {
@@ -135,7 +136,7 @@ pub fn set_task(self: *@This(), io: std.Io, remote: []const u8, pipeline: []cons
                 else => true,
             };
             if (can_update) {
-                if (t.status == .preparing and s == .running)
+                if (t.status == .preparing and (s == .running or s == .serving))
                     t.started = .now(io, .real);
                 t.status = s;
             }
@@ -191,6 +192,8 @@ pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []cons
         } else null;
 
         if (art) |a| {
+            if (a.status == .ready and status != .ready)
+                a.started = .now(io, .real);
             a.status = status;
             a.percent = percent;
             a.compress = compress orelse a.compress;
@@ -205,6 +208,7 @@ pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []cons
                 .percent = percent,
                 .total = total orelse 0,
                 .speed = speed orelse 0,
+                .started = .now(io, .real),
             });
         }
     }
@@ -276,6 +280,10 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
         switch (t.status) {
             .running => if (t.reported == null or t.reported.? == .preparing)
                 self.term.write_event(color, "{", " {s}", .{key}),
+            .serving => if (t.reported == null)
+                self.term.write_event(.green, "{*", " {s} (serving)", .{key})
+            else
+                self.term.write_event(.green, "*", " {s} (serving, {d}ms)", .{ key, duration_ms }),
             .done => if (t.reported == null)
                 self.term.write_event(color, "{}", " {s}", .{key})
             else
@@ -299,16 +307,28 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
     }
 
     for (self.transfers.items) |*a| {
-        if (a.reported != null and a.reported.? == a.status)
-            continue;
+        if (a.reported) |r|
+            if (r == a.status)
+                continue;
         if (a.compress == null and (a.status == .pulling or a.status == .pushing))
             continue;
 
         const comp = compressed_ui(a.compress);
-        if (a.status == .pulling)
-            self.term.write_event(.cyan, "<", " {s}@{s}{s}", .{ a.name, a.remote, comp })
-        else if (a.status == .pushing)
-            self.term.write_event(.yellow, ">", " {s}@{s}{s}", .{ a.name, a.remote, comp });
+        switch (a.status) {
+            .pulling => self.term.write_event(.cyan, "< {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
+            .pushing => self.term.write_event(.yellow, "> {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
+            .ready => if (a.reported) |prev| {
+                const duration_ms: u64 = @intCast(@max(a.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
+                var total_buf: [1 << 5]u8 = undefined;
+                var speed_buf: [1 << 5]u8 = undefined;
+                const total = try sizes.format_bytes(&total_buf, a.total);
+                const speed = try sizes.format_speed_bytes(&speed_buf, a.speed);
+                if (prev == .pulling)
+                    self.term.write_event(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} @{s})", .{ a.name, a.remote, comp, duration_ms, total, speed })
+                else if (prev == .pushing)
+                    self.term.write_event(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} @{s})", .{ a.name, a.remote, comp, duration_ms, total, speed });
+            },
+        }
 
         a.reported = a.status;
     }
@@ -348,17 +368,18 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
 
             switch (t.status) {
                 .preparing => self.term.styled_ln(.dim, "  {s}", .{key}),
-                .running => {
+                .running, .serving => {
                     var mem_buf: [32]u8 = undefined;
                     const m_str = if (t.memory_bytes) |mb|
                         sizes.format_bytes(&mem_buf, mb) catch "..."
                     else
                         "--";
                     const dur = t.started.durationTo(.now(io, .real)).toMilliseconds();
+                    const tag = if (t.status == .serving) "*" else "!";
                     self.term.styled_ln(
                         Term.task_color(key),
-                        "! {s} ({d}ms, CPU: {d:.1}% / {d}ms, RAM: {s})",
-                        .{ key, dur, t.cpu_pct orelse 0, t.cpu_ms orelse 0, m_str },
+                        "{s} {s} ({d}ms, CPU: {d:.1}% / {d}ms, RAM: {s})",
+                        .{ tag, key, dur, t.cpu_pct orelse 0, t.cpu_ms orelse 0, m_str },
                     );
                 },
                 .harvesting => {

@@ -15,6 +15,7 @@ const Task = @This();
 pub const Status = union(enum) {
     preparing,
     running,
+    serving,
     harvesting,
     done,
     skipped,
@@ -520,6 +521,7 @@ pub const Spec = struct {
     outputs: []const []const u8 = &.{},
     keep: []const Weft.Keep = &.{},
     sibling: Weft.Pipeline.HandleSibling = .{ .then = .ignore },
+    service: ?Weft.Pipeline.Service = null,
     tune: Tune,
     mode: []const u8,
     restartable: bool = true,
@@ -677,6 +679,7 @@ pub const Spec = struct {
             .outputs = outputs,
             .keep = try keep.toOwnedSlice(ara),
             .sibling = pipeline.sibling,
+            .service = pipeline.service,
             .tune = pipeline.tune,
             .mode = mode,
             .restartable = pipeline.restart,

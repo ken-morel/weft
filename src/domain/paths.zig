@@ -73,6 +73,8 @@ pub const task_run = workspace_run ++ "{s}/{d}/";
 pub const task_run_in = task_run ++ "in";
 /// fmt: workspace, pipeline, deployment (Supervisor's host PID)
 pub const task_run_pid = task_run ++ "pid";
+/// fmt: workspace, pipeline, deployment (Task-to-supervisor Unix socket)
+pub const task_run_sock = task_run ++ "supervisor.sock";
 /// fmt: workspace, pipeline, deployment (Empty mount point for sandbox tmpfs)
 pub const task_run_root = task_run ++ "root/";
 /// fmt: workspace, pipeline, deployment (The executable script inside the sandbox)

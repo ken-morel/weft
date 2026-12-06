@@ -9,8 +9,6 @@ const cmd_cache = @import("client/cmd_cache.zig");
 const cmd_check = @import("client/cmd_check.zig");
 const cmd_env = @import("client/cmd_env.zig");
 const cmd_init = @import("client/cmd_init.zig");
-const cmd_kill = @import("client/cmd_kill.zig");
-const cmd_logs = @import("client/cmd_logs.zig");
 const cmd_remote = @import("client/cmd_remote.zig");
 const cmd_task = @import("client/cmd_task.zig");
 const Deployment = @import("client/Deployment.zig");
@@ -100,6 +98,12 @@ const Argz = union(enum) {
         reload: struct {},
     },
 
+    supervised: union(enum) {
+        pub const doc = "Communicate with the task supervisor from inside a running task";
+        ready: struct {
+            pub const doc = "Notify the supervisor that a service task is ready";
+        },
+    },
     supervisor: union(enum) {
         const hidden = true;
         supervise: struct {
@@ -137,8 +141,10 @@ const Argz = union(enum) {
     do: struct {
         pub const doc = "Start a deployment";
         pub const doc_targets = "The different deployment targets";
+        pub const doc_follow = "Keep following logs for service tasks after they transition to serving";
 
         targets: [][]const u8 = &.{},
+        follow: bool = false,
     },
     env: struct {
         pub const doc = "Run a shell or command in one or more pipeline or environment contexts";
@@ -226,9 +232,11 @@ const Argz = union(enum) {
             pub const doc = "Spawn a single pipeline in a deployment without touching its targets";
             pub const doc_step = "The target spec to spawn can be <pipeline>, <remote>.<pipeline>, or <mode>:<remote>.<pipeline>";
             pub const doc_deployment = "The deployment matcher for the deployment to spawn the pipeline in, default to the latest deployment";
+            pub const doc_follow = "Keep following logs for service tasks after they transition to serving";
 
             step: []const u8,
             deployment: ?[]const u8 = null,
+            follow: bool = false,
         },
         kill: struct {
             pub const doc = "Kill a deployment or a specific pipeline in a deployment";
@@ -244,10 +252,12 @@ const Argz = union(enum) {
             pub const doc = "Get the logs for a running/completed pipeline";
             pub const doc_step = "The target spec to follow can be <pipeline> or <remote>.<pipeline>";
             pub const doc_deployment = "The deployment id to follow (defaults to latest)";
+            pub const doc_workspace = "The workspace name (expects a project if not specified)";
             pub const doc_from = "Byte offset to start streaming logs from (defaults to 0)";
 
             step: []const u8,
             deployment: ?[]const u8 = null,
+            workspace: ?[]const u8 = null,
             from: u64 = 0,
         },
         monitor: struct {
@@ -500,6 +510,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 clinternal.reload(io);
             },
         },
+        .supervised => |s| switch (s) {
+            .ready => return supervisor.supervised.ready(io, &environ_map),
+        },
         .supervisor => |s| if (include_daemon) switch (s) {
             .supervise => |a| {
                 const task: Task = .{ .id = .{
@@ -558,7 +571,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 .start = .{
                     .targets = targets.items,
                 },
-            }, &environ_map);
+            }, cmd.follow, &environ_map);
         },
         .env => |cmd| {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
@@ -594,7 +607,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     return error.NoDeployments;
                 };
 
-            return cmd_do.run(gpa, io, &term, project, installation, .{ .retry = resume_id }, &environ_map);
+            return cmd_do.run(gpa, io, &term, project, installation, .{ .retry = resume_id }, false, &environ_map);
         },
         .artifact => |cmd| {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
@@ -706,6 +719,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     target,
 
                     s.deployment,
+                    s.follow,
                     &environ_map,
                 );
             },
@@ -718,20 +732,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     return e;
                 };
 
-                return try cmd_kill.run(gpa, io, project, installation, target, k.deployment, k.workspace, &environ_map);
+                return try cmd_task.kill(gpa, io, project, installation, target, k.deployment, k.workspace, &environ_map);
             },
             .logs => |l| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
-                defer project_dir.close(io);
-                const project = try Project.open_leaky(alloc, io, project_dir);
+                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
 
                 const target: Step = Step.parse_target(l.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, l.step });
                     return e;
                 };
 
-                return try cmd_logs.run(gpa, io, project, installation, target, l.deployment, l.from, &environ_map);
+                return try cmd_task.logs(gpa, io, project, installation, target, l.deployment, l.workspace, l.from, &environ_map);
             },
             .monitor => |m| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);

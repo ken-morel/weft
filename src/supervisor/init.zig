@@ -30,11 +30,8 @@ fn bring_up_loopback() !void {
 }
 
 pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
-    reset_signals_mask: {
-        const empty_mask = std.os.linux.sigemptyset();
-        _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &empty_mask, null);
-        break :reset_signals_mask;
-    }
+    const empty_mask = std.os.linux.sigemptyset();
+    _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &empty_mask, null);
     _ = std.os.linux.syscall3(.setpriority, 0, 0, comptime @bitCast(@as(isize, -10)));
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -54,6 +51,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
     const rootfs_path = try alloc.printSentinel(paths.task_run_root, task.id.wpd(), 0);
     const host_home = try alloc.printSentinel(paths.workspace_home, task.id.w(), 0);
     const host_cwd = try alloc.printSentinel(paths.scratch_cwd, task.id.wpd(), 0);
+    const host_sock = try alloc.printSentinel(paths.task_run_sock, task.id.wpd(), 0);
     const cwd: std.Io.Dir = .cwd();
 
     var cgroup_procs_file: ?std.Io.File = if (isolate.cgroups) cg: {
@@ -91,9 +89,9 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             const user_home_rel = try gpa.printSentinel("home/{s}", .{username}, 0);
             defer gpa.free(user_home_rel);
             for ([_][]const u8{
-                "nix/store", "bin",     "usr",         "proc",
-                "tmp",       "dev/shm", "etc",         "work",
-                "in",        "out",     user_home_rel,
+                "nix/store", "bin",           "usr/local/bin", "run/weft",
+                "proc",      "tmp",           "dev/shm",       "etc",
+                "work",      "in",            "out",           user_home_rel,
             }) |dir|
                 try rootfs_dir.createDirPath(io, dir);
 
@@ -206,6 +204,20 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
 
             try mount.bind(host_home, user_home_rel, .{ .read_only = false, .allow_exec = true });
             try mount.bind(host_cwd, "work", .{ .read_only = false, .allow_exec = true });
+
+            var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const weft_exe: [:0]const u8 = if (cwd.readLink(io, "/proc/self/exe", &exe_buf)) |exe_len| blk: {
+                const resolved = exe_buf[0..exe_len];
+                break :blk if (std.mem.endsWith(u8, resolved, " (deleted)"))
+                    paths.weft_binary
+                else
+                    try balloc.dupeSentinel(u8, resolved, 0);
+            } else |_| paths.weft_binary;
+            try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "usr/local/bin/weft" });
+            try mount.bind(weft_exe, "usr/local/bin/weft", .{ .read_only = true, .allow_exec = true });
+
+            try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "run/weft/supervisor.sock" });
+            try mount.bind(host_sock, "run/weft/supervisor.sock", .{ .read_only = false });
 
             try mount.mount_fs("proc", "proc", "proc", null, false);
             try mount.mount_fs("tmpfs", "tmp", "tmpfs", "mode=1777", true);
@@ -426,11 +438,12 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         try env_map.put("OUT", if (isolate.mount) "/out" else try alloc.print("{s}out", .{rootfs_path}));
         try env_map.put("WEFT_PIPELINE", spec.id.pipeline);
         try env_map.put("WEFT_DEPLOYMENT", try alloc.dupe(u8, &spec.id.deployment.to_string()));
+        try env_map.put("WEFT_SUPERVISOR_SOCK", if (isolate.mount) "/run/weft/supervisor.sock" else host_sock);
 
         const base_path = if (isolate.mount)
-            "/bin"
+            "/usr/local/bin:/bin"
         else
-            paths.weft_bin ++ ":/usr/bin:/bin";
+            "/usr/local/bin:" ++ paths.weft_bin ++ ":/usr/bin:/bin";
 
         const resolved_env: Task.Spec.Env = .{
             .vars = spec.vars,

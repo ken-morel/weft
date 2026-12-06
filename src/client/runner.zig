@@ -24,6 +24,7 @@ pub fn run_deployment(
     project: Project,
     inst: ClientInstall,
     deployment: *Deployment,
+    follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
     log(.runner, .info, "Running deployment {s}", .{&deployment.id.to_string()});
@@ -152,6 +153,7 @@ pub fn run_deployment(
                 batch_tasks.items,
                 clients,
                 &fetcher,
+                follow,
             );
         }
 
@@ -177,6 +179,7 @@ fn poll_remote(
     batch: []const proto.task.poll.Req,
     clients: *Client.Manager,
     fetcher: ?*Fetcher,
+    follow: bool,
 ) void {
     const alloc = poll_arena.allocator();
     const managed = (clients.connect_nonblocking(io, remote.address) catch return) orelse return;
@@ -197,6 +200,7 @@ fn poll_remote(
         batch,
         client,
         fetcher,
+        follow,
     ) catch return;
 }
 
@@ -212,6 +216,7 @@ fn poll_batch(
     batch: []const proto.task.poll.Req,
     client: *Client,
     fetcher: ?*Fetcher,
+    follow: bool,
 ) !void {
     var pending: std.ArrayList(proto.task.poll.Req) = .empty;
     defer pending.deinit(alloc);
@@ -270,6 +275,7 @@ fn poll_batch(
                     remote_name,
                     pipeline_name,
                     poll_res.status,
+                    follow,
                 );
         }
 
@@ -310,11 +316,19 @@ fn poll_item(
     remote_name: []const u8,
     pipeline_name: []const u8,
     status: proto.task.poll.Status,
+    follow: bool,
 ) !void {
     if (status) |s| switch (s) {
         .preparing, .running, .harvesting, .frozen => {
             try view.set_task(io, remote_name, pipeline_name, "?", .{ .status = s });
             return;
+        },
+        .serving => {
+            try view.set_task(io, remote_name, pipeline_name, "?", .{ .status = .serving });
+            if (follow)
+                return;
+            deployment.remove_running(gpa, remote_name, pipeline_name);
+            try deployment.add_done(gpa, pipeline_name);
         },
         .done => {
             deployment.remove_running(gpa, remote_name, pipeline_name);
@@ -403,6 +417,7 @@ pub fn run_task(
     inst: ClientInstall,
     deployment: *Deployment,
     step: Deployment.Step,
+    follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -581,6 +596,7 @@ pub fn run_task(
             &batch,
             clients,
             &fetcher,
+            follow,
         );
 
         _ = poll_arena.reset(.retain_capacity);
@@ -600,6 +616,10 @@ pub fn run_task(
         .done => {
             try deployment.save(io, project);
             term.success("Task {s} completed", .{step.pipeline});
+        },
+        .serving => {
+            try deployment.save(io, project);
+            term.success("Task {s} serving", .{step.pipeline});
         },
         .skipped => term.success("Task {s} skipped", .{step.pipeline}),
         .killed => {

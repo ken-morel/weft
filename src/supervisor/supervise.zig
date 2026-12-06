@@ -7,6 +7,9 @@ const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const nix = @import("../nix/nix.zig");
+const Weft = @import("../domain/Weft.zig");
+const zoto = @import("../util/zoto.zig");
+const supervised = @import("supervised.zig");
 
 const default_max_pids = 256;
 const max_freeze_depth = 64;
@@ -33,6 +36,57 @@ fn read_signal(sig_fd: std.os.linux.fd_t) ?std.os.linux.SIG {
         return null;
     return @fromBackingInt(@intCast(info.signo));
 }
+fn handle_siblings(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    task: *const Task,
+    do_sibling: Weft.Pipeline.HandleSibling,
+) !bool {
+    log(.supervisor_supervise, .info, "resolving sibling policies...", .{});
+
+    if (do_sibling.poll == 0) {
+        log(.supervisor_supervise, .err, "task has invalid sibling.poll of {d}", .{do_sibling.poll});
+        return error.InvalidSiblingConfig;
+    }
+
+    var waited: u32 = 0;
+    while (waited < do_sibling.wait) : (waited += do_sibling.poll) {
+        const sibling = try first_active_sibling(gpa, io, task) orelse break;
+        const sibling_cgroup_name = try sibling.cgroup_name(gpa);
+        defer gpa.free(sibling_cgroup_name);
+        log(.supervisor_supervise, .warn, "waiting {d}s for active sibling {s}...", .{ do_sibling.wait - waited, sibling_cgroup_name });
+        try std.Io.sleep(io, .fromSeconds(do_sibling.poll), .awake);
+    }
+    if (waited == 0)
+        log(.supervisor_supervise, .debug, "no active siblings found", .{});
+    if (waited > 0)
+        log(.supervisor_supervise, .info, "well, waited long enough", .{});
+
+    switch (do_sibling.then) {
+        .ignore => {},
+        .kill => {
+            var siblings = try task.siblings(io, true);
+            defer siblings.deinit(io);
+            while (try siblings.next(io)) |sibling|
+                if (try sibling.is_active(gpa, io)) {
+                    const name = try sibling.cgroup_name(gpa);
+                    defer gpa.free(name);
+                    log(.supervisor_supervise, .info, "killing active sibling {s}", .{name});
+                    try sibling.kill(gpa, io);
+                };
+        },
+        .fail => if (try first_active_sibling(gpa, io, task)) |_| {
+            log(.supervisor_supervise, .err, "sibling is still active after timeout; failing task", .{});
+            return error.SiblingRunning;
+        },
+        .skip => if (try first_active_sibling(gpa, io, task)) |_| {
+            log(.supervisor_supervise, .info, "sibling is active; skipping task", .{});
+            return true;
+        },
+    }
+    return false;
+}
+
 fn first_active_sibling(gpa: std.mem.Allocator, io: std.Io, task: *const Task) !?Task {
     var siblings = try task.siblings(io, true);
     defer siblings.deinit(io);
@@ -214,52 +268,10 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     }
     log(.supervisor_supervise, .debug, "prepared home/cwd/outputs/keep directories", .{});
 
-    const skip = handle_siblings: {
-        log(.supervisor_supervise, .info, "resolving sibling policies...", .{});
-
-        const do_sibling = spec.sibling;
-        if (do_sibling.poll == 0) {
-            log(.supervisor_supervise, .err, "task has invalid sibling.poll of {d}", .{do_sibling.poll});
-            return error.InvalidSiblingConfig;
-        }
-
-        var waited: u32 = 0;
-        while (waited < do_sibling.wait) : (waited += do_sibling.poll) {
-            const sibling = try first_active_sibling(gpa, io, &task) orelse break;
-            const sibling_cgroup_name = try sibling.cgroup_name(gpa);
-            defer gpa.free(sibling_cgroup_name);
-            log(.supervisor_supervise, .warn, "waiting {d}s for active sibling {s}...", .{ do_sibling.wait - waited, sibling_cgroup_name });
-            try std.Io.sleep(io, .fromSeconds(do_sibling.poll), .awake);
-        }
-        if (waited == 0)
-            log(.supervisor_supervise, .debug, "no active siblings found", .{});
-        if (waited > 0)
-            log(.supervisor_supervise, .info, "well, waited long enough", .{});
-
-        switch (spec.sibling.then) {
-            .ignore => {},
-            .kill => {
-                var siblings = try task.siblings(io, true);
-                defer siblings.deinit(io);
-                while (try siblings.next(io)) |sibling|
-                    if (try sibling.is_active(gpa, io)) {
-                        const name = try sibling.cgroup_name(gpa);
-                        defer gpa.free(name);
-                        log(.supervisor_supervise, .info, "killing active sibling {s}", .{name});
-                        try sibling.kill(gpa, io);
-                    };
-            },
-            .fail => if (try first_active_sibling(gpa, io, &task)) |_| {
-                log(.supervisor_supervise, .err, "sibling is still active after timeout; failing task", .{});
-                return error.SiblingRunning;
-            },
-            .skip => if (try first_active_sibling(gpa, io, &task)) |_| {
-                log(.supervisor_supervise, .info, "sibling is active; skipping task", .{});
-                break :handle_siblings true;
-            },
-        }
-        break :handle_siblings false;
-    };
+    const skip = if (spec.service == null or (spec.service orelse unreachable).siblings == .start)
+        try handle_siblings(gpa, io, &task, spec.sibling)
+    else
+        false;
 
     while (read_signal(sig_fd)) |sig|
         if (sig == .TERM) {
@@ -305,6 +317,17 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             cgroup.deinit(gpa);
         };
 
+        const sock_path = try alloc.printSentinel(paths.task_run_sock, task.id.wpd(), 0);
+        std.Io.Dir.deleteFileAbsolute(io, sock_path) catch |err|
+            if (err != error.FileNotFound)
+                return err;
+        const sock_addr: std.Io.net.UnixAddress = try .init(sock_path);
+        var sock_srv = try sock_addr.listen(io, .{});
+        defer sock_srv.deinit(io);
+        defer std.Io.Dir.deleteFileAbsolute(io, sock_path) catch {};
+        try chown(cwd, sock_path, uid, uid);
+        _ = std.os.linux.fchmodat(std.os.linux.AT.FDCWD, sock_path.ptr, 0o600);
+
         const isolate_arg = try alloc.print("{d}", .{@backingInt(isolate)});
         var depl_buf = task.id.deployment.to_string();
         const child = try std.process.spawn(io, .{
@@ -339,14 +362,35 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s
         else
             null;
+        const service_deadline_ns: ?i96 = if (spec.service) |svc|
+            if (svc.after) |secs|
+                std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s
+            else
+                null
+        else
+            null;
 
         var child_status: u32 = 0;
         var killed = false;
+        var skipped_at_ready = false;
+        var serving = false;
         var timed_out = false;
         const term: std.process.Child.Term = term: {
             while (true) {
-                const timeout_ms: i32 = if (deadline_ns) |dl| timeout_ms: {
-                    const rem_ns = dl - std.Io.Clock.now(.awake, io).nanoseconds;
+                const now_ns = std.Io.Clock.now(.awake, io).nanoseconds;
+                const next_dl: ?i96 = if (!serving)
+                    if (deadline_ns) |d|
+                        if (service_deadline_ns) |sd|
+                            @min(d, sd)
+                        else
+                            d
+                    else
+                        service_deadline_ns
+                else
+                    deadline_ns;
+
+                const timeout_ms: i32 = if (next_dl) |dl| timeout_ms: {
+                    const rem_ns = dl - now_ns;
                     if (rem_ns <= 0)
                         break :timeout_ms 0;
                     const rem_ms = @divFloor(rem_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms);
@@ -356,21 +400,28 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 var fds = [_]std.os.linux.pollfd{
                     .{ .fd = pid_fd, .events = std.os.linux.POLL.IN, .revents = 0 },
                     .{ .fd = sig_fd, .events = std.os.linux.POLL.IN, .revents = 0 },
+                    .{ .fd = sock_srv.socket.handle, .events = std.os.linux.POLL.IN, .revents = 0 },
                 };
                 const poll_rc = std.os.linux.poll(&fds, fds.len, timeout_ms);
                 if (std.os.linux.errno(poll_rc) == .INTR)
                     continue;
 
-                if (poll_rc == 0 and deadline_ns != null and !timed_out) {
-                    log(.supervisor_supervise, .err, "task timed out after {d}s, terminating", .{spec.timeout orelse 0});
-                    timed_out = true;
-                    if (cgroup_mut) |*cgroup|
-                        cgroup.kill(gpa, io) catch {}
-                    else {
-                        _ = std.os.linux.kill(-child_pid, .KILL);
-                        _ = std.os.linux.kill(child_pid, .KILL);
+                var enter_serving = false;
+                if (poll_rc == 0) {
+                    const poll_now = std.Io.Clock.now(.awake, io).nanoseconds;
+                    if (deadline_ns != null and !timed_out and poll_now >= (deadline_ns orelse unreachable)) {
+                        log(.supervisor_supervise, .err, "task timed out after {d}s, terminating", .{spec.timeout orelse 0});
+                        timed_out = true;
+                        if (cgroup_mut) |*cgroup|
+                            cgroup.kill(gpa, io) catch {}
+                        else {
+                            _ = std.os.linux.kill(-child_pid, .KILL);
+                            _ = std.os.linux.kill(child_pid, .KILL);
+                        }
+                        continue;
                     }
-                    continue;
+                    if (!serving and service_deadline_ns != null and poll_now >= (service_deadline_ns orelse unreachable))
+                        enter_serving = true;
                 }
 
                 if (fds[1].revents & std.os.linux.POLL.IN != 0)
@@ -407,11 +458,66 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                                 _ = std.os.linux.kill(-child_pid, .CONT);
                                 _ = std.os.linux.kill(child_pid, .CONT);
                             }
-                            task.write_status(gpa, io, .running) catch |err|
-                                log(.supervisor_supervise, .warn, "failed to write running status: {s}", .{@errorName(err)});
+                            const resume_status: Task.Status = if (serving) .serving else .running;
+                            task.write_status(gpa, io, resume_status) catch |err|
+                                log(.supervisor_supervise, .warn, "failed to write resumed status: {s}", .{@errorName(err)});
                         },
                         else => {},
                     };
+
+                if (fds[2].revents & std.os.linux.POLL.IN != 0) {
+                    if (sock_srv.accept(io)) |accepted| {
+                        var conn = accepted;
+                        defer conn.close(io);
+
+                        var rbuf: [256]u8 = undefined;
+                        var reader = conn.reader(io, &rbuf);
+                        _ = reader.interface.fillMore() catch {};
+                        var slice: []const u8 = reader.interface.buffered();
+                        if (zoto.deserialize(null, &slice, supervised.Req, .{ .header = true })) |req| {
+                            const res: supervised.Res = switch (req) {
+                                .ready => if (spec.service != null) ready: {
+                                    if (!serving)
+                                        enter_serving = true;
+                                    break :ready .ok;
+                                } else .{ .err = .not_a_service },
+                            };
+                            var wbuf: [128]u8 = undefined;
+                            var writer = conn.writer(io, &wbuf);
+                            zoto.serialize(&writer.interface, supervised.Res, res, .{ .header = true }) catch {};
+                            writer.interface.flush() catch {};
+                        } else |_| {}
+                    } else |_| {}
+                }
+
+                if (enter_serving and !serving and !killed and !timed_out) {
+                    const svc = spec.service orelse unreachable;
+                    if (svc.siblings == .ready) {
+                        const do_skip = handle_siblings(gpa, io, &task, spec.sibling) catch |err| {
+                            if (cgroup_mut) |*cgroup|
+                                cgroup.kill(gpa, io) catch {}
+                            else {
+                                _ = std.os.linux.kill(-child_pid, .KILL);
+                                _ = std.os.linux.kill(child_pid, .KILL);
+                            }
+                            return err;
+                        };
+                        if (do_skip) {
+                            skipped_at_ready = true;
+                            if (cgroup_mut) |*cgroup|
+                                cgroup.kill(gpa, io) catch {}
+                            else {
+                                _ = std.os.linux.kill(-child_pid, .KILL);
+                                _ = std.os.linux.kill(child_pid, .KILL);
+                            }
+                            continue;
+                        }
+                    }
+                    serving = true;
+                    log(.supervisor_supervise, .info, "service ready, transitioning to serving", .{});
+                    task.write_status(gpa, io, .serving) catch |err|
+                        log(.supervisor_supervise, .warn, "failed to write serving status: {s}", .{@errorName(err)});
+                }
 
                 if (fds[0].revents & (std.os.linux.POLL.IN | std.os.linux.POLL.HUP | std.os.linux.POLL.ERR) != 0) {
                     const res = std.os.linux.waitpid(child_pid, @ptrCast(&child_status), 0);
@@ -442,7 +548,10 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 .stopped => |sig| log(.supervisor_supervise, .err, "task stopped by signal {s}", .{@tagName(sig)}),
                 .unknown => |code| log(.supervisor_supervise, .err, "task terminated with unknown status {d}", .{code}),
             };
-            if (killed) {
+            if (skipped_at_ready) {
+                log(.supervisor_supervise, .info, "task skipped", .{});
+                try task.write_status(gpa, io, .skipped);
+            } else if (killed) {
                 log(.supervisor_supervise, .info, "task killed", .{});
                 try task.write_status(gpa, io, .killed);
             } else if (timed_out) {

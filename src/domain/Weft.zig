@@ -69,6 +69,14 @@ pub const Pipeline = struct {
         io: Io = .{},
     };
 
+    pub const Service = struct {
+        after: ?u32 = 15,
+        siblings: enum {
+            start,
+            ready,
+        } = .start,
+    };
+
     name: []const u8,
     in: []const Input = &.{},
     out: ?[]const Output = null,
@@ -80,6 +88,7 @@ pub const Pipeline = struct {
     retention: ?Retention = null,
 
     sibling: HandleSibling = .{ .then = .ignore },
+    service: ?Service = null,
     keep: zoton.Map([]const u8) = .{},
     on: ?[]const []const u8 = null,
 

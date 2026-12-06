@@ -38,6 +38,16 @@ fn is_valid_relative_path(path: []const u8) bool {
     return true;
 }
 
+fn check_mode_prefix(config: Weft, raw: []const u8, owner: []const u8, kind: []const u8, warnings: *usize) void {
+    if (std.mem.findScalar(u8, raw, ':')) |sep| {
+        const mode = raw[0..sep];
+        if (!config.has_mode(mode)) {
+            log(.check, .warn, "{s}: {s} '{s}' references unknown mode '{s}'", .{ owner, kind, raw, mode });
+            warnings.* += 1;
+        }
+    }
+}
+
 fn check_cycle(
     alloc: std.mem.Allocator,
     config: Weft,
@@ -55,13 +65,15 @@ fn check_cycle(
         return false;
     defer _ = stack.pop();
 
-    for (pipeline.in) |input|
+    for (pipeline.in) |raw_input| {
+        const input = Weft.strip_mode(null, raw_input) orelse raw_input;
         if (Weft.is_source_artifact(input))
             continue
         else for (config.pipelines.items) |other|
             if (other.produces(input))
                 if (check_cycle(alloc, config, other, stack))
                     return true;
+    }
 
     return false;
 }
@@ -82,7 +94,7 @@ pub fn run(
     };
 
     var errors: usize = 0;
-    var warnings: usize = 0; //TODO: Display this too, and show other warnings
+    var warnings: usize = 0;
 
     if (!Step.is_valid_name(config.workspace)) {
         log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{config.workspace});
@@ -98,12 +110,14 @@ pub fn run(
             };
 
     for (sources) |src_entry| {
-        if (!is_valid_relative_path(src_entry.@"1")) {
-            log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '..' or '/')", .{ src_entry.@"0", src_entry.@"1" });
+        const nl = std.mem.findScalar(u8, src_entry.@"1", '\n');
+        const root = std.mem.trim(u8, if (nl) |i| src_entry.@"1"[0..i] else src_entry.@"1", " \t\r");
+        if (!is_valid_relative_path(root)) {
+            log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '..' or '/')", .{ src_entry.@"0", root });
             errors += 1;
         }
-        project.dir.access(io, src_entry.@"1", .{}) catch |err| {
-            log(.check, .warn, "source '{s}' at '{s}': {any}", .{ src_entry.@"0", src_entry.@"1", err });
+        project.dir.access(io, root, .{}) catch |err| {
+            log(.check, .warn, "source '{s}' at '{s}': {any}", .{ src_entry.@"0", root, err });
             warnings += 1;
         };
     }
@@ -114,6 +128,20 @@ pub fn run(
                 log(.check, .err, "duplicate environment name found: '{s}'", .{e1.name});
                 errors += 1;
             };
+
+    for (config.environments.items) |env| {
+        for (env.uses) |raw_use| {
+            check_mode_prefix(config, raw_use, env.name, ".uses", &warnings);
+            const use_name = Weft.strip_mode(null, raw_use) orelse raw_use;
+            for (config.environments.items) |e| {
+                if (std.mem.eql(u8, e.name, use_name))
+                    break;
+            } else {
+                log(.check, .err, "environment '{s}': referenced environment '{s}' not defined in .environments", .{ env.name, raw_use });
+                errors += 1;
+            }
+        }
+    }
 
     for (config.remotes.items, 0..) |r1, idx|
         for (config.remotes.items[idx + 1 ..]) |r2|
@@ -134,6 +162,7 @@ pub fn run(
                     break :blk addr;
 
             log(.check, .warn, "remote '{s}': address is not specified in weft.zon and not configured in client.zon", .{r.name});
+            warnings += 1;
             break :blk null;
         };
 
@@ -193,6 +222,7 @@ pub fn run(
         }
 
         for (pipeline.in) |raw_input| {
+            check_mode_prefix(config, raw_input, pipeline.name, ".in", &warnings);
             const input = Weft.strip_mode(null, raw_input) orelse raw_input;
             if (Weft.is_source_artifact(input)) {
                 const req_src = input[1..];
@@ -247,20 +277,36 @@ pub fn run(
             }
         }
 
-        for (pipeline.env.uses) |env_name| {
+        for (pipeline.env.uses) |raw_use| {
+            check_mode_prefix(config, raw_use, pipeline.name, ".env.uses", &warnings);
+            const env_name = Weft.strip_mode(null, raw_use) orelse raw_use;
             for (config.environments.items) |e| {
                 if (std.mem.eql(u8, e.name, env_name))
                     break;
             } else {
-                log(.check, .err, "pipeline '{s}': referenced environment '{s}' not defined in .environments", .{ pipeline.name, env_name });
+                log(.check, .err, "pipeline '{s}': referenced environment '{s}' not defined in .environments", .{ pipeline.name, raw_use });
                 errors += 1;
             }
         }
 
         for (pipeline.keep.items) |k| {
+            check_mode_prefix(config, k.@"0", pipeline.name, ".keep", &warnings);
             if (!is_valid_relative_path(k.@"1")) {
                 log(.check, .err, "pipeline '{s}': .keep path '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, k.@"1" });
                 errors += 1;
+            }
+        }
+
+        if (pipeline.service) |svc| {
+            if (pipeline.run) |r| {
+                if (r == .nothing) {
+                    log(.check, .warn, "pipeline '{s}': .service has no effect when .run = .nothing", .{pipeline.name});
+                    warnings += 1;
+                }
+            }
+            if (svc.siblings == .ready and pipeline.sibling.then == .ignore) {
+                log(.check, .warn, "pipeline '{s}': .service.siblings = .ready has no effect when .sibling.then = .ignore", .{pipeline.name});
+                warnings += 1;
             }
         }
 
@@ -302,8 +348,10 @@ pub fn run(
 
                         var header: [2]u8 = undefined;
                         _ = file.readPositionalAll(io, &header, 0) catch 0;
-                        if (!std.mem.eql(u8, &header, "#!"))
+                        if (!std.mem.eql(u8, &header, "#!")) {
                             log(.check, .warn, "pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
+                            warnings += 1;
+                        }
                     } else {
                         log(.check, .err, "custom script '{s}' not found in weft/ for pipeline '{s}'", .{ custom, pipeline.name });
                         errors += 1;
@@ -348,6 +396,10 @@ pub fn run(
         }
     }
 
-    if (errors > 0)
+    if (errors > 0) {
+        log(.check, .err, "check failed with {d} error(s) and {d} warning(s)", .{ errors, warnings });
         return error.CheckFailed;
+    }
+    if (warnings > 0)
+        log(.check, .warn, "check passed with {d} warning(s)", .{warnings});
 }

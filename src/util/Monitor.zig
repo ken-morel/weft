@@ -399,7 +399,7 @@ fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveT
             continue;
         const status = task.read_status(gpa, io) catch continue;
         switch (status) {
-            .preparing, .running, .harvesting, .frozen => {},
+            .preparing, .running, .serving, .harvesting, .frozen => {},
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 

@@ -17,6 +17,10 @@
   - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client register <name> <pubkey> sudo`.
   - Updated `action.yml` for v0.3.0 (`client.zon`, `weft daemon client register`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
   - Added `zoto.deserialize_versioned_leaky` for forward-upgrading historical `.zoto` schemas by typehash, and compact `@backingInt` serialization for `.@"bitpack"` structs in `zoto.zig`.
+- **Service Lifecycle (`.service` / `.serving`), Supervisor Socket & Task CLI**:
+  - Added `.service` pipeline configuration (`after: ?u32 = 15`, `siblings: enum { start, ready } = .start`) and `Task.Status.serving` so long-running services unblock `weft do` and `weft task spawn` once ready unless `--follow` is passed.
+  - Added a per-task Unix domain socket (`$WEFT_SUPERVISOR_SOCK` / `/run/weft/supervisor.sock`), `weft supervised ready`, and read-only bind-mounting of `/proc/self/exe` at `/usr/local/bin/weft` inside isolated tasks.
+  - Consolidated `weft task` subcommands (`spawn`, `kill`, `logs`, `monitor`) into `src/client/cmd_task.zig` and added `-workspace <name>` support for interacting with remote-only deployments.
 
 ## v0.2.0
 

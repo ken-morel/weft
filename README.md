@@ -51,12 +51,13 @@ The binary is output to `zig-out/bin/weft`.
 
 #### `weft do` and `weft resume`
 
-- `weft do {[mode:][remote.]pipeline | - ...}`
+- `weft do {[mode:][remote.]pipeline | - ...} [--follow]`
   Packages local sources, resolves the dependency graph for the specified targets, transfers required artifacts across remotes, and runs the tasks.
   - Omitting `<remote>.` defaults to `local`.
   - Omitting `<mode>:` on the first target defaults to `default`. Subsequent targets without an explicit `<mode>:` inherit the preceding target's mode (e.g. `weft do prod:db.migrate db.server` runs both in `prod` mode).
   - A standalone `-` token acts as an execution barrier: all targets before `-` must complete before any target after `-` is scheduled (e.g. `weft do site_fetch - site_build`). Targets within the same stage run concurrently.
   - Each deployment is assigned an 8-character lowercase Crockford Base32 ID (30-bit 250ms timestamp + 10-bit random salt) and recorded under `weft/do/<deployment>/deployment.zon`.
+  - By default, `weft do` treats `.service` pipelines as complete once they enter `.serving`; pass `--follow` to keep streaming logs and stay attached until they exit.
 - `weft resume [deployment]`
   Resumes an interrupted or failed deployment from `weft/do/`, skipping steps already marked done and retrying failed or pending steps.
   - `deployment` accepts a full 8-character ID or a unique suffix (minimum 2 characters), defaulting to the latest deployment.
@@ -70,14 +71,19 @@ The binary is output to `zig-out/bin/weft`.
 
 #### `weft task`
 
-- `weft task spawn {[mode:][remote.]pipeline} [deployment]`
-  Executes a single pipeline step inside an existing deployment (defaulting to latest) without scheduling its upstream dependencies. All input artifacts required by the pipeline must already exist in that deployment.
-- `weft task kill {[remote.]pipeline} [deployment]`
+- `weft task spawn {[mode:][remote.]pipeline} [deployment] [--follow]`
+  Executes a single pipeline step inside an existing deployment (defaulting to latest) without scheduling its upstream dependencies. All input artifacts required by the pipeline must already exist in that deployment. Pass `--follow` to keep streaming logs after a `.service` task enters `.serving`.
+- `weft task kill {[remote.]pipeline} [deployment] [-workspace <name>]`
   Sends a termination request to the supervisor for the specified task in `deployment` (defaulting to latest).
-- `weft task logs {[remote.]pipeline} [deployment] [-from <offset>]`
+- `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>]`
   Streams combined stdout/stderr for a running or completed task starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
 - `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]`
   Monitors a single task on a remote (defaulting to the latest deployment), displaying live CPU and memory graphs. Pass `--raw` to stream raw `zoto` poll responses to `stdout` (e.g. `weft task monitor site_build --raw | weft zoto decode --json`).
+
+#### `weft supervised`
+
+- `weft supervised ready`
+  Notifies the task's supervisor over `$WEFT_SUPERVISOR_SOCK` (`/run/weft/supervisor.sock` in isolated tasks) that a `.service` task is ready, transitioning it immediately from `.running` to `.serving`. Running tasks receive the active `weft` binary at `/usr/local/bin/weft`.
 
 #### `weft artifact`
 
@@ -230,6 +236,7 @@ Each entry under `.pipelines` is declared as `.<name> = .{ ... }`; the key is th
     .restart = false,                     // bool
     .retention = null,                    // ?Retention
     .sibling = .{ .then = .ignore },      // HandleSibling
+    .service = null,                      // ?Service
     .keep = .{},                          // map of <cache_name> = "<relative_path>"
     .on = null,                           // ?[]const []const u8
     .env = .{
@@ -302,6 +309,25 @@ Determines how the supervisor handles existing active tasks for the same `<works
   - `.ignore`: Runs concurrently alongside existing siblings.
   - `.fail`: Fails the new task immediately.
   - `.skip`: Marks the new task `.skipped` and exits without running the script.
+
+#### `.service`
+
+```zig
+pub const Service = struct {
+    after: ?u32 = 15,
+    siblings: enum {
+        start,
+        ready,
+    } = .start,
+};
+```
+
+Marks a pipeline as a long-running service. Once the task reaches readiness, its status transitions from `.running` to `.serving` and `weft do` / `weft task spawn` treat the step as complete unless `--follow` is passed (which keeps streaming logs until the process exits). Use `weft task logs` or `weft task monitor` to inspect a `.serving` task later.
+
+- `after`: Fallback readiness timeout in seconds (default `15`; `null` disables the timer). The task transitions to `.serving` immediately when it runs `weft supervised ready` (via `$WEFT_SUPERVISOR_SOCK`), or automatically after staying alive for `after` seconds.
+- `siblings`: When `.sibling` handling runs:
+  - `.start` (default): Handles active siblings before spawning the new task.
+  - `.ready`: Spawns the new task alongside existing siblings and defers `.sibling` handling until the new task transitions from `.running` to `.serving`.
 
 #### `.env`, `.environments`, and `.env` Files
 

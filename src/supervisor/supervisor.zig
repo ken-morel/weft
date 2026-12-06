@@ -7,6 +7,7 @@ pub const init = @import("init.zig");
 pub const mount = @import("mount.zig");
 pub const spawn = @import("spawn.zig");
 pub const supervise = @import("supervise.zig");
+pub const supervised = @import("supervised.zig");
 
 pub fn spawn_supervisor(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, isolate: DaemonInstall.Isolate) !void {
     const isolate_arg = try gpa.print("{d}", .{@backingInt(isolate)});

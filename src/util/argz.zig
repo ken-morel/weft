@@ -393,6 +393,25 @@ const docs = struct {
         return str ++ spaces[0 .. width - str.len];
     }
 
+    fn format_default(comptime T: type, comptime val: T) []const u8 {
+        return switch (@typeInfo(T)) {
+            .bool => if (val) "true" else "false",
+            .int, .comptime_int, .float, .comptime_float => std.fmt.comptimePrint("{d}", .{val}),
+            .optional => if (val) |v| format_default(@TypeOf(v), v) else "null",
+            .@"enum" => "." ++ @tagName(val),
+            .pointer => |p| if (p.size == .slice)
+                if (p.child == u8)
+                    std.fmt.comptimePrint("\"{s}\"", .{val})
+                else if (val.len == 0)
+                    "[]"
+                else
+                    "..."
+            else
+                "default",
+            else => "default",
+        };
+    }
+
     fn arguments(comptime T: type) []const u8 {
         const S = switch (@typeInfo(T)) {
             .@"struct" => |S| S,
@@ -412,8 +431,8 @@ const docs = struct {
                 continue;
 
             var arg_line: []const u8 = field_name;
-            if (field_attrs.defaultValue(field_type) != null)
-                arg_line = arg_line ++ " [default]";
+            if (field_attrs.defaultValue(field_type)) |def|
+                arg_line = arg_line ++ " [" ++ format_default(field_type, def) ++ "]";
 
             out = out ++ "  " ++ pad_right(arg_line, 22);
 

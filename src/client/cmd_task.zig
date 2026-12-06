@@ -33,28 +33,74 @@ pub fn resolve_target_leaky(
     workspace_override: ?[]const u8,
 ) !ResolvedTarget {
     if (project) |proj| {
-        const dep_id: Deployment.Id = if (deployment_spec) |d|
+        const parsed_dep: ?Deployment.Id = if (deployment_spec) |d|
             if (d.len == 8)
-                Deployment.Id.parse(d) catch try proj.resolve_deployment_id(io, deployment_spec)
+                Deployment.Id.parse(d) catch null
             else
-                try proj.resolve_deployment_id(io, deployment_spec)
+                null
         else
-            try proj.resolve_deployment_id(io, null);
+            null;
 
-        const deployment = try proj.load_deployment_leaky(gpa, ara, io, dep_id);
-        const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, deployment.config, inst, proj);
+        const dep_id: Deployment.Id = parsed_dep orelse
+            try proj.resolve_deployment_id(io, deployment_spec);
 
-        const remote_name = if (std.mem.eql(u8, step.remote, "_"))
-            run_entry: for (deployment.running) |run_entry| {
-                if (std.mem.eql(u8, run_entry.pipeline, step.pipeline))
-                    break :run_entry run_entry.remote;
-            } else art: for (deployment.artifacts) |art| {
-                if (std.mem.eql(u8, art.pipeline, step.pipeline))
-                    break :art art.remote;
-            } else if (deployment.config.get_pipeline(step.pipeline)) |pl|
-                if (deployment.config.select_remote_for(pl, "local")) |r| r.name else "local"
+        const maybe_dep: ?Deployment = proj.load_deployment_leaky(gpa, ara, io, dep_id) catch |err|
+            if (err == error.DeploymentNotFound)
+                null
             else
-                "local"
+                return err;
+
+        if (maybe_dep) |deployment| {
+            const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, deployment.config, inst, proj);
+
+            const remote_name = if (std.mem.eql(u8, step.remote, "_"))
+                run_entry: for (deployment.running) |run_entry| {
+                    if (std.mem.eql(u8, run_entry.pipeline, step.pipeline))
+                        break :run_entry run_entry.remote;
+                } else art: for (deployment.artifacts) |art| {
+                    if (std.mem.eql(u8, art.pipeline, step.pipeline))
+                        break :art art.remote;
+                } else if (deployment.config.get_pipeline(step.pipeline)) |pl|
+                    if (deployment.config.select_remote_for(pl, "local")) |r|
+                        r.name
+                    else
+                        "local"
+                else
+                    "local"
+            else
+                step.remote;
+
+            const remote: Remote = remote: {
+                if (Step.is_valid_name(remote_name)) {
+                    for (remotes) |rem|
+                        if (std.mem.eql(u8, rem.name, remote_name))
+                            break :remote rem;
+                    log(.task, .err, "remote '{s}' not found", .{remote_name});
+                    return error.RemoteNotFound;
+                }
+                break :remote .{
+                    .name = remote_name,
+                    .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, proj),
+                    .groups = "",
+                };
+            };
+
+            const workspace = workspace_override orelse deployment.config.workspace;
+            return .{
+                .remote = remote,
+                .task_id = .{
+                    .workspace = workspace,
+                    .deployment = dep_id,
+                    .pipeline = step.pipeline,
+                },
+                .key = try ara.print("{s}.{s}", .{ remote.name, step.pipeline }),
+            };
+        }
+
+        const config = try proj.get_config_leaky(ara, io);
+        const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, config, inst, proj);
+        const remote_name = if (std.mem.eql(u8, step.remote, "_"))
+            "local"
         else
             step.remote;
 
@@ -73,11 +119,10 @@ pub fn resolve_target_leaky(
             };
         };
 
-        const workspace = workspace_override orelse deployment.config.workspace;
         return .{
             .remote = remote,
             .task_id = .{
-                .workspace = workspace,
+                .workspace = workspace_override orelse config.workspace,
                 .deployment = dep_id,
                 .pipeline = step.pipeline,
             },
@@ -131,6 +176,7 @@ pub fn spawn(
     inst: ClientInstall,
     step: Step,
     deployment_spec: ?[]const u8,
+    follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -153,7 +199,7 @@ pub fn spawn(
     var deployment = try project.load_deployment_leaky(gpa, alloc, io, dep_id);
     deployment.config = config;
 
-    return try runner.run_task(alloc, io, term, project, inst, &deployment, step, env);
+    return try runner.run_task(alloc, io, term, project, inst, &deployment, step, follow, env);
 }
 
 const TaskMonitorRow = struct {
@@ -273,7 +319,7 @@ pub fn monitor(
         samples_count += 1;
 
         const is_terminal = if (item.status) |s| switch (s) {
-            .preparing, .running, .harvesting, .frozen => false,
+            .preparing, .running, .serving, .harvesting, .frozen => false,
             .done, .skipped, .failed, .killed, .not_found => true,
         } else true;
 
@@ -425,4 +471,153 @@ pub fn monitor(
 
         try std.Io.sleep(io, .fromMilliseconds(@max(interval_ms, 50)), .awake);
     }
+}
+
+pub fn kill(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    project: ?Project,
+    inst: ClientInstall,
+    step: Step,
+    deployment_spec: ?[]const u8,
+    workspace_override: ?[]const u8,
+    env: ?*std.process.Environ.Map,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const target = try resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+
+    var clients: *Client.Manager = try .create(alloc, inst.identity, env);
+    defer clients.destroy(io);
+
+    const managed = clients.connect_blocking(io, target.remote.address) catch |err| {
+        log(.kill, .err, "could not reach remote '{s}': {any}", .{ target.remote.name, err });
+        return err;
+    };
+    defer managed.release(io);
+
+    var send_buf: [256]u8 = undefined;
+    try managed.inner.conn.send_object(&send_buf, proto.Request, .task_kill);
+    try managed.inner.conn.send_object(&send_buf, proto.task.kill.Req, .{
+        .workspace = target.task_id.workspace,
+        .deployment = target.task_id.deployment,
+        .pipeline = target.task_id.pipeline,
+    });
+
+    const res = managed.inner.conn.recv_object(alloc, proto.R(proto.task.kill.Res)) catch |err| {
+        log(.kill, .err, "remote failed to kill task: {any}", .{err});
+        return err;
+    };
+    _ = try res;
+}
+
+pub fn logs(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    project: ?Project,
+    inst: ClientInstall,
+    step: Step,
+    deployment_spec: ?[]const u8,
+    workspace_override: ?[]const u8,
+    from: u64,
+    env: ?*std.process.Environ.Map,
+) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const target = try resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+
+    var offset: u64 = from;
+    const buffer = try alloc.alloc(u8, Connection.max_packet_size);
+
+    var clients: *Client.Manager = try .create(alloc, inst.identity, env);
+    defer clients.destroy(io);
+
+    var managed = clients.connect_blocking(io, target.remote.address) catch |e| {
+        log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
+        return e;
+    };
+    defer managed.release(io);
+    const client = managed.inner;
+
+    var req_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer req_arena.deinit();
+    const req_alloc = req_arena.allocator();
+
+    var status: proto.task.poll.Status = null;
+    const stdout: std.Io.File = .stdout();
+
+    try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", target.key }));
+
+    try client.conn.send_object(buffer, proto.Request, .task_poll);
+    defer {
+        client.conn.send_object(buffer, proto.task.poll.Req, null) catch {};
+        if (client.conn.recv_object_buf(buffer, proto.R(proto.task.poll.Res))) |res|
+            _ = res catch {}
+        else |_| {}
+    }
+
+    while (true) : (_ = req_arena.reset(.retain_capacity)) {
+        try client.conn.send_object(buffer, proto.task.poll.Req, .{
+            .task = target.task_id,
+            .logs_offset = offset,
+        });
+
+        const res = client.conn.recv_object(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
+            log(.follow, .err, "failed to receive poll reply: {any}", .{e});
+            return e;
+        };
+
+        const data = res catch |e| {
+            log(.follow, .err, "poll error from remote: {any}", .{e});
+            return e;
+        };
+
+        if (data) |item| {
+            status = item.status;
+            const more = if (item.logs) |l| l: {
+                try stdout.writeStreamingAll(io, l.data);
+                offset = l.end_offset;
+                break :l l.more;
+            } else 0;
+            if (more > 0)
+                continue;
+            if (status) |s| switch (s) {
+                .done, .failed, .killed, .skipped, .frozen => break,
+                else => {},
+            };
+        } else break;
+
+        try std.Io.sleep(io, .fromSeconds(2), .awake);
+    }
+
+    if (status) |s| switch (s) {
+        .harvesting, .done, .skipped => try stdout.writeStreamingAll(
+            io,
+            try alloc.print("{s} {s}", .{ "}", target.key }),
+        ),
+        .failed => try stdout.writeStreamingAll(
+            io,
+            try alloc.print("#.failed {s}", .{target.key}),
+        ),
+        .killed => try stdout.writeStreamingAll(
+            io,
+            try alloc.print("#.killed {s}", .{target.key}),
+        ),
+        .running, .serving, .preparing => {
+            log(.follow, .err, "Task still running", .{});
+            return error.TaskStillRunning;
+        },
+        .frozen => try stdout.writeStreamingAll(
+            io,
+            try alloc.print("- {s}", .{target.key}),
+        ),
+        .not_found => try stdout.writeStreamingAll(
+            io,
+            try alloc.print("#.not_found {s}", .{target.key}),
+        ),
+    };
 }

@@ -23,6 +23,7 @@ pub fn run(
         },
         retry: Deployment.Id,
     },
+    follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -62,6 +63,7 @@ pub fn run(
         project,
         inst,
         &deployment,
+        follow,
         env,
     );
 }

@@ -303,7 +303,7 @@ fn recover_active_tasks(self: *@This()) !void {
                 log(.respawn_active, .info, "removing dead active symlink '{s}' (status: {s})", .{ entry.name, @tagName(status) });
                 active_dir.deleteFile(self.io, entry.name) catch {};
             },
-            .preparing, .running, .harvesting, .frozen => {
+            .preparing, .running, .serving, .harvesting, .frozen => {
                 const running = task.is_active(self.gpa, self.io) catch false;
                 if (running)
                     continue;
