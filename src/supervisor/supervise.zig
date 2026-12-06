@@ -402,13 +402,9 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s
         else
             null;
-        const service_deadline_ns: ?i96 = if (spec.service) |svc|
-            if (svc.after) |secs|
-                std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s
-            else
-                null
-        else
-            null;
+        const service_deadline_ns: ?i96 = if (spec.service) |svc| switch (svc.ready) {
+            .after, .within => |secs| std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s,
+        } else null;
 
         var child_status: u32 = 0;
         var killed = false;
@@ -460,8 +456,23 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         }
                         continue;
                     }
-                    if (!serving and service_deadline_ns != null and poll_now >= (service_deadline_ns orelse unreachable))
-                        enter_serving = true;
+                    if (!serving and service_deadline_ns != null and poll_now >= (service_deadline_ns orelse unreachable)) {
+                        const svc = spec.service orelse unreachable;
+                        switch (svc.ready) {
+                            .after => enter_serving = true,
+                            .within => |secs| {
+                                log(.supervisor_supervise, .err, "service failed to become ready within {d}s, terminating", .{secs});
+                                timed_out = true;
+                                if (cgroup_mut) |*cgroup|
+                                    cgroup.kill(gpa, io) catch {}
+                                else {
+                                    _ = std.os.linux.kill(-child_pid, .KILL);
+                                    _ = std.os.linux.kill(child_pid, .KILL);
+                                }
+                                continue;
+                            },
+                        }
+                    }
                 }
 
                 if (fds[1].revents & std.os.linux.POLL.IN != 0)

@@ -298,6 +298,18 @@ pub fn run(
         }
 
         if (pipeline.service) |svc| {
+            const ready_secs = switch (svc.ready) {
+                .after, .within => |s| s,
+            };
+            if (ready_secs == 0) {
+                log(.check, .warn, "pipeline '{s}': .service.ready duration is 0s", .{pipeline.name});
+                warnings += 1;
+            }
+            if (pipeline.timeout) |t|
+                if (t <= ready_secs) {
+                    log(.check, .warn, "pipeline '{s}': .timeout ({d}s) is <= .service.ready ({d}s)", .{ pipeline.name, t, ready_secs });
+                    warnings += 1;
+                };
             if (pipeline.run) |r| {
                 if (r == .nothing) {
                     log(.check, .warn, "pipeline '{s}': .service has no effect when .run = .nothing", .{pipeline.name});

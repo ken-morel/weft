@@ -350,7 +350,10 @@ Determines how the supervisor handles existing active tasks for the same `<works
 
 ```zig
 pub const Service = struct {
-    after: ?u32 = 15,
+    ready: union(enum) {
+        after: u32,
+        within: u32,
+    },
     siblings: enum {
         start,
         ready,
@@ -358,9 +361,12 @@ pub const Service = struct {
 };
 ```
 
-Marks a pipeline as a long-running service. Once the task reaches readiness, its status transitions from `.running` to `.serving` and `weft do` / `weft task spawn` treat the step as complete unless `--follow` is passed (which keeps streaming logs until the process exits). Use `weft task logs` or `weft task monitor` to inspect a `.serving` task later.
+Marks a pipeline as a long-running service. Once the task reaches readiness, its status transitions from `.running` to `.serving`, outputs are harvested, and `weft do` / `weft task spawn` treat the step as complete unless `--follow` is passed (which keeps streaming logs until the process exits). Use `weft task logs` or `weft task monitor` to inspect a `.serving` task later.
 
-- `after`: Fallback readiness timeout in seconds (default `15`; `null` disables the timer). The task transitions to `.serving` immediately when it runs `weft supervised ready` (via `$WEFT_SUPERVISOR_SOCK`), or automatically after staying alive for `after` seconds.
+- `ready` (required, no default):
+  - `.{ .after = N }`: Transitions to `.serving` automatically if the process stays alive for `N` seconds without crashing (or earlier if it calls `weft supervised ready` via `$WEFT_SUPERVISOR_SOCK`).
+  - `.{ .within = N }`: Requires the process to call `weft supervised ready` within `N` seconds; otherwise the supervisor terminates it and marks it `.failed`.
+  - *(Independent of `.timeout`, which enforces the global lifetime limit across both `.running` and `.serving`.)*
 - `siblings`: When `.sibling` handling runs:
   - `.start` (default): Handles active siblings before spawning the new task.
   - `.ready`: Spawns the new task alongside existing siblings and defers `.sibling` handling until the new task transitions from `.running` to `.serving`.

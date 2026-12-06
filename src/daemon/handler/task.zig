@@ -136,6 +136,83 @@ fn _cmp_deployment_gt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
     return a.gt(b);
 }
 
+fn collect_active_deployments(
+    gpa: std.mem.Allocator,
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    cwd: std.Io.Dir,
+    workspace: []const u8,
+) []const Deployment.Id {
+    var active_dir = cwd.openDir(io, paths.weft_active, .{ .iterate = true }) catch return &.{};
+    defer active_dir.close(io);
+
+    var active_deps: std.ArrayList(Deployment.Id) = .empty;
+    var iter = active_dir.iterate();
+    while (iter.next(io) catch null) |entry| {
+        var link_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const link_len = active_dir.readLink(io, entry.name, &link_buf) catch continue;
+        const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse continue;
+        if (!std.mem.eql(u8, tid.workspace, workspace))
+            continue;
+        const t: Task = .{ .id = tid };
+        if (!(t.is_active(gpa, io) catch false))
+            continue;
+        active_deps.append(alloc, tid.deployment) catch continue;
+    }
+    return active_deps.items;
+}
+
+fn prune_artifact(
+    gpa: std.mem.Allocator,
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    cwd: std.Io.Dir,
+    workspace: []const u8,
+    artifact_name: []const u8,
+    current_dep: Deployment.Id,
+    keep_artifacts: usize,
+    active_deps: []const Deployment.Id,
+) !void {
+    const artifact_path = try gpa.print(paths.artifact, .{ workspace, artifact_name, current_dep });
+    defer gpa.free(artifact_path);
+    const parent_path = std.fs.path.dirname(artifact_path) orelse unreachable;
+
+    var parent_dir = cwd.openDir(io, parent_path, .{ .iterate = true }) catch |err|
+        if (err != error.FileNotFound)
+            return err
+        else
+            return;
+    defer parent_dir.close(io);
+
+    var ids: std.ArrayList(Deployment.Id) = .empty;
+    var iter = parent_dir.iterate();
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory)
+            continue;
+        const dep_id = Deployment.Id.parse(entry.name) catch continue;
+        if (dep_id.eq(current_dep))
+            continue;
+        try ids.append(alloc, dep_id);
+    }
+
+    std.mem.sort(Deployment.Id, ids.items, {}, _cmp_deployment_gt);
+
+    if (ids.items.len > keep_artifacts)
+        for (ids.items[keep_artifacts..]) |old_id| {
+            const is_active = for (active_deps) |ad| {
+                if (ad.eq(old_id))
+                    break true;
+            } else false;
+            if (is_active)
+                continue;
+
+            const name = old_id.to_string();
+            log(.task_retention, .debug, "pruning old artifact dir {s}{s}", .{ parent_path, &name });
+            parent_dir.deleteTree(io, &name) catch |err|
+                log(.task_retention, .warn, "failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
+        };
+}
+
 fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
     const cwd: std.Io.Dir = .cwd();
 
@@ -198,40 +275,13 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
     }
 
     const keep_artifacts: usize = spec.retention.artifacts -| 1;
+    const active_deps = collect_active_deployments(gpa, alloc, io, cwd, spec.id.workspace);
 
-    for (spec.outputs) |output| {
-        const artifact_path = try gpa.print(paths.artifact, task.id.w_d(output));
-        defer gpa.free(artifact_path);
-        const parent_path = std.fs.path.dirname(artifact_path) orelse unreachable;
+    for (spec.outputs) |output|
+        try prune_artifact(gpa, alloc, io, cwd, spec.id.workspace, output, spec.id.deployment, keep_artifacts, active_deps);
 
-        var parent_dir = cwd.openDir(io, parent_path, .{ .iterate = true }) catch |err|
-            if (err != error.FileNotFound)
-                return err
-            else
-                continue;
-        defer parent_dir.close(io);
-
-        var ids: std.ArrayList(Deployment.Id) = .empty;
-        var iter = parent_dir.iterate();
-        while (try iter.next(io)) |entry| {
-            if (entry.kind != .directory)
-                continue;
-            const dep_id = try Deployment.Id.parse(entry.name);
-            if (dep_id.eq(spec.id.deployment))
-                continue;
-            try ids.append(alloc, dep_id);
-        }
-
-        std.mem.sort(Deployment.Id, ids.items, {}, _cmp_deployment_gt);
-
-        if (ids.items.len > keep_artifacts)
-            for (ids.items[keep_artifacts..]) |old_id| {
-                const name = old_id.to_string();
-                log(.task_retention, .debug, "pruning old artifact dir {s}{s}", .{ parent_path, &name });
-                parent_dir.deleteTree(io, &name) catch |err|
-                    log(.task_retention, .warn, "failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
-            };
-    }
+    for (spec.inputs) |input|
+        try prune_artifact(gpa, alloc, io, cwd, spec.id.workspace, input, spec.id.deployment, keep_artifacts, active_deps);
 }
 
 pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {

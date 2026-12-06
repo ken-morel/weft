@@ -70,7 +70,10 @@ pub const Pipeline = struct {
     };
 
     pub const Service = struct {
-        after: ?u32 = 15,
+        ready: union(enum) {
+            after: u32,
+            within: u32,
+        },
         siblings: enum {
             start,
             ready,
