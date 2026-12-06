@@ -629,6 +629,7 @@ jobs:
 | `authorized-keys` | Newline-separated entries (`<64hex>` or `<name> <64hex> [daemon_perms]`) registered via `weft daemon client register` |
 | `cache-nix` | Cache `/var/lib/weft/nix/store` across runs (`true`/`false`) |
 | `cache-keep` | `true` (auto-detect workspace from `weft/weft.zon`) or comma/newline-separated workspace names |
+| `cache-home` | Cache `/var/lib/weft/workspace/<ws>/home` (`true` to auto-detect or comma/newline-separated workspace names) |
 | `cache-key-prefix` | Prefix for GitHub Actions cache keys (default: `weft`) |
 
 ---

@@ -34,6 +34,10 @@ inputs:
     description: "Cache workspace keep directories (/var/lib/weft/workspace/<ws>/keep). Set to 'true' to auto-detect the workspace from weft/weft.zon, or pass workspace name(s) separated by commas or newlines."
     required: false
     default: ""
+  cache-home:
+    description: "Cache workspace home directories (/var/lib/weft/workspace/<ws>/home). Set to 'true' to auto-detect the workspace from weft/weft.zon, or pass workspace name(s) separated by commas or newlines."
+    required: false
+    default: ""
   cache-key-prefix:
     description: "Prefix for GitHub Actions cache keys"
     required: false
@@ -127,16 +131,46 @@ runs:
 
     - name: Prepare Weft cache directories
       id: prep-cache
-      if: ${{ inputs.cache-nix == 'true' || (inputs.cache-keep != '' && inputs.cache-keep != 'false') }}
+      if: ${{ inputs.cache-nix == 'true' || (inputs.cache-keep != '' && inputs.cache-keep != 'false') || (inputs.cache-home != '' && inputs.cache-home != 'false') }}
       shell: bash
       env:
         CACHE_NIX: ${{ inputs.cache-nix }}
         CACHE_KEEP: ${{ inputs.cache-keep }}
+        CACHE_HOME: ${{ inputs.cache-home }}
       run: |
         set -euo pipefail
 
         RUNNER_UID="$(id -u)"
         RUNNER_GID="$(id -g)"
+
+        resolve_workspaces() {
+          local spec="$1"
+          local flag="$2"
+          if [ "$spec" = "true" ]; then
+            if [ ! -f "weft/weft.zon" ]; then
+              echo "::error::${flag}=true requires weft/weft.zon in the working directory. Run actions/checkout first or pass explicit workspace name(s) in ${flag}."
+              exit 1
+            fi
+            local ws
+            ws="$(sed -nE 's/^[[:space:]]*\.workspace[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' weft/weft.zon | head -n1)"
+            if [ -z "$ws" ]; then
+              echo "::error::Could not detect .workspace in weft/weft.zon. Pass explicit workspace name(s) in ${flag}."
+              exit 1
+            fi
+            printf '%s\n' "$ws"
+          else
+            while IFS= read -r token; do
+              token="${token#"${token%%[![:space:]]*}"}"
+              token="${token%"${token##*[![:space:]]}"}"
+              [ -z "$token" ] && continue
+              if [[ ! "$token" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                echo "::error::Invalid workspace name in ${flag}: '${token}'"
+                exit 1
+              fi
+              printf '%s\n' "$token"
+            done < <(printf '%s\n' "$spec" | tr ',' '\n')
+          fi
+        }
 
         if [ "$CACHE_NIX" = "true" ]; then
           sudo mkdir -p /var/lib/weft/nix/store
@@ -144,34 +178,10 @@ runs:
         fi
 
         if [ -n "$CACHE_KEEP" ] && [ "$CACHE_KEEP" != "false" ]; then
-          WORKSPACES=()
-          if [ "$CACHE_KEEP" = "true" ]; then
-            if [ ! -f "weft/weft.zon" ]; then
-              echo "::error::cache-keep=true requires weft/weft.zon in the working directory. Run actions/checkout first or pass explicit workspace name(s) in cache-keep."
-              exit 1
-            fi
-            WS="$(sed -nE 's/^[[:space:]]*\.workspace[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' weft/weft.zon | head -n1)"
-            if [ -z "$WS" ]; then
-              echo "::error::Could not detect .workspace in weft/weft.zon. Pass explicit workspace name(s) in cache-keep."
-              exit 1
-            fi
-            WORKSPACES+=("$WS")
-          else
-            while IFS= read -r token; do
-              token="${token#"${token%%[![:space:]]*}"}"
-              token="${token%"${token##*[![:space:]]}"}"
-              [ -z "$token" ] && continue
-              if [[ ! "$token" =~ ^[A-Za-z0-9._-]+$ ]]; then
-                echo "::error::Invalid workspace name in cache-keep: '${token}'"
-                exit 1
-              fi
-              WORKSPACES+=("$token")
-            done < <(printf '%s\n' "$CACHE_KEEP" | tr ',' '\n')
-          fi
-
           KEEP_PATHS=""
           WS_SLUG=""
-          for ws in "${WORKSPACES[@]}"; do
+          while IFS= read -r ws; do
+            [ -z "$ws" ] && continue
             WS_DIR="/var/lib/weft/workspace/${ws}"
             sudo mkdir -p "${WS_DIR}/keep"
             sudo chown "${RUNNER_UID}:${RUNNER_GID}" "${WS_DIR}" "${WS_DIR}/keep"
@@ -184,7 +194,7 @@ runs:
             else
               WS_SLUG="${ws}"
             fi
-          done
+          done < <(resolve_workspaces "$CACHE_KEEP" "cache-keep")
 
           {
             echo "keep-paths<<EOF_KEEP_PATHS"
@@ -192,6 +202,33 @@ runs:
             echo "EOF_KEEP_PATHS"
           } >> "$GITHUB_OUTPUT"
           echo "workspaces=${WS_SLUG}" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ -n "$CACHE_HOME" ] && [ "$CACHE_HOME" != "false" ]; then
+          HOME_PATHS=""
+          HOME_SLUG=""
+          while IFS= read -r ws; do
+            [ -z "$ws" ] && continue
+            WS_DIR="/var/lib/weft/workspace/${ws}"
+            sudo mkdir -p "${WS_DIR}/home"
+            sudo chown "${RUNNER_UID}:${RUNNER_GID}" "${WS_DIR}" "${WS_DIR}/home"
+            if [ ! -f "${WS_DIR}/uid" ]; then
+              printf '%s\n' "$RUNNER_UID" | sudo tee "${WS_DIR}/uid" >/dev/null
+            fi
+            HOME_PATHS+="${WS_DIR}/home"$'\n'
+            if [ -n "$HOME_SLUG" ]; then
+              HOME_SLUG+="-${ws}"
+            else
+              HOME_SLUG="${ws}"
+            fi
+          done < <(resolve_workspaces "$CACHE_HOME" "cache-home")
+
+          {
+            echo "home-paths<<EOF_HOME_PATHS"
+            printf '%s' "$HOME_PATHS"
+            echo "EOF_HOME_PATHS"
+          } >> "$GITHUB_OUTPUT"
+          echo "home-workspaces=${HOME_SLUG}" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Cache Weft Nix store
@@ -212,6 +249,16 @@ runs:
         restore-keys: |
           ${{ inputs.cache-key-prefix }}-keep-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.workspaces }}-${{ github.ref_name }}-
           ${{ inputs.cache-key-prefix }}-keep-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.workspaces }}-
+
+    - name: Cache Weft workspace home directories
+      if: ${{ steps.prep-cache.outputs.home-paths != '' }}
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.prep-cache.outputs.home-paths }}
+        key: ${{ inputs.cache-key-prefix }}-home-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.home-workspaces }}-${{ github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          ${{ inputs.cache-key-prefix }}-home-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.home-workspaces }}-${{ github.ref_name }}-
+          ${{ inputs.cache-key-prefix }}-home-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.home-workspaces }}-
 
     - name: Install and configure Weft daemon
       if: ${{ inputs.daemon != '' || inputs.daemon-config != '' || inputs.authorized-keys != '' }}
