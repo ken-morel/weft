@@ -145,7 +145,7 @@ pub fn remote_has_group(remote: anytype, group: []const u8) bool {
 modes: []const []const u8 = &.{"default"},
 environments: zoton.NamedMap(.name, Env) = .{},
 workspace: []const u8,
-sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n/weft" }} },
+sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
 
 pipelines: zoton.NamedMap(.name, Pipeline) = .{},
 remotes: zoton.NamedMap(.name, Remote) = .{

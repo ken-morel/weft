@@ -8,6 +8,15 @@ const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const Step = @import("Step.zig");
 
+fn is_valid_workspace_name(str: []const u8) bool {
+    return str.len > 0 and
+        std.ascii.isAlphabetic(str[0]) and
+        for (str[1..]) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.')
+                break false;
+        } else true;
+}
+
 fn is_valid_mount_path(path: []const u8) bool {
     if (path.len == 0)
         return false;
@@ -96,8 +105,8 @@ pub fn run(
     var errors: usize = 0;
     var warnings: usize = 0;
 
-    if (!Step.is_valid_name(config.workspace)) {
-        log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{config.workspace});
+    if (!is_valid_workspace_name(config.workspace)) {
+        log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, '_', and '.')", .{config.workspace});
         errors += 1;
     }
 

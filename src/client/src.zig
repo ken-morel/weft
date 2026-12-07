@@ -22,7 +22,7 @@ fn glob_matches_path(glob: Glob, path: []const u8, is_dir: bool) bool {
     return false;
 }
 
-pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: ClientInstall, project: Project, deployment: *Deployment) !void {
+pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInstall, project: Project, deployment: *Deployment) !void {
     const sources = deployment.config.get_sources();
 
     source: for (sources) |source| {
@@ -45,11 +45,20 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: Client
             continue :source;
         }
 
-        const temp_dir = try inst.open_temp(io, "sources");
-        defer temp_dir.close(io);
+        const parent = std.fs.path.dirname(source_dir_path) orelse ".";
+        try std.Io.Dir.cwd().createDirPath(io, parent);
 
-        const temp_dir_path = try temp_dir.realPathFileAlloc(io, ".", gpa);
+        const temp_name = try std.fmt.allocPrint(gpa, ".tmp-{s}", .{name});
+        defer gpa.free(temp_name);
+        const temp_dir_path = try std.fs.path.join(gpa, &.{ parent, temp_name });
         defer gpa.free(temp_dir_path);
+
+        std.Io.Dir.cwd().deleteTree(io, temp_dir_path) catch {};
+        try std.Io.Dir.cwd().createDirPath(io, temp_dir_path);
+        errdefer std.Io.Dir.cwd().deleteTree(io, temp_dir_path) catch {};
+
+        const temp_dir = try std.Io.Dir.cwd().openDir(io, temp_dir_path, .{});
+        defer temp_dir.close(io);
 
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -100,9 +109,6 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, inst: Client
                 .dir => |p| try temp_dir.createDirPath(io, p),
             }
         }
-
-        if (std.fs.path.dirname(source_dir_path)) |parent|
-            std.Io.Dir.cwd().createDirPath(io, parent) catch {};
 
         try std.Io.Dir.cwd().rename(
             temp_dir_path,

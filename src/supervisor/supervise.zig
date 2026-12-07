@@ -6,8 +6,8 @@ const chown = domain.chown;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
-const nix = @import("../nix/nix.zig");
 const Weft = @import("../domain/Weft.zig");
+const nix = @import("../nix/nix.zig");
 const zoto = @import("../util/zoto.zig");
 const supervised = @import("supervised.zig");
 
@@ -213,6 +213,35 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     try task.write_status(gpa, io, .preparing);
     errdefer task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
 
+    ensure_dirs: {
+        try cwd.createDirPath(io, run_root_path);
+        try cwd.createDirPath(io, run_dir_path);
+        try cwd.createDirPath(io, scratch_path);
+        try cwd.symLinkAtomic(
+            io,
+            task_dir_path,
+            active_link_path,
+            .{ .is_directory = true },
+        );
+        break :ensure_dirs;
+    }
+    defer {
+        cwd.deleteTree(io, run_dir_path) catch {};
+        cwd.deleteTree(io, scratch_path) catch {};
+        cwd.deleteFile(io, active_link_path) catch {};
+    }
+    write_pid: {
+        defer _ = barena.reset(.free_all);
+        try domain.write_file_atomic(
+            io,
+            cwd,
+            try balloc.print(paths.task_run_pid, task.id.wpd()),
+            try balloc.print("{d}", .{std.os.linux.getpid()}),
+            .{ .replace = true },
+        );
+        break :write_pid;
+    }
+
     if (spec.pkgs.len > 0) {
         log(.supervisor_supervise, .info, "preparing {d} nix package(s)...", .{spec.pkgs.len});
         var client: std.http.Client = .{
@@ -248,39 +277,10 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         return;
     }
 
-    ensure_dirs: {
-        try cwd.createDirPath(io, run_root_path);
-        try cwd.createDirPath(io, run_dir_path);
-        try cwd.createDirPath(io, scratch_path);
-        try cwd.symLinkAtomic(
-            io,
-            task_dir_path,
-            active_link_path,
-            .{ .is_directory = true },
-        );
-        break :ensure_dirs;
-    }
-    defer {
-        cwd.deleteTree(io, run_dir_path) catch {};
-        cwd.deleteTree(io, scratch_path) catch {};
-        cwd.deleteFile(io, active_link_path) catch {};
-    }
     log(.supervisor_supervise, .debug, "task directories and active link ready", .{});
 
     const workspace = task.get_workspace();
     const uid = try workspace.uid(gpa, io);
-
-    write_pid: {
-        defer _ = barena.reset(.free_all);
-        try domain.write_file_atomic(
-            io,
-            cwd,
-            try balloc.print(paths.task_run_pid, task.id.wpd()),
-            try balloc.print("{d}", .{std.os.linux.getpid()}),
-            .{ .replace = true },
-        );
-        break :write_pid;
-    }
 
     prepare_files: {
         defer _ = barena.reset(.free_all);
