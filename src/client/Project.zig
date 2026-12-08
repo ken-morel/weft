@@ -170,11 +170,10 @@ pub fn load_deployment_leaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem
     defer dep_dir.close(io);
 
     const content = dep_dir.readFileAllocOptions(io, "deployment.zon", ara, .unlimited, .of(u8), 0) catch |err| {
-        if (err == error.FileNotFound) {
-            log(.load_deployment, .err, "Deployment {d} does not exist", .{id});
-            return error.DeploymentNotFound;
-        }
-        return err;
+        return if (err == error.FileNotFound)
+            error.DeploymentNotFound
+        else
+            return err;
     };
 
     return try zoton.deserialize_leaky(gpa, ara, content, Deployment);
