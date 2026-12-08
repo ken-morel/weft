@@ -83,7 +83,7 @@ fn fetch_narinfo_remote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cl
     log(.nix, .trace, "fetching narinfo for {s} from cache.nixos.org...", .{hash});
 
     var attempt: usize = 0;
-    while (true) {
+    while (true)
         return NarInfo.fetch(gpa, client, hash) catch |err| {
             if (attempt + 1 >= max_http_attempts or err == error.InvalidHash or err == error.InvalidNarInfo)
                 return err;
@@ -97,7 +97,6 @@ fn fetch_narinfo_remote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cl
             attempt += 1;
             continue;
         };
-    }
 }
 
 pub fn fetch_narinfo(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {

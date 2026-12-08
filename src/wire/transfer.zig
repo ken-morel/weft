@@ -29,7 +29,7 @@ pub const Status = struct {
         self.bytes_sent += n;
         self.window_bytes += n;
 
-        const now: std.Io.Timestamp = .now(io, .real);
+        const now: std.Io.Timestamp = .now(io, .awake);
         const start = self.window_start orelse {
             self.window_start = now;
             return;
@@ -53,7 +53,7 @@ pub const Status = struct {
     fn reset(self: *@This(), io: std.Io) void {
         self.speed = 0;
         self.window_bytes = 0;
-        self.window_start = .now(io, .real);
+        self.window_start = .now(io, .awake);
     }
 };
 
