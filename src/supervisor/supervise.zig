@@ -241,7 +241,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             try spawn(io, &group, struct {
                 fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16)) !void {
                     defer ev.notify(1) catch {};
-                    log(.supervisor_supervise, .debug, "installing nix package {s}", .{pkg});
+                    log(.supervisor_supervise, .debug, "installing nix package {s}", .{p});
                     nix.install_package(
                         g,
                         i,

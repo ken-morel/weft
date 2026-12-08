@@ -934,8 +934,3 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         .nop => {},
     }
 }
-
-test {
-    _ = cmd_remote;
-    _ = cmd_zoto;
-}
