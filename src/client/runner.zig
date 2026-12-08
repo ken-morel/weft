@@ -105,9 +105,9 @@ pub fn run_deployment(
             try deployment.add_running(gpa, step);
             _ = try spawn(
                 io,
-                &group,
                 spawn_step,
                 .{ gpa, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
+                .{ .group = &group },
             );
         }
 
@@ -569,9 +569,9 @@ pub fn run_task(
     try deployment.add_running(gpa, step);
     _ = try spawn(
         io,
-        &group,
         spawn_step,
         .{ gpa, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
+        .{ .group = &group },
     );
 
     const log_buffer = try gpa.alloc(u8, Connection.max_packet_size);

@@ -11,8 +11,10 @@ const NarUnpacker = @import("NarUnpacker.zig");
 const install_lock_path = paths.weft_nix ++ "nar/.lock";
 const download_locks_dir = paths.weft_nix ++ "nar/.locks";
 const max_http_attempts: usize = 4;
+//TODO: Allow to configure these
+pub const max_parallel_downloads: usize = 6;
 
-pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8) anyerror!void {
+pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore) anyerror!void {
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_hash = pkg_id[0..32];
@@ -27,24 +29,23 @@ pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cli
 
     const narinfo = try fetch_narinfo(gpa, io, client, pkg_hash);
     defer narinfo.deinit(gpa);
+
     try cache_narinfo(gpa, io, narinfo, false);
 
     var group: std.Io.Group = .init;
     errdefer group.cancel(io);
 
-    try spawn(io, &group, download_nar, .{ gpa, io, client, narinfo, false });
+    try spawn(io, download_nar, .{ gpa, io, client, narinfo, false }, .{ .group = &group, .permits = permits });
     log(.nix, .trace, "downloading {s}.nar.zst for {s}", .{ narinfo.file_hash orelse "??", pkg_id });
 
-    if (narinfo.has_deps()) {
-        var deps = narinfo.deps();
-        while (deps.next()) |dep| {
-            if (dep.len == 0 or std.mem.eql(u8, dep, pkg_id))
-                continue;
-            try spawn(io, &group, install_package, .{ gpa, io, client, dep });
-        }
+    var references = narinfo.iter_references();
+    while (references.next()) |dep| {
+        if (dep.len == 0 or std.mem.eql(u8, dep, pkg_id))
+            continue;
+        try spawn(io, install_package, .{ gpa, io, client, dep, permits }, .{ .group = &group, .permits = permits });
     }
-
     try group.await(io);
+
     log(.nix, .trace, "downloaded {s}.nar.zst for {s}. Installing to {s}", .{ narinfo.file_hash orelse "??", pkg_id, narinfo.store_path });
 
     install_nar(gpa, io, narinfo) catch |err| {

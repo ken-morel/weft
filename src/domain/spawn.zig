@@ -1,8 +1,13 @@
 const std = @import("std");
 
-pub fn spawn(io: std.Io, group: *std.Io.Group, comptime func: anytype, args: anytype) std.Io.ConcurrentError!void {
+pub fn spawn(io: std.Io, comptime func: anytype, args: anytype, opts: struct {
+    group: *std.Io.Group,
+    permits: ?*std.Io.Semaphore = null,
+}) (std.Io.ConcurrentError || std.Io.Cancelable)!void {
     const S = struct {
-        fn runner(a: @TypeOf(args)) std.Io.Cancelable!void {
+        fn runner(i: std.Io, a: @TypeOf(args), p: ?*std.Io.Semaphore) std.Io.Cancelable!void {
+            defer if (p) |permits|
+                permits.post(i);
             @as(anyerror!void, @call(.auto, func, a)) catch |err|
                 if (err == error.Canceled)
                     return error.Canceled
@@ -13,6 +18,7 @@ pub fn spawn(io: std.Io, group: *std.Io.Group, comptime func: anytype, args: any
                 };
         }
     };
-
-    try group.concurrent(io, S.runner, .{args});
+    if (opts.permits) |p|
+        try p.wait(io);
+    try opts.group.concurrent(io, S.runner, .{ io, args, opts.permits });
 }

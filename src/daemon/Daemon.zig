@@ -178,7 +178,7 @@ pub fn run_client_server(self: *@This()) !void {
                 continue :req;
             };
 
-        _ = try spawn(self.io, &group, handler.handle, .{ self, &permits, stream });
+        _ = try spawn(self.io, handler.handle, .{ self, &permits, stream }, .{ .group = &group });
     }
 }
 
@@ -364,9 +364,9 @@ pub fn run(self: *@This()) !void {
 
     var group: std.Io.Group = .init;
 
-    _ = try spawn(self.io, &group, run_client_server, .{self});
-    _ = try spawn(self.io, &group, StatsServer.run, .{&self.stats_server});
-    _ = try spawn(self.io, &group, run_system_server, .{self});
+    _ = try spawn(self.io, run_client_server, .{self}, .{ .group = &group });
+    _ = try spawn(self.io, StatsServer.run, .{&self.stats_server}, .{ .group = &group });
+    _ = try spawn(self.io, run_system_server, .{self}, .{ .group = &group });
 
     log(.daemon, .info, "starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
     defer log(.daemon, .info, "stopped", .{});

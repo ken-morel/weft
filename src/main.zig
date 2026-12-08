@@ -858,7 +858,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                             if (try reader.interface.discard(.unlimited) > 0)
                                 return error.InvalidSecretKeyLength;
                             break :blk try .from_seed(seed);
-                        } else try .read(io, .cwd(), f)
+                        } else try .read(io, .cwd(), f, true)
                     else
                         (try ClientInstall.init(gpa, alloc, io, &environ_map)).identity;
 
@@ -961,13 +961,11 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 term.println("nar_size: {d} # {s}", .{ info.nar_size, sizes.format_bytes(&size_buf, info.nar_size) catch "" });
                 if (info.deriver) |d|
                     term.println("deriver: \"{s}\"", .{d});
-                if (info.has_deps()) {
-                    term.println("references:", .{});
-                    var deps = info.deps();
-                    while (deps.next()) |dep|
-                        if (dep.len > 0)
-                            term.println("  - \"{s}\"", .{dep});
-                } else term.println("references: []", .{});
+                term.println("references:", .{});
+                var deps = info.iter_references();
+                while (deps.next()) |dep|
+                    if (dep.len > 0)
+                        term.println("  - \"{s}\"", .{dep});
                 if (info.sig) |sig|
                     term.println("sig: \"{s}\"", .{sig});
             },

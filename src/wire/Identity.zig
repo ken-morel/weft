@@ -44,13 +44,13 @@ pub fn verify(pubkey_bytes: [public_length]u8, msg: []const u8, sig_bytes: [sign
     return sig.verify(msg, pk);
 }
 
-pub fn read(io: std.Io, dir: std.Io.Dir, filename: []const u8) !@This() {
+pub fn read(io: std.Io, dir: std.Io.Dir, filename: []const u8, allow_insecure: bool) !@This() {
     var file = try dir.openFile(io, filename, .{});
     defer file.close(io);
 
     const stat = try file.stat(io);
     if (builtin.os.tag != .windows)
-        if ((stat.permissions.toMode() & 0o777) != domain.read_only_user_permissions.toMode())
+        if (!allow_insecure and (stat.permissions.toMode() & 0o777) != domain.read_only_user_permissions.toMode())
             return error.InsecurePermissions
         else if (stat.size != seed_length)
             return error.InvalidKeyFile;
@@ -73,8 +73,8 @@ pub fn create(io: std.Io, dir: std.Io.Dir, filename: []const u8) !@This() {
     return identity;
 }
 
-pub fn ensure(io: std.Io, dir: std.Io.Dir, filename: []const u8) !@This() {
-    return read(io, dir, filename) catch |err|
+pub fn ensure(io: std.Io, dir: std.Io.Dir, filename: []const u8, allow_insecure: bool) !@This() {
+    return read(io, dir, filename, allow_insecure) catch |err|
         if (err == error.FileNotFound)
             create(io, dir, filename)
         else

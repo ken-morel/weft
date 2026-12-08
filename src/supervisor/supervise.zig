@@ -236,10 +236,11 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         var group: std.Io.Group = .init;
         defer group.cancel(io);
         var first_err: std.atomic.Value(u16) = .init(0);
+        var permits: std.Io.Semaphore = .{ .permits = nix.max_parallel_downloads };
 
         for (spec.pkgs) |pkg| {
-            try spawn(io, &group, struct {
-                fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16)) !void {
+            try spawn(io, struct {
+                fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), sem: *std.Io.Semaphore) !void {
                     defer ev.notify(1) catch {};
                     log(.supervisor_supervise, .debug, "installing nix package {s}", .{p});
                     nix.install_package(
@@ -247,6 +248,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         i,
                         c,
                         p,
+                        sem,
                     ) catch |err| {
                         if (err != error.Canceled)
                             _ = err_out.cmpxchgStrong(
@@ -258,7 +260,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         return err;
                     };
                 }
-            }.run, .{ gpa, io, &client, pkg, done_ev, &first_err });
+            }.run, .{ gpa, io, &client, pkg, done_ev, &first_err, &permits }, .{ .group = &group, .permits = &permits });
         }
 
         var done: u64 = 0;

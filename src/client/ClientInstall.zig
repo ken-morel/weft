@@ -36,7 +36,7 @@ pub fn init(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, env: *co
     try data_dir.createDirPath(io, "temp");
     const temp_dir = try data_dir.openDir(io, "temp", .{ .iterate = true });
 
-    const identity = try Identity.ensure(io, config_dir, key_file_name);
+    const identity = try Identity.ensure(io, config_dir, key_file_name, false);
     try ensure_config(io, config_dir);
     var self: @This() = .{
         .config_dir = config_dir,
