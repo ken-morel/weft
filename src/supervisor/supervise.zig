@@ -260,7 +260,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         return err;
                     };
                 }
-            }.run, .{ gpa, io, &client, pkg, done_ev, &first_err, &permits }, .{ .group = &group, .permits = &permits });
+            }.run, .{ gpa, io, &client, pkg, done_ev, &first_err, &permits }, .{ .group = &group });
         }
 
         var done: u64 = 0;
