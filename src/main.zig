@@ -30,6 +30,7 @@ const supervisor = @import("supervisor/supervisor.zig");
 const argz = @import("util/argz.zig");
 const Monitor = @import("util/Monitor.zig");
 const sizes = @import("util/sizes.zig");
+const Identity = @import("wire/Identity.zig");
 
 const include_daemon = builtin.target.os.tag == .linux;
 
@@ -134,8 +135,20 @@ const Argz = union(enum) {
     check: struct {
         pub const doc = "Validate weft.zon";
     },
-    key: struct {
-        pub const doc = "Show the client's public key";
+    key: union(enum) {
+        pub const doc = "Perform operations with weft keys";
+        @"pub": struct {
+            pub const doc = "Show the client's public key, or pass a file path to a seed key to show it's public key";
+            path: ?[]const u8 = null,
+        },
+        priv: struct {
+            pub const doc = "Show the client's private key, or pass a file path to a seed to show it's private key";
+            path: ?[]const u8 = null,
+        },
+
+        gen: struct {
+            pub const doc = "Generate a new valid weft Ed25519 seed";
+        },
     },
 
     do: struct {
@@ -828,14 +841,48 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 );
             },
         },
-        .key => {
-            const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
+        .key => |k| {
+            switch (k) {
+                .@"pub", .priv => {
+                    const path = switch (k) {
+                        .@"pub" => |p| p.path,
+                        .priv => |p| p.path,
+                        else => unreachable,
+                    };
+                    const identity: Identity = if (path) |f|
+                        if (std.mem.eql(u8, f, "-")) blk: {
+                            var buf: [1 << 6]u8 = undefined;
+                            var seed: [32]u8 = undefined;
+                            var reader = std.Io.File.stdin().reader(io, &buf);
+                            try reader.interface.readSliceAll(&seed);
+                            if (try reader.interface.discard(.unlimited) > 0)
+                                return error.InvalidSecretKeyLength;
+                            break :blk try .from_seed(seed);
+                        } else try .read(io, .cwd(), f)
+                    else
+                        (try ClientInstall.init(gpa, alloc, io, &environ_map)).identity;
 
-            const hex = std.fmt.bytesToHex(installation.identity.public_key(), .upper);
-            term.print("{s}", .{&hex});
-            return;
+                    switch (k) {
+                        .@"pub" => {
+                            const hex = std.fmt.bytesToHex(identity.public_key(), .upper);
+                            term.print("{s}", .{&hex});
+                        },
+                        .priv => {
+                            const hex = std.fmt.bytesToHex(identity.private_key(), .upper);
+                            term.print("{s}", .{&hex});
+                        },
+                        else => unreachable,
+                    }
+                    return;
+                },
+
+                .gen => {
+                    const identity: Identity = try .generate(io);
+                    term.print("{s}", .{&identity.seed});
+                    return;
+                },
+            }
         },
-
         .nix => |n| switch (n) {
             .search => |s| {
                 var client: std.http.Client = .{

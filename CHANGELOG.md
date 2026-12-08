@@ -2,6 +2,9 @@
 
 ## v0.3.0-dev
 
+- **`weft key` Subcommands**:
+  - Turned `weft key` into a subcommand group: `weft key pub [path]` (public key, formerly plain `weft key`), `weft key priv [path]` (private key), and `weft key gen` (generate a new Ed25519 seed). `path` may be a seed key file or `-` for `stdin`.
+  - Added `Identity.private_key()` and `private_length` in `src/wire/Identity.zig`, and an optional `-Dllvm` build flag in `build.zig`.
 - **Capability-Based Client Authorization (`/etc/weft/clients.zoto`)**:
   - Replaced `/etc/weft/keys` with a binary ZOTO client store at `/etc/weft/clients.zoto` (`0644`, root-owned, inspectable and editable via `weft zoto decode` / `weft zoto edit /etc/weft/clients.zoto`).
   - Added `Compermit` (`src/util/compermit.zig`) bitpack permission sets with built-in templates and `+`/`-` spec modifiers (`read+task_spawn`, `sudo-task_kill`, `+task_kill`, `-artifact_push`):

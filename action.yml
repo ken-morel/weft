@@ -126,7 +126,7 @@ runs:
           echo "Configured client config at ${CONFIG_DIR}/client.zon"
         fi
 
-        PUBKEY="$(weft key)"
+        PUBKEY="$(weft key pub)"
         echo "public-key=${PUBKEY}" >> "$GITHUB_OUTPUT"
 
     - name: Prepare Weft cache directories

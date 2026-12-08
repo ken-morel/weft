@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     });
     const optimize = b.standardOptimizeOption(.{});
     const strip = b.option(bool, "strip", "Strip debug symbols from the binary");
+    const llvm = b.option(bool, "llvm", "Use llvm to build") orelse false;
 
     const options = b.addOptions();
     options.addOption([]const u8, "version_str", @import("build.zig.zon").version);
@@ -29,7 +30,7 @@ pub fn build(b: *std.Build) void {
         .name = "weft",
         .root_module = weft,
         .use_lld = !build_fast_but_big,
-        .use_llvm = !build_fast_but_big,
+        .use_llvm = llvm or !build_fast_but_big,
         .linkage = .static,
     });
 

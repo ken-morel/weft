@@ -185,7 +185,7 @@ export const features = [
 	{
 		title: 'signed & sealed',
 		body: 'Clients authenticate with Ed25519 keys. Sessions use X25519 key exchange and XChaCha20-Poly1305.',
-		snippet: [[['$ ', 'green'], ['weft key', 'bold']]] as Line[]
+		snippet: [[['$ ', 'green'], ['weft key pub', 'bold']]] as Line[]
 	},
 	{
 		title: 'resumable',

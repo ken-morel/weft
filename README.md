@@ -181,7 +181,9 @@ The binary is output to `zig-out/bin/weft`.
 - `weft zoto decode [file] [out] [--json]` — Decodes one or more consecutive `zoto` binary objects (from `file` or `-` for `stdin`) into ZOTON text with leading `// zoto:` / `// header:` metadata comments, or newline-delimited JSON (NDJSON) when `--json` is passed.
 - `weft zoto encode [file] [out] [-type <name>] [-header <bool>]` — Encodes one or more consecutive ZOTON objects (from `file` or `-` for `stdin`) into a `zoto` binary stream or file (`-` for `stdout`).
 - `weft zoto edit [file]` — Decodes a `zoto` binary file to a temporary `.zon` file, opens `$VISUAL`/`$EDITOR` (falling back to `vi`), and atomically re-encodes on exit. Passing `-` reads binary `zoto` from `stdin`, attaches the editor to `/dev/tty`, and writes the edited binary to `stdout`.
-- `weft key` — Prints the local client's 64-character hex Ed25519 public key.
+- `weft key pub [path]` — Prints the 64-character hex Ed25519 public key of the local client, or of the seed key file at `path` (`-` reads a raw 32-byte seed from `stdin`).
+- `weft key priv [path]` — Prints the hex Ed25519 private key (64-byte secret key) of the local client, or of the seed at `path` (`-` for `stdin`).
+- `weft key gen` — Generates a new valid Ed25519 seed and prints it as hex.
 - `weft version` — Prints the build version and optimization mode.
 
 ---
@@ -608,7 +610,7 @@ jobs:
 
 ### Deploying to a Remote Daemon (Scoped CI Client)
 
-1. Generate or store a dedicated CI client seed key (`head -c 32 /dev/urandom | xxd -p -c 64`) in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key`.
+1. Generate or store a dedicated CI client seed key (`head -c 32 /dev/urandom | xxd -p -c 64`) in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key pub <seed_file>`.
 2. Register the CI key on the target daemon with minimal workspace permissions:
    ```sh
    sudo weft daemon client register ci <64hex_pubkey>

@@ -2,6 +2,7 @@ const std = @import("std");
 const Ed25519 = std.crypto.sign.Ed25519;
 pub const seed_length = Ed25519.KeyPair.seed_length;
 pub const public_length = Ed25519.PublicKey.encoded_length;
+pub const private_length = Ed25519.SecretKey.encoded_length;
 pub const signature_length = Ed25519.Signature.encoded_length;
 const builtin = @import("builtin");
 
@@ -20,7 +21,6 @@ pub fn from_seed(seed: [seed_length]u8) !@This() {
         .key_pair = key_pair,
     };
 }
-
 pub fn generate(io: std.Io) !@This() {
     var seed: [seed_length]u8 = undefined;
     try io.randomSecure(&seed);
@@ -29,6 +29,9 @@ pub fn generate(io: std.Io) !@This() {
 
 pub fn public_key(self: @This()) [public_length]u8 {
     return self.key_pair.public_key.toBytes();
+}
+pub fn private_key(self: @This()) [private_length]u8 {
+    return self.key_pair.secret_key.toBytes();
 }
 
 pub fn sign(self: @This(), msg: []const u8) !Ed25519.Signature {
