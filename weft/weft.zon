@@ -19,7 +19,7 @@
     },
     .pipelines = .{
         .site_fetch = .{
-            .in = .{"-site"},
+            .in = .{"@site"},
             .out = .{},
             .run = .{ .file = "site_build" },
             .keep = .{
@@ -28,7 +28,7 @@
             .env = .{ .uses = .{"bun"} },
         },
         .site_test = .{
-            .in = .{"-site"},
+            .in = .{"@site"},
             .out = .{},
             .keep = .{
                 .web_modules = "node_modules/",
@@ -39,7 +39,7 @@
             .env = .{ .uses = .{"bun"} },
         },
         .site_build = .{
-            .in = .{"-site"},
+            .in = .{"@site"},
             .keep = .{
                 .web_modules = "node_modules/",
             },

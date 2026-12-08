@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-cp -r "$IN/-site/." ./
+cp -r "$IN/@site/." ./
 
 if [[ "$WEFT_PIPELINE" == *"fetch"* ]]; then
     bun install
