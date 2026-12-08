@@ -5,37 +5,17 @@ const domain = @import("../domain/domain.zig");
 const chown = domain.chown;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
+const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const nix = @import("../nix/nix.zig");
+const EventFd = @import("../util/EventFd.zig");
 const zoto = @import("../util/zoto.zig");
 const supervised = @import("supervised.zig");
 
 const default_max_pids = 256;
 const max_freeze_depth = 64;
 
-fn open_signal() !std.os.linux.fd_t {
-    var mask = std.os.linux.sigemptyset();
-    std.os.linux.sigaddset(&mask, .TERM);
-    std.os.linux.sigaddset(&mask, .TSTP);
-    std.os.linux.sigaddset(&mask, .CONT);
-
-    if (std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, null)) != .SUCCESS)
-        return error.SigprocmaskFailed;
-
-    const rc = std.os.linux.signalfd(-1, &mask, std.os.linux.SFD.CLOEXEC | std.os.linux.SFD.NONBLOCK);
-    return if (std.os.linux.errno(rc) != .SUCCESS)
-        error.SignalfdFailed
-    else
-        @intCast(rc);
-}
-fn read_signal(sig_fd: std.os.linux.fd_t) ?std.os.linux.SIG {
-    var info: std.os.linux.signalfd_siginfo = undefined;
-    const rc = std.os.linux.read(sig_fd, std.mem.asBytes(&info), @sizeOf(std.os.linux.signalfd_siginfo));
-    if (std.os.linux.errno(rc) != .SUCCESS or rc != @sizeOf(std.os.linux.signalfd_siginfo))
-        return null;
-    return @fromBackingInt(@intCast(info.signo));
-}
 fn handle_siblings(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -206,8 +186,8 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     defer gpa.free(cgroup_name);
     log(.supervisor_supervise, .info, "supervising task {s}", .{cgroup_name});
 
-    const sig_fd = try open_signal();
-    defer _ = std.os.linux.close(sig_fd);
+    const sig_fd: EventFd = try .signal(&.{ .TERM, .TSTP, .CONT }, .{});
+    defer sig_fd.deinit();
 
     const spec = try task.read_spec(gpa, alloc, io);
     try task.write_status(gpa, io, .preparing);
@@ -250,11 +230,51 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         };
         defer client.deinit();
 
+        const done_ev: EventFd = try .manual(.{});
+        defer done_ev.deinit();
+
+        var group: std.Io.Group = .init;
+        defer group.cancel(io);
+        var first_err: std.atomic.Value(u16) = .init(0);
+
         for (spec.pkgs) |pkg| {
             log(.supervisor_supervise, .debug, "installing nix package {s}", .{pkg});
-            try nix.install_package(gpa, io, &client, pkg);
+            try spawn(io, &group, struct {
+                fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16)) !void {
+                    defer ev.notify(1) catch {};
+                    nix.install_package(
+                        g,
+                        i,
+                        c,
+                        p,
+                    ) catch |err| {
+                        if (err != error.Canceled)
+                            _ = err_out.cmpxchgStrong(0, @intFromError(err), .acq_rel, .monotonic);
+                        return err;
+                    };
+                }
+            }.run, .{ gpa, io, &client, pkg, done_ev, &first_err });
         }
 
+        var done: u64 = 0;
+        while (done < spec.pkgs.len) {
+            const ready = try EventFd.poll(2, .{ done_ev, sig_fd }, null);
+            if (ready.is_readable(1))
+                while (sig_fd.read_signal()) |sig|
+                    if (sig == .TERM) {
+                        log(.supervisor_supervise, .info, "task killed while fetching nix packages", .{});
+                        group.cancel(io);
+                        try task.write_status(gpa, io, .killed);
+                        return;
+                    };
+            if (ready.is_readable(0))
+                done += done_ev.read_count() orelse 0;
+        }
+
+        try group.await(io);
+        const err_code = first_err.load(.acquire);
+        if (err_code != 0)
+            return @errorFromInt(err_code);
         log(.supervisor_supervise, .info, "all nix packages installed", .{});
     }
 
@@ -313,7 +333,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         false;
     var harvested = false;
 
-    while (read_signal(sig_fd)) |sig|
+    while (sig_fd.read_signal()) |sig|
         if (sig == .TERM) {
             log(.supervisor_supervise, .info, "task killed before spawn", .{});
             try task.write_status(gpa, io, .killed);
@@ -388,11 +408,9 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         };
         errdefer _ = std.os.linux.kill(child_pid, .KILL);
 
-        const pid_fd_rc = std.os.linux.pidfd_open(child_pid, 0);
-        if (std.os.linux.errno(pid_fd_rc) != .SUCCESS)
-            return error.PidfdOpenFailed;
-        const pid_fd: std.os.linux.fd_t = @intCast(pid_fd_rc);
-        defer _ = std.os.linux.close(pid_fd);
+        const pid_fd: EventFd = try .pid(child_pid, .{});
+        defer pid_fd.deinit();
+        const sock_ev: EventFd = .from_fd(sock_srv.socket.handle);
 
         log(.supervisor_supervise, .debug, "task running in sandbox (pid {d})", .{child_pid});
 
@@ -425,25 +443,20 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 else
                     deadline_ns;
 
-                const timeout_ms: i32 = if (next_dl) |dl| timeout_ms: {
+                const timeout_ms: ?i32 = if (next_dl) |dl| timeout_ms: {
                     const rem_ns = dl - now_ns;
                     if (rem_ns <= 0)
                         break :timeout_ms 0;
                     const rem_ms = @divFloor(rem_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms);
                     break :timeout_ms @intCast(@min(rem_ms, std.math.maxInt(i32)));
-                } else -1;
+                } else null;
 
-                var fds = [_]std.os.linux.pollfd{
-                    .{ .fd = pid_fd, .events = std.os.linux.POLL.IN, .revents = 0 },
-                    .{ .fd = sig_fd, .events = std.os.linux.POLL.IN, .revents = 0 },
-                    .{ .fd = sock_srv.socket.handle, .events = std.os.linux.POLL.IN, .revents = 0 },
-                };
-                const poll_rc = std.os.linux.poll(&fds, fds.len, timeout_ms);
-                if (std.os.linux.errno(poll_rc) == .INTR)
+                const ready = try EventFd.poll(3, .{ pid_fd, sig_fd, sock_ev }, timeout_ms);
+                if (ready.interrupted)
                     continue;
 
                 var enter_serving = false;
-                if (poll_rc == 0) {
+                if (ready.timed_out()) {
                     const poll_now = std.Io.Clock.now(.awake, io).nanoseconds;
                     if (deadline_ns != null and !timed_out and poll_now >= (deadline_ns orelse unreachable)) {
                         log(.supervisor_supervise, .err, "task timed out after {d}s, terminating", .{spec.timeout orelse 0});
@@ -475,8 +488,8 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                     }
                 }
 
-                if (fds[1].revents & std.os.linux.POLL.IN != 0)
-                    while (read_signal(sig_fd)) |sig| switch (sig) {
+                if (ready.is_readable(1))
+                    while (sig_fd.read_signal()) |sig| switch (sig) {
                         .TERM => {
                             log(.supervisor_supervise, .info, "received kill signal, terminating task", .{});
                             killed = true;
@@ -516,7 +529,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         else => {},
                     };
 
-                if (fds[2].revents & std.os.linux.POLL.IN != 0) {
+                if (ready.is_readable(2)) {
                     if (sock_srv.accept(io)) |accepted| {
                         var conn = accepted;
                         defer conn.close(io);
@@ -575,7 +588,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         log(.supervisor_supervise, .warn, "failed to write serving status: {s}", .{@errorName(err)});
                 }
 
-                if (fds[0].revents & (std.os.linux.POLL.IN | std.os.linux.POLL.HUP | std.os.linux.POLL.ERR) != 0) {
+                if (ready.is_ready(0)) {
                     const res = std.os.linux.waitpid(child_pid, @ptrCast(&child_status), 0);
                     if (std.os.linux.errno(res) == .INTR)
                         continue;
