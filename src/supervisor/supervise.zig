@@ -238,10 +238,10 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         var first_err: std.atomic.Value(u16) = .init(0);
 
         for (spec.pkgs) |pkg| {
-            log(.supervisor_supervise, .debug, "installing nix package {s}", .{pkg});
             try spawn(io, &group, struct {
                 fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16)) !void {
                     defer ev.notify(1) catch {};
+                    log(.supervisor_supervise, .debug, "installing nix package {s}", .{pkg});
                     nix.install_package(
                         g,
                         i,
@@ -249,7 +249,12 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         p,
                     ) catch |err| {
                         if (err != error.Canceled)
-                            _ = err_out.cmpxchgStrong(0, @intFromError(err), .acq_rel, .monotonic);
+                            _ = err_out.cmpxchgStrong(
+                                0,
+                                @intFromError(err),
+                                .acq_rel,
+                                .monotonic,
+                            );
                         return err;
                     };
                 }
@@ -262,7 +267,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             if (ready.is_readable(1))
                 while (sig_fd.read_signal()) |sig|
                     if (sig == .TERM) {
-                        log(.supervisor_supervise, .info, "task killed while fetching nix packages", .{});
+                        log(.supervisor_supervise, .warn, "task killed while fetching nix packages", .{});
                         group.cancel(io);
                         try task.write_status(gpa, io, .killed);
                         return;

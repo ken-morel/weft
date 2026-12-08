@@ -255,11 +255,15 @@ fn poll_batch(
                     },
                 });
 
+            const is_serving = if (poll_res.status) |s|
+                s == .serving
+            else
+                false;
             const more = if (poll_res.logs) |logs|
                 logs.more
             else
                 0;
-            if (more > 0)
+            if (more > 0 and (follow or !is_serving))
                 try next_pending.append(alloc, .{
                     .task = poll_res.task,
                     .logs_offset = next_offset,
@@ -590,7 +594,7 @@ pub fn run_task(
 
         const step_task = view.get_task(io, step.remote, step.pipeline) orelse break;
         if (!step_task.is_active())
-            continue;
+            break;
 
         const batch = [_]proto.task.poll.Req{.{
             .task = .{

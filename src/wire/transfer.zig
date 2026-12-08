@@ -41,7 +41,7 @@ pub const Status = struct {
         self.speed = if (self.speed == 0)
             raw
         else
-            (self.speed * 9 + raw) / 10;
+            (self.speed * 2 + raw) / 3;
         self.window_bytes = 0;
         self.window_start = now;
     }
@@ -50,10 +50,10 @@ pub const Status = struct {
         self.wire_bytes += n;
     }
 
-    fn reset(self: *@This()) void {
+    fn reset(self: *@This(), io: std.Io) void {
         self.speed = 0;
         self.window_bytes = 0;
-        self.window_start = null;
+        self.window_start = .now(io, .real);
     }
 };
 
@@ -112,7 +112,7 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
     if (status) |s| {
         s.total += header.total_files;
         s.compressed = header.compress;
-        s.reset();
+        s.reset(io);
     }
 
     while (true) {
@@ -197,7 +197,7 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
     if (status) |s| {
         s.total += total_files;
         s.done = false;
-        s.reset();
+        s.reset(io);
     }
 
     var packer: Packer = try Packer.packer_take(
@@ -287,9 +287,6 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
                 }
             } else .{ bytes, false };
 
-            if (status) |s|
-                s.add(io, bytes.len);
-
             const data_pkt = try std.fmt.bufPrint(
                 send_buffer,
                 "pack{c}{s}",
@@ -302,8 +299,10 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
                 },
             );
             try conn.send(data_pkt);
-            if (status) |s|
+            if (status) |s| {
+                s.add(io, bytes.len);
                 s.add_wire(data_pkt.len);
+            }
         },
     };
     const end_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}", .{proto.end});

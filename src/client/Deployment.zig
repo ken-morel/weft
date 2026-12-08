@@ -262,17 +262,23 @@ pub fn init(io: std.Io, config: Weft, targets: []Step) !@This() {
 }
 
 pub fn add_running(self: *@This(), alloc: std.mem.Allocator, step: Step) !void {
+    for (self.running) |s|
+        if (std.mem.eql(u8, s.remote, step.remote) and std.mem.eql(u8, s.pipeline, step.pipeline))
+            return;
     self.running = try alloc.realloc(self.running, self.running.len + 1);
     self.running[self.running.len - 1] = step;
 }
 
 pub fn remove_running(self: *@This(), gpa: std.mem.Allocator, remote: []const u8, pipeline: []const u8) void {
-    for (self.running, 0..) |s, idx|
+    var idx: usize = 0;
+    while (idx < self.running.len) {
+        const s = self.running[idx];
         if (std.mem.eql(u8, s.remote, remote) and std.mem.eql(u8, s.pipeline, pipeline)) {
             self.running[idx] = self.running[self.running.len - 1];
             self.running = gpa.realloc(self.running, self.running.len - 1) catch self.running[0 .. self.running.len - 1];
-            return;
-        };
+        } else
+            idx += 1;
+    }
 }
 
 pub fn add_artifact(self: *@This(), gpa: std.mem.Allocator, art: Artifact) !void {
