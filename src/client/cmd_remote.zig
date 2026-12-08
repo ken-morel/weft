@@ -182,7 +182,15 @@ pub fn install(
     if (daemon_res.stdout.len > 0)
         log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
 
-    return try register(gpa, io, installation, ssh_target, null, null);
+    register(
+        gpa,
+        io,
+        installation,
+        ssh_target,
+        null,
+        null,
+    ) catch |err|
+        log(.remote_install, .warn, "client registration step failed ({s}), continuing", .{@errorName(err)});
 }
 
 pub const MonitorFrom = union(enum) {
