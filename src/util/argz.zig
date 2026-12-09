@@ -212,7 +212,6 @@ fn cmdargs(comptime A: type, ara: std.mem.Allocator, io: ?std.Io, raw_args: []co
     defer args.deinit(ara);
 
     var obj: A = undefined;
-
     fields: inline for (S.field_names, S.field_types, S.field_attrs) |field_name, field_type, field_attrs|
         @field(obj, field_name) = value: {
             switch (@typeInfo(field_type)) {
@@ -295,16 +294,16 @@ pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val:
             ArgzParseError.InvalidArgument,
         inline .float => std.fmt.parseFloat(T, val) catch
             ArgzParseError.InvalidArgument,
-        inline .@"enum" => |E| inline for (E.fields) |field| {
-            if (flag_matches(field.name, val))
-                break :a @fromBackingInt(@intCast(field.value));
+        inline .@"enum" => |E| inline for (E.field_names, E.field_values) |field_name, field_value| {
+            if (flag_matches(field_name, val))
+                break :a @fromBackingInt(@intCast(field_value));
         } else ArgzParseError.InvalidArgument,
-        inline .@"union" => |U| inline for (U.fields) |field| {
-            if (std.mem.startsWith(u8, val, field.name ++ "="))
-                break @unionInit(
+        inline .@"union" => |U| inline for (U.field_names, U.field_types) |field_name, field_type| {
+            if (std.mem.startsWith(u8, val, field_name ++ "="))
+                break :a @unionInit(
                     T,
-                    field.name,
-                    try parse_value(field.type, alloc, io, val[field.name.len + 1 ..]),
+                    field_name,
+                    try parse_value(field_type, alloc, io, val[field_name.len + 1 ..]),
                 );
         } else ArgzParseError.InvalidArgument,
         else => @compileError("Unsupported type: " ++ @typeName(T)),
@@ -346,7 +345,7 @@ pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
                 if (is_hidden(T, field_name, field_type))
                     continue;
 
-                const desc = docs.docstring_arg(T, field_name) orelse docs.docstring(field_type) orelse "";
+                const desc = docs.docstring_arg(T, field_name) orelse (docs.docstring(field_type) orelse "");
                 out = out ++ "  " ++ docs.pad_right(field_name, 18);
                 if (desc.len > 0)
                     out = out ++ desc;

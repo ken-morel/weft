@@ -58,6 +58,7 @@ pub fn inc(self: *@This()) void {
 pub fn dec(self: *@This()) void {
     self.nonce.dec();
 }
+
 pub const magick: [4]u8 = "weft".*;
 
 pub const ClientHello = extern struct {
@@ -90,27 +91,4 @@ pub fn make_sign_data(challenge: *const [32]u8, server_temp_pub: *const [32]u8) 
     return out;
 }
 
-pub const Key = struct {
-    bytes: [32]u8,
-
-    pub fn zoton_deserialize_leaky(
-        ara: std.mem.Allocator,
-        ctx: zoton.Context,
-        node_idx: std.zig.Zoir.Node.Index,
-    ) zoton.Error!@This() {
-        const hex = try ctx.parse_leaky(ara, node_idx, []const u8);
-        var out: @This() = undefined;
-        if (hex.len != 64) {
-            ctx.log_err(node_idx, "client key must be 64 hex characters, found {d}", .{hex.len});
-            return error.LengthMismatch;
-        }
-        _ = std.fmt.hexToBytes(&out.bytes, hex) catch {
-            ctx.log_err(node_idx, "client key is not valid hex", .{});
-            return error.InvalidType;
-        };
-        return out;
-    }
-    pub fn zoton_serialize(self: @This(), out: *std.Io.Writer, _: usize) std.Io.Writer.Error!void {
-        try out.print("\"{X}\"", .{&self.bytes});
-    }
-};
+pub const Key = [32]u8;

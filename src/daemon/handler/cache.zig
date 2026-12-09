@@ -20,7 +20,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
     if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.name, false))
         return error.InvalidName;
     const perms = daemon.workspace_perms(client_key, req.id.workspace);
-    if (!perms.has_literal(.cache_pull) and !perms.has_literal(.cache_push))
+    if (!perms.has(.cache_pull) and !perms.has(.cache_push))
         return error.Unauthorized;
     log(.handle_cache_has, .debug, "has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
 

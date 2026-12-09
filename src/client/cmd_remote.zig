@@ -76,7 +76,7 @@ pub fn register(
         "/usr/local/bin/weft",
         "daemon",
         "client",
-        "register",
+        "add",
         client_name,
         pubkey_hex,
         "sudo",

@@ -18,6 +18,7 @@ const Remote = @import("client/Remote.zig");
 const Step = @import("client/Step.zig");
 const cmd_zoto = @import("cmd_zoto.zig");
 const clinternal = @import("daemon/clinternal.zig");
+const ClientManager = @import("daemon/ClientManager.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
 const log = @import("domain/log.zig").log;
@@ -42,61 +43,132 @@ const Argz = union(enum) {
     pub const doc =
         \\Weft, a deployment tool https://github.com/ken-morel/weft
     ;
+    pub const doc_do = "Run one or more pipeline targets in a new deployment";
+    pub const doc_env = "Run a shell or command in one or more pipeline or environment contexts";
+    pub const doc_resume = "Resume an interrupted or failed deployment";
 
     daemon: union(enum) {
-        const hidden = !include_daemon;
+        pub const hidden = !include_daemon;
         pub const doc = "Perform actions on the local daemon";
+        pub const doc_install = "Install the weft daemon locally (requires root)";
+        pub const doc_client = "Manage authorized daemon clients in /etc/weft/clients/";
         install: struct {
-            pub const doc = "Install the weft daemon locally, requires superuser priviledges";
-            pub const doc_template = "Containerization template: <isolate>[-<scale>] (e.g. kvm-small, lxc-large, vz-tiny)";
+            pub const doc =
+                \\Install the weft daemon locally (requires root).
+                \\Copies the binary to /usr/local/bin/weft, writes /etc/weft/weft.zon,
+                \\sets up /var/lib/weft/bin/, and configures the host init service.
+            ;
+            pub const doc_template = "Daemon template: <isolate>[-<scale>][-<port>] (isolates: kvm, lxc, vz; scales: atomic, tiny, small, large)";
             template: ?[]const u8 = null,
         },
         run: struct {
-            pub const doc = "Run the weft daemon, requires superuser priviledges";
+            pub const doc = "Run the weft daemon in the foreground (requires root)";
         },
         client: union(enum) {
-            pub const doc = "Manage authorized daemon clients in /etc/weft/clients.zoto";
-            register: struct {
-                pub const doc = "Register an authorized client";
+            pub const doc =
+                \\Manage authorized daemon clients in /etc/weft/clients/<name>/
+                \\
+                \\Directory layout per client:
+                \\  key                  64-char hex Ed25519 public key
+                \\  daemon/<perm>        empty marker files for daemon-wide permissions
+                \\  <pattern>/<perm>     empty marker files for workspace permissions
+                \\
+                \\Daemon permissions:
+                \\  monitor              stream host/system stats (weft remote monitor)
+                \\  workspace            full access to all non-system workspaces
+                \\  workspace_system     full access to all '@'-prefixed system workspaces
+                \\  templates: none, all, monitor, sudo (all daemon permissions)
+                \\
+                \\Workspace permissions:
+                \\  task_spawn           spawn pipeline tasks
+                \\  task_kill            terminate running tasks
+                \\  task_logs            stream task logs and poll status
+                \\  task_monitor         poll live task CPU/memory usage and limits
+                \\  artifact_push        upload source/output artifacts
+                \\  artifact_pull        download output artifacts
+                \\  cache_push           upload persistent workspace caches
+                \\  cache_pull           download persistent workspace caches
+                \\  create               allow creating a new workspace directory on first write
+                \\  templates: none, all, read (task_logs+task_monitor+artifact_pull+cache_pull),
+                \\             monitor (task_monitor), sudo (all workspace permissions)
+                \\
+                \\Permission specs support '+' and '-' modifiers (e.g. read+task_spawn, sudo-task_kill, +monitor).
+                \\
+                \\Workspace pattern syntax:
+                \\  Dot-separated segments: seg[.seg ...][.] where '_' matches any single segment
+                \\  and a trailing '.' matches any prefix. System workspaces start with '@' and are
+                \\  only matched by patterns starting with '@'.
+                \\  Examples:
+                \\    foo           matches 'foo'
+                \\    _             matches any single-segment workspace ('foo', 'bar')
+                \\    _.            matches any non-system workspace ('foo', 'foo.bar', ...)
+                \\    foo.          matches 'foo', 'foo.bar', 'foo.bar.baz'
+                \\    _.baz         matches 'foo.baz', 'bar.baz'
+                \\    @system._     matches '@system.foo'
+                \\
+                \\Examples:
+                \\  weft daemon client add john <64hex_pubkey> sudo
+                \\  weft daemon client add ci <64hex_pubkey> none myapp=read+task_spawn+artifact_push
+                \\  weft daemon client update name=john -daemon +monitor myapp.=read old.=
+                \\
+                \\Manual edits (run `weft daemon reload` afterwards):
+                \\  rm -r "$(weft daemon client path name=john)"                  delete client
+                \\  rm -r "$(weft daemon client path name=john)/daemon"           clear daemon permissions
+                \\  rm "$(weft daemon client path name=john)/myapp/task_kill"     remove one permission
+                \\  touch "$(weft daemon client path name=john)/myapp/task_spawn" add one permission
+            ;
+            pub const doc_add = "Register a new authorized client and reload the daemon";
+            pub const doc_update = "Update an existing client's name, key, or permissions";
+            pub const doc_path = "Print the directory path for a client under /etc/weft/clients/";
+            add: struct {
+                pub const doc =
+                    \\Register a new authorized client in /etc/weft/clients/<name>/ and reload the daemon.
+                    \\
+                    \\Daemon permissions: monitor, workspace, workspace_system (templates: none, all, monitor, sudo).
+                    \\Workspace permissions: task_spawn, task_kill, task_logs, task_monitor, artifact_push,
+                    \\artifact_pull, cache_push, cache_pull, create (templates: none, all, read, monitor, sudo).
+                ;
                 pub const doc_name = "Unique client name";
                 pub const doc_key = "Client Ed25519 public key (64 hex chars)";
-                pub const doc_daemon = "Daemon permission spec (default: none; e.g. sudo, monitor)";
+                pub const doc_daemon = "Daemon permission spec (e.g. none, monitor, sudo, workspace+monitor)";
+                pub const doc_workspaces = "Workspace permission specs as <pattern>=<perms> (e.g. myapp=read+task_spawn)";
 
                 name: []const u8,
                 key: []const u8,
                 daemon: []const u8 = "none",
+                workspaces: [][]const u8 = &.{},
             },
-            rule: struct {
-                pub const doc = "Set or update a workspace rule for a client (pass 'none' to remove)";
-                name: []const u8,
-                pattern: []const u8,
-                perms: []const u8,
-            },
-            set: struct {
-                pub const doc = "Update daemon permissions or expiry for a client";
-                name: []const u8,
+            update: struct {
+                pub const doc =
+                    \\Update an existing client's name, key, or permissions and reload the daemon.
+                    \\Permission specs support '+'/'-' modifiers against current permissions (e.g. -daemon +monitor, myapp=+task_kill).
+                    \\Pass '<pattern>=' with an empty value to remove a workspace pattern directory.
+                ;
+                pub const doc_id = "Client identifier: name=<name> or key=<64hex>";
+                pub const doc_workspace = "Workspace updates as <pattern>=<perms> (use '<pattern>=' to remove a pattern)";
+                pub const doc_daemon = "Daemon permission spec to apply (supports +perm / -perm modifiers)";
+                pub const doc_name = "Rename the client";
+                pub const doc_key = "Replace the client's Ed25519 public key (64 hex chars)";
+
+                id: ClientManager.ClientId,
+                workspace: [][]const u8 = &.{},
                 daemon: ?[]const u8 = null,
-                expires: ?i64 = null,
-                clear_expires: bool = false,
-            },
-            enable: struct {
-                pub const doc = "Re-enable a disabled client";
-                name: []const u8,
-            },
-            disable: struct {
-                pub const doc = "Disable a client without removing it";
-                name: []const u8,
-            },
-            delete: struct {
-                pub const doc = "Delete a client";
-                name: []const u8,
-            },
-            list: struct {
-                pub const doc = "List registered clients (or one client by name)";
                 name: ?[]const u8 = null,
+                key: ?[]const u8 = null,
+            },
+            path: struct {
+                pub const doc =
+                    \\Print the directory path for a client under /etc/weft/clients/.
+                    \\Useful for manual edits (rm -r, rm, touch) followed by `weft daemon reload`.
+                ;
+                pub const doc_id = "Client identifier: name=<name> or key=<64hex>";
+
+                id: ClientManager.ClientId,
             },
         },
-        reload: struct {},
+        reload: struct {
+            pub const doc = "Signal the running daemon over /run/weft/weft.pipe to reload /etc/weft/weft.zon and /etc/weft/clients/";
+        },
     },
 
     supervised: union(enum) {
@@ -106,7 +178,7 @@ const Argz = union(enum) {
         },
     },
     supervisor: union(enum) {
-        const hidden = true;
+        pub const hidden = true;
         supervise: struct {
             workspace: []const u8,
             pipeline: []const u8,
@@ -136,31 +208,40 @@ const Argz = union(enum) {
         pub const doc = "Validate weft.zon";
     },
     key: union(enum) {
-        pub const doc = "Perform operations with weft keys";
+        pub const doc = "Inspect or generate weft Ed25519 keys";
         @"pub": struct {
-            pub const doc = "Show the client's public key, or pass a file path to a seed key to show it's public key";
+            pub const doc = "Print the client's 64-char hex public key, or derive it from a 32-byte seed file";
+            pub const doc_path = "Optional path to a 32-byte seed key file, or '-' for stdin";
             path: ?[]const u8 = null,
         },
         priv: struct {
-            pub const doc = "Show the client's private key, or pass a file path to a seed to show it's private key";
+            pub const doc = "Print the client's hex private key, or derive it from a 32-byte seed file";
+            pub const doc_path = "Optional path to a 32-byte seed key file, or '-' for stdin";
             path: ?[]const u8 = null,
         },
 
         gen: struct {
-            pub const doc = "Generate a new valid weft Ed25519 seed";
+            pub const doc = "Generate a new random Ed25519 seed and print it as hex";
         },
     },
 
     do: struct {
-        pub const doc = "Start a deployment";
-        pub const doc_targets = "The different deployment targets";
+        pub const doc =
+            \\Run one or more pipeline targets in a new deployment.
+            \\Targets in the same stage run concurrently; separate stages with a standalone '-'.
+            \\Modes carry over to subsequent targets (e.g. `weft do prod:db.migrate db.server`).
+        ;
+        pub const doc_targets = "Targets as [mode:][remote.]pipeline; use standalone '-' as a stage barrier";
         pub const doc_follow = "Keep following logs for service tasks after they transition to serving";
 
         targets: [][]const u8 = &.{},
         follow: bool = false,
     },
     env: struct {
-        pub const doc = "Run a shell or command in one or more pipeline or environment contexts";
+        pub const doc =
+            \\Run a shell or command in one or more pipeline or environment contexts.
+            \\Provisions missing Nix packages via the local daemon and exports resolved env vars.
+        ;
         pub const doc_env = "Comma-separated pipeline or environment names, optionally prefixed with <mode>:";
         pub const doc_cmds = "Command and arguments to run (pass after '--' if passing flags; defaults to $SHELL)";
 
@@ -168,8 +249,11 @@ const Argz = union(enum) {
         cmds: [][]const u8 = &.{},
     },
     @"resume": struct {
-        pub const doc = "Resume an existing possibly failed deployment";
-        pub const doc_deployment = "The id of the deployment, or shortened id containing the last unique letters of the deployment id (defaults to latest)";
+        pub const doc =
+            \\Resume an interrupted or failed deployment from weft/do/.
+            \\Skips steps already marked done and retries failed or pending steps.
+        ;
+        pub const doc_deployment = "Deployment ID or unique suffix (min 2 chars; defaults to latest)";
 
         deployment: ?[]const u8 = null,
     },
@@ -216,24 +300,24 @@ const Argz = union(enum) {
         },
     },
     cache: union(enum) {
-        pub const doc = "Interact with workspace caches on a remote";
+        pub const doc = "Interact with persistent workspace caches on a remote";
         pull: struct {
-            const doc = "Pull one or more caches from a remote";
-            const doc_source = "The remote[.cache] to pull the cache from, not specifying a cache pulls all the caches";
+            pub const doc = "Pull one or more caches from a remote into weft/cache/";
+            pub const doc_source = "The remote[.cache] to pull from; omit .cache to pull all caches in weft.zon";
 
             source: []const u8,
         },
         push: struct {
-            const doc = "Push one or more caches from a remote";
-            const doc_source = "The remote[.cache] to load the cache from locally";
-            const doc_dest = "The remote[.cache] to push the cache to";
+            pub const doc = "Push one or more local caches from weft/cache/ to a remote";
+            pub const doc_source = "The local remote[.cache] to push from";
+            pub const doc_dest = "Optional destination remote[.cache] (defaults to source)";
 
             source: []const u8,
             dest: ?[]const u8 = null,
         },
         path: struct {
-            const doc = "Get the path where a cache would be stored";
-            const doc_source = "The remote[.cache] name, omit cache to output remote caches folder";
+            pub const doc = "Print the local path where a cache is stored";
+            pub const doc_source = "The remote[.cache] name; omit .cache to print the remote's cache directory";
 
             source: []const u8,
         },
@@ -252,10 +336,10 @@ const Argz = union(enum) {
             follow: bool = false,
         },
         kill: struct {
-            pub const doc = "Kill a deployment or a specific pipeline in a deployment";
-            pub const doc_step = "The target spec to kill can be <pipeline> or <remote>.<pipeline>";
+            pub const doc = "Kill a running task in a deployment";
+            pub const doc_step = "The target spec to kill: <pipeline> or <remote>.<pipeline>";
             pub const doc_deployment = "The deployment id (defaults to latest)";
-            pub const doc_workspace = "The workspace name(expects a project if not specified)";
+            pub const doc_workspace = "The workspace name (expects a project if not specified)";
 
             step: []const u8,
             deployment: ?[]const u8 = null,
@@ -295,9 +379,9 @@ const Argz = union(enum) {
         pub const doc = "Perform actions on a remote";
 
         register: struct {
-            pub const doc = "Register a client public key to the remote daemon over ssh";
+            pub const doc = "Register a client public key as a sudo client on a remote daemon over SSH";
             pub const doc_ssh = "The ssh address of the remote (e.g. user@host:22)";
-            pub const doc_pubkey = "Optional client public key (hex), defaults to local client key";
+            pub const doc_pubkey = "Optional client public key (64 hex chars), defaults to local client key";
             pub const doc_name = "Optional client name on the remote daemon";
 
             ssh: []const u8,
@@ -305,10 +389,9 @@ const Argz = union(enum) {
             name: ?[]const u8 = null,
         },
         install: struct {
-            pub const doc = "Install weft daemon on a remote via ssh and register the client";
+            pub const doc = "Install weft daemon on a remote via SSH and register the local client";
             pub const doc_ssh = "The ssh address of the remote (e.g. user@host:22)";
-            pub const doc_weft_addr = "The external weft address (host:port)";
-            pub const doc_extra = "Extra arguments to pass to the install command";
+            pub const doc_extra = "Extra arguments passed to `weft daemon install` on the remote (e.g. kvm-small)";
 
             ssh: []const u8,
             extra: [][]const u8 = &.{},
@@ -328,14 +411,16 @@ const Argz = union(enum) {
     },
 
     nix: union(enum) {
-        pub const doc = "Perform nix operations";
+        pub const doc = "Query Nix packages and store metadata";
         search: struct {
-            pub const doc = "Search for a nix package";
+            pub const doc = "Search for a nix package via the Devbox index";
+            pub const doc_query = "Package search query";
 
             query: []const u8,
         },
         query: struct {
-            pub const doc = "Query releases information about a specific package";
+            pub const doc = "List available versions and store identifiers for a package";
+            pub const doc_name = "Exact package name";
 
             name: []const u8,
         },
@@ -383,13 +468,13 @@ const Argz = union(enum) {
 pub fn main(minimal: std.process.Init.Minimal) !void {
     // make sure client connection subprocesses get killed
     // also affects the daemon though, duh
-    // _ = std.os.linux.prctl(
-    //     @backingInt(std.os.linux.PR.SET_PDEATHSIG),
-    //     @backingInt(std.os.linux.SIG.TERM),
-    //     0,
-    //     0,
-    //     0,
-    // );
+    _ = std.os.linux.prctl(
+        @backingInt(std.os.linux.PR.SET_PDEATHSIG),
+        @backingInt(std.os.linux.SIG.TERM),
+        0,
+        0,
+        0,
+    );
 
     var allocator = switch (builtin.mode) {
         inline .debug, .safe => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
@@ -456,67 +541,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 return daemon.run();
             },
             .client => |c| switch (c) {
-                .register => |r| {
-                    if (r.key.len != 64) {
-                        log(.default, .err, "Invalid client public key length: expected 64 hex chars, got {d}", .{r.key.len});
-                        return error.InvalidKey;
-                    }
-                    var key_bytes: [32]u8 = undefined;
-                    _ = std.fmt.hexToBytes(&key_bytes, r.key) catch |err| {
-                        log(.default, .err, "Invalid client public key: {any}", .{err});
-                        return err;
-                    };
-                    const daemon_perms = try DaemonInstall.DaemonPermissions.parse(r.daemon);
-                    try DaemonInstall.add_client(gpa, io, .{
-                        .name = r.name,
-                        .key = .{ .bytes = key_bytes },
-                        .daemon = daemon_perms,
-                    });
-                    clinternal.reload(io);
-                },
-                .rule => |a| {
-                    try DaemonInstall.set_workspace_rule(gpa, io, a.name, a.pattern, a.perms);
-                    clinternal.reload(io);
-                },
-                .set => |s| {
-                    const expires: ?std.Io.Timestamp = if (s.expires) |sec|
-                        .{ .nanoseconds = @as(i96, sec) * std.time.ns_per_s }
-                    else
-                        null;
-                    try DaemonInstall.set_client_opts(gpa, io, s.name, s.daemon, expires, s.clear_expires);
-                    clinternal.reload(io);
-                },
-                .enable => |e| {
-                    try DaemonInstall.set_client_disabled(gpa, io, e.name, false);
-                    clinternal.reload(io);
-                },
-                .disable => |dis| {
-                    try DaemonInstall.set_client_disabled(gpa, io, dis.name, true);
-                    clinternal.reload(io);
-                },
-                .delete => |del| {
-                    try DaemonInstall.remove_client(gpa, io, del.name);
-                    clinternal.reload(io);
-                },
-                .list => |l| {
-                    const clients = try DaemonInstall.read_clients_leaky(alloc, io);
-                    for (clients.items) |cl| {
-                        if (l.name) |filter|
-                            if (!std.mem.eql(u8, cl.name, filter))
-                                continue;
-                        const status = if (cl.disabled)
-                            "disabled"
-                        else
-                            "active";
-                        term.println("{s} [{s}] key={X} daemon={f}", .{
-                            cl.name,
-                            status,
-                            &cl.key.bytes,
-                            cl.daemon,
-                        });
-                        for (cl.workspaces) |rule|
-                            term.println("  {s}: {f}", .{ rule.pattern, rule.permissions });
-                    }
+                .add => |a| try ClientManager.add(gpa, io, a.name, a.key, a.daemon, a.workspaces),
+                .update => |u| try ClientManager.update(gpa, io, u.id, u.name, u.key, u.daemon, u.workspace),
+                .path => |p| {
+                    const cpath = try ClientManager.client_path(gpa, io, p.id);
+                    defer gpa.free(cpath);
+                    term.println("{s}", .{cpath});
                 },
             },
             .reload => {
@@ -971,9 +1001,30 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
         },
         .zoto => |z| switch (z) {
-            .decode => |d| try cmd_zoto.run_decode(gpa, io, d.file, d.out, if (d.json) .json else .zoton),
-            .encode => |e| try cmd_zoto.run_encode(gpa, io, e.file, e.out, e.type, e.header),
-            .edit => |e| try cmd_zoto.run_edit(gpa, io, e.file, &environ_map),
+            .decode => |d| try cmd_zoto.run_decode(
+                gpa,
+                io,
+                d.file,
+                d.out,
+                if (d.json)
+                    .json
+                else
+                    .zoton,
+            ),
+            .encode => |e| try cmd_zoto.run_encode(
+                gpa,
+                io,
+                e.file,
+                e.out,
+                e.type,
+                e.header,
+            ),
+            .edit => |e| try cmd_zoto.run_edit(
+                gpa,
+                io,
+                e.file,
+                &environ_map,
+            ),
         },
         .argz_help => |cmd| cmd.handle(),
         .nop => {},

@@ -23,7 +23,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build", .module = options.createModule() },
         },
     });
-
     const build_fast_but_big = optimize == .debug;
 
     const exe = b.addExecutable(.{

@@ -5,21 +5,21 @@
 - **`weft key` Subcommands**:
   - Turned `weft key` into a subcommand group: `weft key pub [path]` (public key, formerly plain `weft key`), `weft key priv [path]` (private key), and `weft key gen` (generate a new Ed25519 seed). `path` may be a seed key file or `-` for `stdin`.
   - Added `Identity.private_key()` and `private_length` in `src/wire/Identity.zig`, and an optional `-Dllvm` build flag in `build.zig`.
-- **Capability-Based Client Authorization (`/etc/weft/clients.zoto`)**:
-  - Replaced `/etc/weft/keys` with a binary ZOTO client store at `/etc/weft/clients.zoto` (`0644`, root-owned, inspectable and editable via `weft zoto decode` / `weft zoto edit /etc/weft/clients.zoto`).
-  - Added `Compermit` (`src/util/compermit.zig`) bitpack permission sets with built-in templates and `+`/`-` spec modifiers (`read+task_spawn`, `sudo-task_kill`, `+task_kill`, `-artifact_push`):
-    - **Workspace permissions**: `task_spawn`, `task_kill`, `task_logs`, `task_monitor`, `artifact_push`, `artifact_pull`, `cache_push`, `cache_pull`, `workspace_create` (templates: `none`, `all`, `read`, `ci`, `deploy`, `sudo`).
-    - **Daemon permissions**: `system_monitor`, `workspace_create`, `workspace_all`, `workspace_system` (templates: `none`, `all`, `monitor`, `sudo`).
-  - Added ordered glob-matched `WorkspaceRule` entries per client with `@`-workspace isolation (wildcards like `*` never match `@`-prefixed system workspaces unless the rule pattern itself starts with `@`).
-  - Added `disabled` and `expires` support on clients, live per-request permission checks on `Daemon` (so revocations and reloads take effect immediately on open connections), and atomic arena-swapped reload of both `/etc/weft/weft.zon` and `/etc/weft/clients.zoto`.
+- **Directory-Based Capability Authorization (`/etc/weft/clients/`)**:
+  - Replaced `/etc/weft/keys` (and `/etc/weft/clients.zoto`) with a filesystem-backed client store under `/etc/weft/clients/<name>/` (`key`, `daemon/<perm>`, and `<workspace_pattern>/<perm>` empty marker files), managed by `ClientManager` (`src/daemon/ClientManager.zig`).
+  - Added `Compermit` (`src/util/compermit.zig`) bitpack permission sets with directory serialization (`read_dir` / `write_dir`), built-in templates, and `+`/`-` spec modifiers (`read+task_spawn`, `sudo-task_kill`, `+monitor`, `-cache_push`):
+    - **Workspace permissions (`Workspace.Permissions`)**: `task_spawn`, `task_kill`, `task_logs`, `task_monitor`, `artifact_push`, `artifact_pull`, `cache_push`, `cache_pull`, `create` (templates: `none`, `all`, `read`, `monitor`, `sudo`).
+    - **Daemon permissions (`Daemon.Permissions`)**: `monitor`, `workspace`, `workspace_system` (templates: `none`, `all`, `monitor`, `sudo`).
+  - Added dot-separated workspace pattern matching (`Workspace.pattern_matches` with `_` single-segment wildcard, trailing `.` prefix match, and `@`-prefixed system workspace isolation).
+  - Added `RwLock`-guarded live per-request permission checks on `Daemon` (so reloads take effect immediately on open connections) and atomic arena-swapped reload of `/etc/weft/weft.zon` and `/etc/weft/clients/`.
   - Added strict identifier and relative-path validation across daemon handlers (`task`, `artifact`, `cache`) and `spec.tune.io.mount` / `spec.keep` to prevent path traversal and mount escapes.
 - **Source Artifact Prefix (`@`)**:
   - Changed source artifact references from `-<source>` to `@<source>` (`@src`, `@backend`, etc.) in `weft.zon` and `/in/@<source>` inside task sandboxes.
 - **Daemon Client CLI, GitHub Action & Install**:
-  - Replaced `weft daemon register` with `weft daemon client` subcommands: `register`, `rule`, `set`, `enable`, `disable`, `delete`, and `list` (mutating commands automatically signal `weft daemon reload`).
-  - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client register <name> <pubkey> sudo`.
-  - Updated `action.yml` for v0.3.0 (`client.zon`, `weft daemon client register`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
-  - Added `zoto.deserialize_versioned_leaky` for forward-upgrading historical `.zoto` schemas by typehash, and compact `@backingInt` serialization for `.@"bitpack"` structs in `zoto.zig`.
+  - Replaced `weft daemon register` with `weft daemon client` subcommands: `add`, `update`, and `path` (mutating commands automatically signal `weft daemon reload`; clients and individual permissions can also be removed or toggled directly via `rm -r "$(weft daemon client path ...)"`, `rm`, or `touch`, followed by `weft daemon reload`).
+  - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client add <name> <pubkey> sudo`.
+  - Updated `action.yml` for v0.3.0 (`client.zon`, `weft daemon client add`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
+  - Improved CLI command help messages in `src/main.zig` (including full daemon/workspace permission documentation and fixing non-`pub` `weft cache` docstrings).
 - **Service Lifecycle (`.service` / `.serving`), Supervisor Socket & Task CLI**:
   - Added `.service` pipeline configuration (`after: ?u32 = 15`, `siblings: enum { start, ready } = .start`) and `Task.Status.serving` so long-running services unblock `weft do` and `weft task spawn` once ready unless `--follow` is passed.
   - Added a per-task Unix domain socket (`$WEFT_SUPERVISOR_SOCK` / `/run/weft/supervisor.sock`), `weft supervised ready`, and read-only bind-mounting of `/proc/self/exe` at `/usr/local/bin/weft` inside isolated tasks.

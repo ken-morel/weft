@@ -14,8 +14,17 @@ pub const weft_nix = weft_lib ++ "nix/";
 
 pub const weft_pid = weft_run ++ "pid";
 
-pub const weft_config_clients = weft_config ++ "clients.zoto";
 pub const weft_config_file = weft_config ++ "weft.zon";
+
+pub const weft_config_clients = weft_config ++ "clients/";
+/// {client}
+pub const weft_config_client = weft_config_clients ++ "{s}/";
+/// {client}
+pub const weft_config_client_key = weft_config_client ++ "key";
+/// {client}
+pub const weft_config_client_daemon = weft_config_client ++ "daemon/";
+/// {client} {workspace}
+pub const weft_config_client_workspace = weft_config_client ++ "{s}/";
 
 /// UID monilithic counter, and lock.
 pub const weft_workspace_uid = weft_workspace ++ "uid";
@@ -93,6 +102,7 @@ pub fn ensure_dirs(io: std.Io) !void {
     const sys_paths = [_][]const u8{
         weft_lib,
         weft_config,
+        weft_config_clients,
         weft_run,
         weft_workspace,
         weft_active,

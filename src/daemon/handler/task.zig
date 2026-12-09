@@ -35,9 +35,9 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             return error.InvalidName;
 
         const perms = daemon.workspace_perms(client_key, id.workspace);
-        const can_logs = perms.has_literal(.task_logs);
-        const can_monitor = perms.has_literal(.task_monitor);
-        const can_spawn = perms.has_literal(.task_spawn);
+        const can_logs = perms.has(.task_logs);
+        const can_monitor = perms.has(.task_monitor);
+        const can_spawn = perms.has(.task_spawn);
         if (!can_logs and !can_monitor and !can_spawn)
             return error.Unauthorized;
         if (req.logs_offset != null and !can_logs)

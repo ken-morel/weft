@@ -145,8 +145,8 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             },
             .system_stats => {
                 const req = try conn.recv_object_buf(response_buf, proto.system.stats.Req);
-                if (!daemon.can_daemon(client_key, .system_monitor)) {
-                    log(.client_server, .warn, "rejecting system_stats: client lacks system_monitor permission", .{});
+                if (!daemon.can_daemon(client_key, .monitor)) {
+                    log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
                 try daemon.stats_server.add_listener(stream, req.from);
