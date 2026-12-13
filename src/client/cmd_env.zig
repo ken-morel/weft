@@ -52,7 +52,7 @@ fn ensure_packages(
 
     const dep_id: Deployment.Id = try .now(io);
     const task_id: Task.Id = .{
-        .workspace = "weft",
+        .workspace = "@weft",
         .deployment = dep_id,
         .pipeline = name,
     };
@@ -79,7 +79,6 @@ fn ensure_packages(
         .pkgs = pkgs,
         .mode = mode,
         .tune = .{},
-        .retention = config.retention,
     };
 
     var depl_buf = dep_id.to_string();

@@ -5,11 +5,14 @@ const proto = @import("../domain/proto.zig");
 const Monitor = @import("../util/Monitor.zig");
 const zoto = @import("../util/zoto.zig");
 const Connection = @import("../wire/Connection.zig");
+const Crypt = @import("../wire/Crypt.zig");
+const ClientManager = @import("ClientManager.zig");
 
 const StatsServer = @This();
 pub const history_capacity: usize = 1000;
 
 const Listener = struct {
+    key: Crypt.Key,
     last: std.Io.Timestamp,
     stream: std.Io.net.Stream,
 };
@@ -81,7 +84,7 @@ pub fn iterator(self: *const @This()) StatsIterator {
     return StatsIterator.init(self);
 }
 
-pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io.Timestamp) !void {
+pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, key: Crypt.Key, timestamp: std.Io.Timestamp) !void {
     try self.lock.lock(self.io);
     defer self.lock.unlock(self.io);
 
@@ -138,14 +141,15 @@ pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, timestamp: std.Io
     }
 
     try self.listeners.append(self.gpa, .{
+        .key = key,
         .last = last_time,
         .stream = stream,
     });
 }
 
-pub fn run(self: *@This()) error{Canceled}!void {
+pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
     while (true) {
-        self._run() catch |err| {
+        self._run(clients) catch |err| {
             if (err == error.Canceled)
                 return error.Canceled
             else {
@@ -157,7 +161,7 @@ pub fn run(self: *@This()) error{Canceled}!void {
     }
 }
 
-fn _run(self: *@This()) !void {
+fn _run(self: *@This(), clients: *ClientManager) !void {
     log(.stats_server, .info, "started background sampling loop", .{});
     const buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
     defer self.gpa.free(buffer);
@@ -182,6 +186,19 @@ fn _run(self: *@This()) !void {
             var idx: usize = 0;
             while (idx < self.listeners.items.len) {
                 const listener = &self.listeners.items[idx];
+
+                const authorized = authorized: {
+                    const client = (clients.lock_client_by_key(self.io, listener.key, true) catch break :authorized false) orelse
+                        break :authorized false;
+                    defer clients.release_client(self.io);
+                    break :authorized client.daemon.has(.monitor);
+                };
+                if (!authorized) {
+                    log(.stats_server, .info, "listener lost monitor permission, disconnecting", .{});
+                    listener.stream.close(self.io);
+                    _ = self.listeners.swapRemove(idx);
+                    continue;
+                }
 
                 if (serialized_len == 0) {
                     var writer: std.Io.Writer = .fixed(buffer);

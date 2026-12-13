@@ -213,7 +213,7 @@ fn prune_artifact(
         };
 }
 
-fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
+fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention: DaemonInstall.Retention) !void {
     const cwd: std.Io.Dir = .cwd();
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -222,8 +222,8 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
     const task: Task = .{ .id = spec.id };
 
     prune_tasks: {
-        const keep_count: usize = if (spec.retention.archive > 0)
-            spec.retention.archive - 1
+        const keep_count: usize = if (retention.archive > 0)
+            retention.archive - 1
         else
             0;
         const task_path = try gpa.print(paths.task, task.id.wpd());
@@ -274,7 +274,7 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec) !void {
             };
     }
 
-    const keep_artifacts: usize = spec.retention.artifacts -| 1;
+    const keep_artifacts: usize = retention.artifacts -| 1;
     const active_deps = collect_active_deployments(gpa, alloc, io, cwd, spec.id.workspace);
 
     for (spec.outputs) |output|
@@ -293,6 +293,10 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     const spec = (try conn.recv_object(alloc, proto.task.spawn.Req)).spec;
 
     try daemon.ensure_workspace_write(client_key, spec.id.workspace, .task_spawn);
+    if (spec.sibling.then == .kill and !daemon.can_workspace(client_key, spec.id.workspace, .task_kill))
+        return error.Unauthorized;
+    if (spec.restartable and !daemon.can_workspace(client_key, spec.id.workspace, .task_restart))
+        return error.Unauthorized;
     if (!domain.is_valid_name(spec.id.pipeline, false))
         return error.InvalidName;
     for (spec.inputs) |inp|
@@ -310,15 +314,22 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     for (spec.tune.io.mount) |m| {
         if (!domain.is_safe_rel_path(m.@"0"))
             return error.InvalidPath;
-        if (m.@"1" != .tmpfs and !domain.is_safe_rel_path(m.@"2"))
-            return error.InvalidPath;
+        if (m.@"1" != .tmpfs) {
+            if (std.fs.path.isAbsolute(m.@"2")) {
+                if (!domain.is_safe_abs_path(m.@"2"))
+                    return error.InvalidPath;
+                if (!daemon.can_daemon(client_key, .host_mount))
+                    return error.Unauthorized;
+            } else if (!domain.is_safe_rel_path(m.@"2"))
+                return error.InvalidPath;
+        }
     }
 
     const task: Task = .{ .id = spec.id };
 
     log(.handle_task_spawn, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
 
-    try apply_retention(gpa, daemon.io, spec);
+    try apply_retention(gpa, daemon.io, spec, daemon.config.retention);
 
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);

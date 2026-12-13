@@ -149,7 +149,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                     log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
-                try daemon.stats_server.add_listener(stream, req.from);
+                try daemon.stats_server.add_listener(stream, client_key, req.from);
                 return error.ReAssigned;
             },
             .task_kill => {

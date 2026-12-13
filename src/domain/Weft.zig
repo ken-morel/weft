@@ -8,11 +8,6 @@ pub const Keep = struct {
     []const u8,
 };
 
-pub const Retention = struct {
-    artifacts: u32,
-    archive: u32,
-};
-
 pub const Pipeline = struct {
     const Input = []const u8;
     const Output = []const u8;
@@ -88,7 +83,6 @@ pub const Pipeline = struct {
     timeout: ?u32 = null,
     retries: u16 = 10,
     restart: bool = false,
-    retention: ?Retention = null,
 
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
@@ -150,10 +144,6 @@ sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
 pipelines: zoton.NamedMap(.name, Pipeline) = .{},
 remotes: zoton.NamedMap(.name, Remote) = .{
     .items = &.{.{ .name = "local", .groups = "local" }},
-},
-retention: Retention = .{
-    .archive = 10,
-    .artifacts = 2,
 },
 
 pub fn get_pipeline(self: @This(), name: []const u8) ?*const Pipeline {

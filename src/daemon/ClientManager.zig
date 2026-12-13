@@ -306,7 +306,7 @@ pub fn add(
             Workspace.Permissions.none.apply(
                 spec,
             ) catch |err| {
-                log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, monitor, sudo)", .{
+                log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, deploy, monitor, sudo)", .{
                     spec,
                     comptime format_field_names(Workspace.Permissions.field_names),
                 });
@@ -491,7 +491,7 @@ pub fn update(
         const next = current.apply(
             spec,
         ) catch |err| {
-            log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, monitor, sudo)", .{
+            log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, deploy, monitor, sudo)", .{
                 spec,
                 comptime format_field_names(Workspace.Permissions.field_names),
             });

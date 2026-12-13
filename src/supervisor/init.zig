@@ -292,7 +292,10 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                 const target_nul = try balloc.dupeSentinel(u8, target, 0);
                 switch (mode) {
                     .read, .read_write => {
-                        const source_host = try balloc.printSentinel("{s}/{s}", .{ host_cwd, source }, 0);
+                        const source_host = if (std.fs.path.isAbsolute(source))
+                            try balloc.dupeSentinel(u8, source, 0)
+                        else
+                            try balloc.printSentinel("{s}/{s}", .{ host_cwd, source }, 0);
                         if (cwd.openDir(io, source_host, .{})) |d| {
                             d.close(io);
                             rootfs_dir.createDirPath(io, target) catch {};

@@ -132,6 +132,7 @@ pub const Permissions = Compermit(enum(u16) {
     task_kill,
     task_logs,
     task_monitor,
+    task_restart,
 
     artifact_push,
     artifact_pull,
@@ -142,6 +143,7 @@ pub const Permissions = Compermit(enum(u16) {
     create,
 }, struct {
     pub const read = &.{ .task_logs, .task_monitor, .artifact_pull, .cache_pull };
+    pub const deploy = &.{ .task_spawn, .task_logs, .task_monitor, .task_restart, .artifact_push, .artifact_pull, .cache_push, .cache_pull };
     pub const monitor = &.{.task_monitor};
 }, struct {
     pub const sudo = &.{};

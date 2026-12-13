@@ -526,8 +526,7 @@ pub const Spec = struct {
     service: ?Weft.Pipeline.Service = null,
     tune: Tune,
     mode: []const u8,
-    restartable: bool = true,
-    retention: Weft.Retention,
+    restartable: bool = false,
 
     pub const Env = struct {
         vars: []const struct { []const u8, []const u8 } = &.{},
@@ -685,7 +684,6 @@ pub const Spec = struct {
             .tune = pipeline.tune,
             .mode = mode,
             .restartable = pipeline.restart,
-            .retention = pipeline.retention orelse config.retention,
         };
     }
 };

@@ -335,7 +335,7 @@ pub fn run(self: *@This()) !void {
     var group: std.Io.Group = .init;
 
     _ = try spawn(self.io, run_client_server, .{self}, .{ .group = &group });
-    _ = try spawn(self.io, StatsServer.run, .{&self.stats_server}, .{ .group = &group });
+    _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
     _ = try spawn(self.io, run_system_server, .{self}, .{ .group = &group });
 
     log(.daemon, .info, "starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
@@ -411,6 +411,8 @@ pub const Permissions = Compermit(enum(u8) {
     workspace,
     /// Full access to every system workspace
     workspace_system,
+    /// Allow mounting arbitrary host paths via tune.io.mount
+    host_mount,
 }, struct {
     pub const monitor = &.{.monitor};
 }, struct {

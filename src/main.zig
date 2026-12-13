@@ -105,19 +105,22 @@ const Argz = union(enum) {
                 \\  monitor              stream host/system stats (weft remote monitor)
                 \\  workspace            full access to all non-system workspaces
                 \\  workspace_system     full access to all '@'-prefixed system workspaces
+                \\  host_mount           allow mounting arbitrary host paths via tune.io.mount
                 \\  templates: none, all, monitor, sudo (all daemon permissions)
                 \\
                 \\Workspace permissions:
                 \\  task_spawn           spawn pipeline tasks
-                \\  task_kill            terminate running tasks
+                \\  task_kill            terminate running tasks (and spawn tasks with sibling.then = .kill)
                 \\  task_logs            stream task logs and poll status
                 \\  task_monitor         poll live task CPU/memory usage and limits
+                \\  task_restart         spawn tasks with restart = true (daemon startup respawn)
                 \\  artifact_push        upload source/output artifacts
                 \\  artifact_pull        download output artifacts
                 \\  cache_push           upload persistent workspace caches
                 \\  cache_pull           download persistent workspace caches
                 \\  create               allow creating a new workspace directory on first write
                 \\  templates: none, all, read (task_logs+task_monitor+artifact_pull+cache_pull),
+                \\             deploy (read+task_spawn+task_restart+artifact_push+cache_push),
                 \\             monitor (task_monitor), sudo (all workspace permissions)
                 \\
                 \\Permission specs support '+' and '-' modifiers (e.g. read+task_spawn, sudo-task_kill, +monitor).
@@ -152,9 +155,9 @@ const Argz = union(enum) {
                 pub const doc =
                     \\Register a new authorized client in /etc/weft/clients/<name>/ and reload the daemon.
                     \\
-                    \\Daemon permissions: monitor, workspace, workspace_system (templates: none, all, monitor, sudo).
-                    \\Workspace permissions: task_spawn, task_kill, task_logs, task_monitor, artifact_push,
-                    \\artifact_pull, cache_push, cache_pull, create (templates: none, all, read, monitor, sudo).
+                    \\Daemon permissions: monitor, workspace, workspace_system, host_mount (templates: none, all, monitor, sudo).
+                    \\Workspace permissions: task_spawn, task_kill, task_logs, task_monitor, task_restart,
+                    \\artifact_push, artifact_pull, cache_push, cache_pull, create (templates: none, all, read, deploy, monitor, sudo).
                 ;
                 pub const doc_name = "Unique client name";
                 pub const doc_key = "Client Ed25519 public key (64 hex chars)";

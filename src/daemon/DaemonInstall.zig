@@ -56,10 +56,16 @@ pub const Scale = struct {
     pub const default = template("small") orelse unreachable;
 };
 
+pub const Retention = struct {
+    artifacts: u32 = 2,
+    archive: u32 = 10,
+};
+
 pub const Config = struct {
     port: u16 = 9338,
     isolate: Isolate = .default,
     scale: Scale = .default,
+    retention: Retention = .{},
 
     pub fn from_template(spec: ?[]const u8) !@This() {
         var cfg: @This() = .{};

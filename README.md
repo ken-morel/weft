@@ -539,7 +539,7 @@ Manages authorized clients stored as directories under `/etc/weft/clients/<name>
 sudo weft daemon client add john <64hex_pubkey> sudo
 
 # Add a scoped CI client for workspace 'myapp'
-sudo weft daemon client add ci <64hex_pubkey> none myapp=read+task_spawn+artifact_push+cache_push
+sudo weft daemon client add ci <64hex_pubkey> none myapp=deploy
 
 # Grant host monitoring and remove task_kill on 'myapp' for an existing client
 sudo weft daemon client update name=ci -daemon +monitor myapp=-task_kill
@@ -725,10 +725,6 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
 struct {
     workspace: []const u8,                                        // required
     modes: []const []const u8 = &.{"default"},
-    retention: struct { artifacts: u32, archive: u32 } = .{
-        .artifacts = 2,
-        .archive = 10,
-    },
     sources: Map([]const u8) = .{ .src = ".\n!/weft" },
     environments: Map(Env) = .{},
     pipelines: Map(Pipeline) = .{},
@@ -744,7 +740,6 @@ struct {
 .{
     .workspace = "acme.myapp",
     .modes = .{ "default", "prod" },
-    .retention = .{ .archive = 10, .artifacts = 2 },
     .sources = .{
         .api = "api/",
         .web =
@@ -796,7 +791,6 @@ struct {
 
 - **`workspace`** (required): Project identifier used by remote daemons to namespace state under `/var/lib/weft/workspace/<workspace>/` and match client authorization patterns. Consists of dot-separated segments (`seg[.seg ...]`) of ASCII alphanumeric characters, `_`, or `-` (no bare `_` segment). Leading `@` is reserved for system workspaces.
 - **`modes`**: Valid execution modes accepted in `<mode>:<remote>.<pipeline>` CLI targets and `<mode>:<item>` conditional configuration entries.
-- **`retention`**: Default number of recent deployments for which a remote daemon retains harvested output directories (`artifacts`) and task status/log records (`archive`). Enforced automatically whenever a new task is spawned.
 - **`sources`**: Named source directories packaged by `weft do`. Defaults to `.{ .src = ".\n!/weft" }`.
 - **`environments`**: Reusable package and variable bundles referenced from `.env.uses` or `weft env`.
 - **`pipelines`**: Task definitions keyed by pipeline name.
@@ -861,7 +855,6 @@ struct {
     timeout: ?u32 = null,
     retries: u16 = 10,
     restart: bool = false,
-    retention: ?struct { artifacts: u32, archive: u32 } = null,
 }
 ```
 
@@ -1012,12 +1005,11 @@ struct {
 },
 ```
 
-#### `.timeout`, `.retries`, `.restart`, `.retention`
+#### `.timeout`, `.retries`, `.restart`
 
 - `timeout` (`?u32`, default `null`): Global lifetime limit in seconds across both `.running` and `.serving`. On expiration, the supervisor terminates the task and marks it `.failed`.
 - `retries` (`u16`, default `10`): Automatic retry attempts on failure during `weft do` / `weft resume`.
-- `restart` (`bool`, default `false`): When `true`, the daemon automatically respawns the task on startup if its symlink in `/var/lib/weft/active/` existed prior to a reboot or daemon restart.
-- `retention` (`?Retention`, default `null`): Per-pipeline override for the workspace `Retention` policy.
+- `restart` (`bool`, default `false`): When `true`, the daemon automatically respawns the task on startup if its symlink in `/var/lib/weft/active/` existed prior to a reboot or daemon restart (requires `task_restart` workspace permission).
 
 ---
 
@@ -1078,8 +1070,14 @@ struct {
     port: u16 = 9338,
     isolate: Isolate = .kvm,
     scale: Scale = .small,
+    retention: struct {
+        artifacts: u32 = 2,
+        archive: u32 = 10,
+    } = .{},
 }
 ```
+
+- `retention`: Number of recent deployments for which the daemon retains harvested output directories (`artifacts`, default `2`) and task status/log records (`archive`, default `10`) per workspace. Enforced automatically whenever a new task is spawned.
 
 #### Isolation Profiles (`Isolate`)
 
@@ -1120,16 +1118,17 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
 ```
 
 - **Daemon permissions** (`daemon/`):
-  - `monitor` — stream host/system metrics (`weft remote monitor`)
+  - `monitor` — stream host/system metrics (`weft remote monitor`); checked live on every stats tick so revoking disconnects open streams
   - `workspace` — full access to all non-`@` workspaces
-  - `workspace_system` — full access to all `@`-prefixed system workspaces
+  - `workspace_system` — full access to all `@`-prefixed system workspaces (e.g. `@weft`, used by `weft env` for Nix provisioning)
+  - `host_mount` — allow mounting arbitrary absolute host paths via `tune.io.mount`
   - Templates: `none`, `all`, `monitor`, `sudo` (enables all daemon permissions)
 - **Workspace permissions** (`<pattern>/`):
-  - `task_spawn`, `task_kill`, `task_logs`, `task_monitor`
+  - `task_spawn`, `task_kill` (also required to spawn tasks with `.sibling.then = .kill`), `task_logs`, `task_monitor`, `task_restart` (required to spawn tasks with `.restart = true`)
   - `artifact_push`, `artifact_pull`
   - `cache_push`, `cache_pull`
   - `create` — allow creating a new workspace directory on first write
-  - Templates: `none`, `all`, `read` (`task_logs+task_monitor+artifact_pull+cache_pull`), `monitor` (`task_monitor`), `sudo` (enables all workspace permissions)
+  - Templates: `none`, `all`, `read` (`task_logs+task_monitor+artifact_pull+cache_pull`), `deploy` (`read+task_spawn+task_restart+artifact_push+cache_push`), `monitor` (`task_monitor`), `sudo` (enables all workspace permissions)
 - **Modifiers**: Permission specs in `add` and `update` support `+` and `-` modifiers (e.g. `read+task_spawn`, `sudo-task_kill`, `+monitor`, `-cache_push`).
 - **Workspace pattern syntax**: Dot-separated segments `seg[.seg ...][.]` where `_` matches any single segment and a trailing `.` matches any prefix:
   - `myapp` — matches only `myapp`
@@ -1210,7 +1209,7 @@ jobs:
 1. Generate a dedicated CI client seed key (`weft key gen`), store it in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key pub <seed_file>`.
 2. Register the CI key on the target daemon with minimal workspace permissions:
    ```sh
-   sudo weft daemon client add ci <64hex_pubkey> none myapp=read+task_spawn+artifact_push+cache_push
+   sudo weft daemon client add ci <64hex_pubkey> none myapp=deploy
    ```
 3. Configure the workflow step without `daemon` (client-only):
    ```yaml

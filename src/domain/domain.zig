@@ -38,6 +38,16 @@ pub fn is_safe_rel_path(path: []const u8) bool {
     } else true;
 }
 
+pub fn is_safe_abs_path(path: []const u8) bool {
+    if (path.len == 0 or path[0] != '/')
+        return false;
+    var iter = std.mem.splitScalar(u8, path, '/');
+    return while (iter.next()) |part| {
+        if (std.mem.eql(u8, part, "..") or std.mem.indexOfScalar(u8, part, 0) != null)
+            break false;
+    } else true;
+}
+
 pub fn write_file_atomic(
     io: std.Io,
     dir: std.Io.Dir,
