@@ -1225,12 +1225,12 @@ jobs:
 
 | Input | Description |
 | :--- | :--- |
-| `version` | Release tag or `nightly` (default: `nightly`) |
+| `version` | Release tag, `latest`, or `nightly` (default: `nightly`) |
 | `daemon` | Daemon install template (`kvm`, `kvm-small`, `lxc`, `vz`, `default`). Omit for client-only jobs |
 | `client-key` | 64-char hex or base64 Ed25519 private key seed written to `~/.config/weft/key` |
 | `client-config` | Contents written to `~/.config/weft/client.zon` |
 | `daemon-config` | Contents written to `/etc/weft/weft.zon` |
-| `authorized-keys` | Newline-separated entries (`<64hex>` or `<name> <64hex> [daemon_perms] [pattern=perms ...]`) registered via `weft daemon client add` |
+| `authorized-keys` | Newline-separated entries (`<64hex> [daemon_perms] [pattern=perms ...]` or `<name> <64hex> [daemon_perms] [pattern=perms ...]`) registered via `weft daemon client add` |
 | `cache-nix` | Cache `/var/lib/weft/nix/store` across runs (`true`/`false`) |
 | `cache-keep` | `true` (auto-detect workspace from `weft/weft.zon`) or comma/newline-separated workspace names |
 | `cache-home` | Cache `/var/lib/weft/workspace/<ws>/home` (`true` to auto-detect or comma/newline-separated workspace names) |

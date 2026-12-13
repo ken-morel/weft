@@ -3,7 +3,7 @@ description: "Install Weft, optionally configure client/daemon, authorize keys, 
 
 inputs:
   version:
-    description: "Release tag to install (e.g. nightly or a specific release tag like v0.1.0)"
+    description: "Release tag to install (e.g. nightly, latest, or a specific release tag like v0.1.0)"
     required: false
     default: "nightly"
   daemon:
@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ""
   authorized-keys:
-    description: "Newline-separated authorized client entries (`<64hex>` or `<name> <64hex> [daemon_perms] [workspace=perms ...]`) registered via `weft daemon client add`"
+    description: "Newline-separated authorized client entries (`<64hex> [daemon_perms] [pattern=perms ...]` or `<name> <64hex> [daemon_perms] [pattern=perms ...]`) registered via `weft daemon client add`"
     required: false
     default: ""
   cache-nix:
@@ -79,8 +79,12 @@ runs:
 
         echo "arch=${ARCH}" >> "$GITHUB_OUTPUT"
         echo "Installing Weft (${WEFT_VERSION}, linux-${ARCH})..."
-        curl -fsSL "https://github.com/ken-morel/weft/releases/download/${WEFT_VERSION}/weft-linux-${ARCH}.tar.gz" \
-          | sudo tar -xz -C /usr/local/bin
+        if [ "$WEFT_VERSION" = "latest" ]; then
+          DOWNLOAD_URL="https://github.com/ken-morel/weft/releases/latest/download/weft-linux-${ARCH}.tar.gz"
+        else
+          DOWNLOAD_URL="https://github.com/ken-morel/weft/releases/download/${WEFT_VERSION}/weft-linux-${ARCH}.tar.gz"
+        fi
+        curl -fsSL "$DOWNLOAD_URL" | sudo tar -xz -C /usr/local/bin
         sudo chmod +x /usr/local/bin/weft
         weft version
         echo "Weft installed successfully to /usr/local/bin/weft"
@@ -163,7 +167,7 @@ runs:
               token="${token#"${token%%[![:space:]]*}"}"
               token="${token%"${token##*[![:space:]]}"}"
               [ -z "$token" ] && continue
-              if [[ ! "$token" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              if [[ ! "$token" =~ ^@?[A-Za-z0-9._-]+$ ]]; then
                 echo "::error::Invalid workspace name in ${flag}: '${token}'"
                 exit 1
               fi
@@ -271,7 +275,21 @@ runs:
       run: |
         set -euo pipefail
 
-        sudo mkdir -p /etc/weft
+        sudo mkdir -p /etc/weft/clients
+
+        upsert_client() {
+          local cname="$1"
+          local ckey="$2"
+          local cdaemon="$3"
+          shift 3
+          if sudo weft daemon client path "key=${ckey}" >/dev/null 2>&1; then
+            sudo weft daemon client update "key=${ckey}" -daemon "$cdaemon" "$@"
+          elif sudo weft daemon client path "name=${cname}" >/dev/null 2>&1; then
+            sudo weft daemon client update "name=${cname}" -key "$ckey" -daemon "$cdaemon" "$@"
+          else
+            sudo weft daemon client add "$cname" "$ckey" "$cdaemon" "$@"
+          fi
+        }
 
         if [ -n "$DAEMON_TEMPLATE" ]; then
           if [ "$DAEMON_TEMPLATE" = "default" ] || [ "$DAEMON_TEMPLATE" = "true" ]; then
@@ -304,7 +322,7 @@ runs:
             [ -S /run/weft/weft.pipe ] && break
             sleep 0.1
           done
-          sudo weft daemon client add github-runner "$CLIENT_PUBKEY" sudo
+          upsert_client github-runner "$CLIENT_PUBKEY" sudo
           echo "Registered runner client key with local daemon"
         fi
 
@@ -315,14 +333,24 @@ runs:
             line="${line#"${line%%[![:space:]]*}"}"
             line="${line%"${line##*[![:space:]]}"}"
             [ -z "$line" ] && continue
-            read -r first second third rest <<< "$line"
-            if [ -n "$second" ]; then
-              # shellcheck disable=SC2086
-              sudo weft daemon client add "$first" "$second" "${third:-sudo}" $rest
-            else
+            read -r -a parts <<< "$line"
+            if [[ "${parts[0]}" =~ ^[0-9a-fA-F]{64}$ ]]; then
               idx=$((idx + 1))
-              sudo weft daemon client add "ci-${idx}" "$first" sudo
+              cname="ci-${idx}"
+              ckey="${parts[0]}"
+              cdaemon="${parts[1]:-sudo}"
+              ws_specs=("${parts[@]:2}")
+            else
+              if [ "${#parts[@]}" -lt 2 ]; then
+                echo "::error::Invalid authorized-keys entry (expected '<64hex>' or '<name> <64hex> [daemon_perms] [pattern=perms ...]'): ${line}"
+                exit 1
+              fi
+              cname="${parts[0]}"
+              ckey="${parts[1]}"
+              cdaemon="${parts[2]:-sudo}"
+              ws_specs=("${parts[@]:3}")
             fi
+            upsert_client "$cname" "$ckey" "$cdaemon" "${ws_specs[@]}"
           done <<< "$AUTHORIZED_KEYS"
           echo "Configured authorized daemon clients"
         fi

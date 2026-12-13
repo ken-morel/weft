@@ -32,6 +32,8 @@ jobs:
       - name: Smoke test built binary
         run: |
           ./zig-out/bin/weft version
+          ./zig-out/bin/weft --help >/dev/null
+          ./zig-out/bin/weft daemon client --help >/dev/null
           ./zig-out/bin/weft check
 
   site:
