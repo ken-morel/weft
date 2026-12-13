@@ -44,63 +44,9 @@ fn parse_target_leaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
     };
 }
 
-fn register(
-    gpa: std.mem.Allocator,
-    io: std.Io,
-    inst: *const ClientInstall,
-    ssh_target: []const u8,
-    maybe_pubkey: ?[]const u8,
-    maybe_name: ?[]const u8,
-) !void {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const target = try parse_target_leaky(alloc, ssh_target);
-
-    const pubkey_hex: []const u8 = if (maybe_pubkey) |pk| pk else pubkey_hex: {
-        const client_pub = inst.identity.public_key();
-        const hex = std.fmt.bytesToHex(client_pub, .lower);
-        break :pubkey_hex try alloc.dupe(u8, &hex);
-    };
-    const client_name: []const u8 = maybe_name orelse
-        try alloc.print("client-{s}", .{pubkey_hex[0..@min(8, pubkey_hex.len)]});
-
-    log(.remote_register, .info, "registering client '{s}' on {s}...", .{ client_name, target.ssh_dest });
-    var reg_argv: std.ArrayList([]const u8) = .empty;
-    try reg_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
-    if (target.port) |p|
-        try reg_argv.appendSlice(alloc, &.{ "-p", p });
-    try reg_argv.appendSlice(alloc, &.{
-        target.ssh_dest,
-        "/usr/local/bin/weft",
-        "daemon",
-        "client",
-        "add",
-        client_name,
-        pubkey_hex,
-        "sudo",
-    });
-
-    const reg_res = try std.process.run(alloc, io, .{
-        .argv = reg_argv.items,
-    });
-    if (reg_res.term != .exited or reg_res.term.exited != 0) {
-        log(
-            .remote_register,
-            .err,
-            "remote client registration failed (exit {any}):\nstderr: {s}\nstdout: {s}",
-            .{ reg_res.term, reg_res.stderr, reg_res.stdout },
-        );
-        return error.RemoteRegisterFailed;
-    }
-    log(.remote_register, .info, "successfully registered client key on {s}", .{target.ssh_dest});
-}
-
 pub fn install(
     gpa: std.mem.Allocator,
     io: std.Io,
-    installation: *const ClientInstall,
     ssh_target: []const u8,
     extra_args: []const []const u8,
 ) !void {
@@ -181,16 +127,6 @@ pub fn install(
     }
     if (daemon_res.stdout.len > 0)
         log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
-
-    register(
-        gpa,
-        io,
-        installation,
-        ssh_target,
-        null,
-        null,
-    ) catch |err|
-        log(.remote_install, .warn, "client registration step failed ({s}), continuing", .{@errorName(err)});
 }
 
 pub const MonitorFrom = union(enum) {

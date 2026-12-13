@@ -463,7 +463,7 @@ ls "$(weft cache path local.backend_target)"
 Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 
 - `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [extra...]`
-  Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely, and registers the local client's public key as a `sudo` client. `user@` defaults to `root@`.
+  Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely. `user@` defaults to `root@`.
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
   Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
@@ -475,6 +475,7 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 ```bash
 # Provision a fresh VPS with Weft using the kvm-small profile
 weft remote install root@195.201.10.42 kvm-small
+ssh root@195.201.10.42 weft daemon client add $USER $(weft key pub)
 
 # Watch live host metrics for the last 15 minutes on 'prod'
 weft remote monitor prod -from -15m
@@ -1219,7 +1220,8 @@ jobs:
 2. Register the CI key on the target daemon with minimal workspace permissions:
    ```sh
    sudo weft daemon client add ci <64hex_pubkey> none myapp=deploy
-   weft remote register add ci <64hex_pubkey> none myapp=deploy
+   # OR
+   ssh root@remote weft daemon client add ci <64hex_pubkey> none myapp=deploy
    ```
 3. Configure the workflow step without `daemon` (client-only):
    ```yaml

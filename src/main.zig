@@ -887,23 +887,10 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
         },
         .remote => |r| switch (r) {
-            .register => |reg| {
-                const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                return try cmd_remote.register(
-                    gpa,
-                    io,
-                    &installation,
-                    reg.ssh,
-                    reg.pubkey,
-                    reg.name,
-                );
-            },
             .install => |inst_arg| {
-                const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
                 return try cmd_remote.install(
                     gpa,
                     io,
-                    &installation,
                     inst_arg.ssh,
                     inst_arg.extra,
                 );
