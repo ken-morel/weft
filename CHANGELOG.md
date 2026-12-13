@@ -18,12 +18,14 @@
 - **Daemon Client CLI, GitHub Action & Install**:
   - Replaced `weft daemon register` with `weft daemon client` subcommands: `add`, `update`, and `path` (mutating commands automatically signal `weft daemon reload`; clients and individual permissions can also be removed or toggled directly via `rm -r "$(weft daemon client path ...)"`, `rm`, or `touch`, followed by `weft daemon reload`).
   - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client add <name> <pubkey> sudo`.
-  - Updated `action.yml` for v0.3.0 (`client.zon`, `weft daemon client add`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
-  - Improved CLI command help messages in `src/main.zig` (including full daemon/workspace permission documentation and fixing non-`pub` `weft cache` docstrings).
+  - Updated `action.yml` for v0.3.0 (`client.zon`, idempotent `weft daemon client add`/`update`, glob-safe `authorized-keys` parsing, `version: latest`, `@`-prefixed workspace support in `cache-keep`/`cache-home`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
+  - Improved CLI `--help` documentation in `src/main.zig` (full daemon/workspace permission docs, multiline command help, fixing non-`pub` `weft cache` docstrings) and reorganized `README.md` (dedicated deployment/barrier, pipeline script, `weft supervised`, and separated `weft remote`/`weft daemon` sections, plus ZOTON schemas).
 - **Service Lifecycle (`.service` / `.serving`), Supervisor Socket & Task CLI**:
-  - Added `.service` pipeline configuration (`after: ?u32 = 15`, `siblings: enum { start, ready } = .start`) and `Task.Status.serving` so long-running services unblock `weft do` and `weft task spawn` once ready unless `--follow` is passed.
+  - Added `.service` pipeline configuration (`ready: union(enum) { after: u32, within: u32 }`, `siblings: enum { start, ready } = .start`) and `Task.Status.serving` so long-running services unblock `weft do` and `weft task spawn` once ready unless `--follow` is passed.
   - Added a per-task Unix domain socket (`$WEFT_SUPERVISOR_SOCK` / `/run/weft/supervisor.sock`), `weft supervised ready`, and read-only bind-mounting of `/proc/self/exe` at `/usr/local/bin/weft` inside isolated tasks.
   - Consolidated `weft task` subcommands (`spawn`, `kill`, `logs`, `monitor`) into `src/client/cmd_task.zig` and added `-workspace <name>` support for interacting with remote-only deployments.
+- **Nix Downloads & Transfer Reliability**:
+  - Added semaphore-bounded parallel Nix downloads (`max_parallel_downloads = 6`) and automatic retries on transient NAR/HTTP failures (`max_nix_install_retries = 5`) in `src/nix/nix.zig`, and switched `src/wire/transfer.zig` to use the `.awake` clock.
 
 ## v0.2.0
 
