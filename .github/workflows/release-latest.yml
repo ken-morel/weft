@@ -10,9 +10,28 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-    name: Build & Publish Binaries
+    name: Build (${{ matrix.os }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: x86_64
+            target: x86_64-linux
+          - os: linux
+            arch: aarch64
+            target: aarch64-linux
+          - os: linux
+            arch: riscv64
+            target: riscv64-linux
+          - os: windows
+            arch: x86_64
+            target: x86_64-windows
+          - os: windows
+            arch: aarch64
+            target: aarch64-windows
     steps:
       - name: Checkout weft
         uses: actions/checkout@v4
@@ -22,13 +41,73 @@ jobs:
         with:
           version: master
 
-      - name: Build Weft (ReleaseSafe)
+      - name: Build Weft (ReleaseSafe, ReleaseSmall, Debug)
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_TRIPLE: ${{ matrix.target }}
         run: |
-          for arch in x86_64 aarch64; do
-            zig build -Doptimize=ReleaseSafe -Dtarget="${arch}-linux" -p "zig-out-${arch}"
-            tar -czf "weft-linux-${arch}.tar.gz" -C "zig-out-${arch}/bin" weft
-          done
-          sha256sum weft-linux-x86_64.tar.gz weft-linux-aarch64.tar.gz > checksums.txt
+          set -euo pipefail
+          mkdir -p dist
+
+          build_mode() {
+            local opt="$1"
+            local suffix="$2"
+            shift 2
+
+            local out_dir="zig-out-${TARGET_TRIPLE}-${opt}"
+            local stage_dir="stage-${TARGET_TRIPLE}-${opt}"
+            rm -rf "$out_dir" "$stage_dir"
+            mkdir -p "$stage_dir"
+
+            zig build -Doptimize="$opt" -Dtarget="$TARGET_TRIPLE" "$@" -p "$out_dir"
+
+            if [ "$TARGET_OS" = "windows" ]; then
+              local bin_name="weft${suffix}.exe"
+              cp "${out_dir}/bin/weft.exe" "${stage_dir}/${bin_name}"
+              if [ "$opt" = "Debug" ] && [ -f "${out_dir}/bin/weft.pdb" ]; then
+                cp "${out_dir}/bin/weft.pdb" "${stage_dir}/weft${suffix}.pdb"
+              fi
+              (cd "$stage_dir" && zip -q "../dist/weft-${TARGET_OS}-${TARGET_ARCH}${suffix}.zip" *)
+            else
+              local bin_name="weft${suffix}"
+              cp "${out_dir}/bin/weft" "${stage_dir}/${bin_name}"
+              chmod +x "${stage_dir}/${bin_name}"
+              tar -czf "dist/weft-${TARGET_OS}-${TARGET_ARCH}${suffix}.tar.gz" -C "$stage_dir" "$bin_name"
+            fi
+          }
+
+          build_mode ReleaseSafe ""
+          build_mode ReleaseSmall "-small"
+          build_mode Debug "-debug" -Dllvm=true
+
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: weft-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    name: Publish Release
+    steps:
+      - name: Checkout weft
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum weft-* > checksums.txt)
+          cat dist/checksums.txt
 
       - name: Move nightly tag
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -42,7 +121,4 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'nightly' }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Weft Nightly' }}
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          files: |
-            weft-linux-x86_64.tar.gz
-            weft-linux-aarch64.tar.gz
-            checksums.txt
+          files: dist/*

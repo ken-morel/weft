@@ -553,13 +553,14 @@ const Argz = union(enum) {
 pub fn main(minimal: std.process.Init.Minimal) !void {
     // make sure client connection subprocesses get killed
     // also affects the daemon though, duh
-    _ = std.os.linux.prctl(
-        @backingInt(std.os.linux.PR.SET_PDEATHSIG),
-        @backingInt(std.os.linux.SIG.TERM),
-        0,
-        0,
-        0,
-    );
+    if (builtin.target.os.tag == .linux)
+        _ = std.os.linux.prctl(
+            @backingInt(std.os.linux.PR.SET_PDEATHSIG),
+            @backingInt(std.os.linux.SIG.TERM),
+            0,
+            0,
+            0,
+        );
 
     var allocator = switch (builtin.mode) {
         inline .debug, .safe => std.heap.SafeAllocator.init(std.heap.page_allocator, .{

@@ -23,13 +23,13 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build", .module = options.createModule() },
         },
     });
-    const build_fast_but_big = optimize == .debug;
+    const build_fast_but_big = optimize == .debug and !llvm;
 
     const exe = b.addExecutable(.{
         .name = "weft",
         .root_module = weft,
         .use_lld = !build_fast_but_big,
-        .use_llvm = llvm or !build_fast_but_big,
+        .use_llvm = !build_fast_but_big,
         .linkage = .static,
     });
 
