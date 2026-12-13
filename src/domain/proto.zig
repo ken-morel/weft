@@ -17,7 +17,7 @@ pub const Pack = union(enum(u8)) {
         compress: bool,
         total_files: u64,
     };
-    const hash = zoto.hashType(@This());
+    const hash = zoto.hash_type(@This());
     pull: Pull,
     push: Push,
     folder,
@@ -38,7 +38,7 @@ pub const artifact = struct {
     pub const push = struct {
         pub const Req = struct { id: Task.Id };
         pub const Res = struct {};
-        pub const hash = zoto.hashType(struct { Req, Res });
+        pub const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const has = struct {
         pub const Req = struct {
@@ -47,14 +47,14 @@ pub const artifact = struct {
         pub const Res = struct {
             has: bool,
         };
-        pub const hash = zoto.hashType(struct { Req, Res });
+        pub const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const pull = struct {
         pub const Req = struct {
             id: Task.Id,
         };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
 };
 pub const cache = struct {
@@ -65,19 +65,19 @@ pub const cache = struct {
     pub const push = struct {
         pub const Req = struct { id: Id };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const pull = struct {
         pub const Req = struct { id: Id };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const has = struct {
         pub const Req = struct { id: Id };
         pub const Res = struct {
             has: bool,
         };
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
 };
 pub const task = struct {
@@ -86,7 +86,7 @@ pub const task = struct {
             spec: Task.Spec,
         };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const poll = struct {
         pub const Status = ?Task.Status;
@@ -107,7 +107,7 @@ pub const task = struct {
             usage: ?Task.Usage = null,
             limits: ?Task.Limits = null,
         };
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
     pub const kill = struct {
         pub const Req = struct {
@@ -116,7 +116,7 @@ pub const task = struct {
             pipeline: []const u8,
         };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hash_type(struct { Req, Res });
     };
 };
 
@@ -125,7 +125,7 @@ pub const system = struct {
         pub const Req = struct {
             from: std.Io.Timestamp,
         };
-        const hash = zoto.hashType(struct { Req, void });
+        const hash = zoto.hash_type(struct { Req, void });
     };
 };
 
@@ -184,5 +184,5 @@ pub const Request = enum(RR) {
 pub const DaemonMsg = union(enum) {
     reload,
 
-    const hash = zoto.hashType(@This());
+    const hash = zoto.hash_type(@This());
 };

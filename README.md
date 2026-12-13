@@ -378,8 +378,8 @@ Inspects, spawns, terminates, or monitors individual tasks on a remote daemon.
   Sends a termination request to the supervisor for the specified task.
 - `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>]`
   Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
-- `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]`
-  Displays live CPU and memory graphs for a single task (default interval `1000` ms). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
+- `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <duration>] [--raw]`
+  Displays live CPU and memory graphs for a single task (default interval `1s`; accepts durations like `500ms`, `2s`). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
   A possible applicaiotn is to stream raw weft task monitor stats to `weft zoto decode --json`.
 
 `kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
@@ -467,7 +467,7 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
   Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
-  - `-from`: History start point: `earliest` (default), `now`, `-<N><s|m|h|d>` (e.g. `-30m`, `-2h`), or `YYYY-MM-DDTHH:MM:SS`.
+  - `-from`: History start point: `earliest` (default), `now`, `-<duration>` (e.g. `-30m`, `-1h30m`, `-2d`), `@<unix_secs>`, or ISO-8601 date/time (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[Z]`).
   - `--raw`: Emits raw `zoto` stat frames to `stdout` instead of rendering the TUI.
 
 **Examples:**
@@ -1158,13 +1158,14 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
 - `/etc/weft/clients/<name>/` — Authorized clients (`key`, `daemon/<perm>`, `<workspace_pattern>/<perm>`).
 - `/var/lib/weft/bin/` — Hardlinks (with copy fallback) to host coreutils (`sh`, `bash`, `cp`, `mv`, `rm`, `tar`, `gzip`, `zstd`, `grep`, `sed`, `awk`, `find`, `weft`, etc.) bind-mounted as `/bin` inside mount-isolated sandboxes when host binary isolation is disabled. The active `weft` binary is always bind-mounted read-only at `/usr/local/bin/weft` even when `isolate.bin` is `true`.
 - `/var/lib/weft/nix/store/` — Shared unpacked Nix store closures guarded by `/var/lib/weft/nix/store/.lock`, with cached NAR info in `/var/lib/weft/nix/narinfo/`.
-- `/var/lib/weft/active/` — Symlinks named `<workspace>-<pipeline>-<deployment>` pointing to `/var/lib/weft/workspace/<workspace>/task/<pipeline>/<deployment>/` for active tasks. On startup, the daemon scans this directory to prune stale links and respawn tasks configured with `restart = true`.
+- `/var/lib/weft/worlds/` — Versioned `weft.<uuid>` binary snapshots ("world ages") guarded by `/var/lib/weft/worlds/.lock`. On `weft daemon run`, the daemon garbage-collects unreferenced world binaries, snapshots its own executable (hardlink with copy fallback), and `execve`s into that snapshot so upgrading `weft` on disk never breaks running tasks or in-flight supervisor launches.
+- `/var/lib/weft/active/` — Symlinks named `<workspace>-<pipeline>-<deployment>` pointing to `/var/lib/weft/workspace/<workspace>/task/<pipeline>/<deployment>/` for active tasks. On startup, the daemon scans this directory to prune stale links and respawn tasks configured with `restart = true` under their recorded world binary.
 - `/var/lib/weft/workspace/<workspace>/`:
   - `uid` — Monotonically allocated unprivileged UID for the workspace user (`weft-<workspace>`).
   - `home/` — Persistent home directory for the workspace user.
   - `keep/<cache>/` — Persistent workspace caches.
   - `artifact/<artifact>/<deployment>/` — Immutable harvested output artifacts and uploaded sources.
-  - `task/<pipeline>/<deployment>/` — Task `spec`, combined stdout/stderr `log`, and `status`.
+  - `task/<pipeline>/<deployment>/` — Task `spec`, combined stdout/stderr `log`, `world` (UUIDv7 of the world binary running the task), and `status`.
   - `scratch/<pipeline>/<deployment>/` — Execution working directory (`cwd/`) and staged outputs (`out/<output>/`).
 - `/run/weft/` — Daemon `pid`, `weft.pipe` UNIX socket, and per-task runtime directories `/run/weft/<workspace>/<pipeline>/<deployment>/` (`pid` of the supervisor, `supervisor.sock` task-to-supervisor UNIX socket, `in` stdin FIFO, and `root/` sandbox mount point).
 
@@ -1174,7 +1175,7 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
 
 When a task is spawned, the daemon starts a detached `weft supervisor supervise` process, which orchestrates a three-stage `supervise` → `init` → `spawn` hierarchy:
 
-1. **Preparation (`src/supervisor/supervise.zig`)**: Allocates or reads the workspace UID, creates the `/var/lib/weft/active/` symlink, transitions status to `preparing`, downloads and unpacks any missing Nix packages from `cache.nixos.org`, and creates and `chown`s `home/`, `cwd/`, `out/<output>/`, and `keep/<cache>/`.
+1. **Preparation (`src/supervisor/supervise.zig`)**: Allocates or reads the workspace UID, creates the `/var/lib/weft/active/` symlink, transitions status to `preparing`, records the active world UUID in `world`, downloads and unpacks any missing Nix packages from `cache.nixos.org`, and creates and `chown`s `home/`, `cwd/`, `out/<output>/`, and `keep/<cache>/`.
 2. **Sibling resolution**: Scans `/var/lib/weft/active/` for other active tasks of the same `<workspace>/<pipeline>` (skipping itself) and enforces `sibling.wait` and `sibling.then`. When `.service.siblings = .ready`, this step is deferred until the new service transitions to `.serving`.
 3. **Isolation and monitoring**:
    - If `isolate.pid` is enabled, unshares `CLONE_NEWPID` so the child `weft supervisor init` process runs as PID 1 inside the namespace; otherwise `init` calls `setsid()`.
@@ -1242,7 +1243,7 @@ weft key gen > /tmp/key.seed
 cat /tmp/key.seed | base64 -w0 | gh secret set WEFT_CLIENT_KEY
 
 # register the runner
-ssh root@myremote weft remote client add gh-ci $(weft key pub /tmp/key.seed) none myapp=deploy
+ssh root@myremote weft daemon client add gh-ci $(weft key pub /tmp/key.seed) none myapp=deploy
 
 # cleanup
 rm /tmp/key.seed

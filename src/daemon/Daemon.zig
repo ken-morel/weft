@@ -17,6 +17,7 @@ const Server = @import("Server.zig");
 const StatsServer = @import("StatsServer.zig");
 const ClientManager = @import("ClientManager.zig");
 const Compermit = @import("../util/compermit.zig").Compermit;
+const World = @import("World.zig");
 
 io: std.Io,
 gpa: std.mem.Allocator,
@@ -26,6 +27,7 @@ server: Server,
 config: DaemonInstall.Config,
 stats_server: StatsServer,
 clients: ClientManager,
+world: World,
 
 pub const AuthConn = struct {
     conn: Connection,
@@ -39,7 +41,7 @@ pub fn deinit(self: *@This()) void {
     self.clients.deinit(self.io);
 }
 
-pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This() {
+pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: World) !@This() {
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer config_arena.deinit();
     const config = try DaemonInstall.read_config(config_arena.allocator(), io);
@@ -65,51 +67,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall) !@This()
         .server = server,
         .stats_server = try .init(gpa, io),
         .clients = clients,
+        .world = world,
     };
-}
-
-pub fn is_authorized(self: *@This(), key: Crypt.Key) bool {
-    const client = (self.clients.lock_client_by_key(self.io, key, true) catch return false) orelse return false;
-    _ = client;
-    self.clients.release_client(self.io);
-    return true;
-}
-
-pub fn can_daemon(self: *@This(), key: Crypt.Key, perm: Permissions.Literal) bool {
-    const client = (self.clients.lock_client_by_key(self.io, key, true) catch return false) orelse return false;
-    defer self.clients.release_client(self.io);
-    return client.daemon.has(perm);
-}
-
-pub fn workspace_perms(self: *@This(), key: Crypt.Key, workspace: []const u8) Workspace.Permissions {
-    const client = (self.clients.lock_client_by_key(self.io, key, true) catch return .none) orelse return .none;
-    defer self.clients.release_client(self.io);
-    return client.workspace(workspace);
-}
-
-pub fn can_workspace(self: *@This(), key: Crypt.Key, workspace: []const u8, perm: Workspace.Permissions.Literal) bool {
-    return self.workspace_perms(key, workspace).has(perm);
-}
-
-pub fn ensure_workspace_write(
-    self: *@This(),
-    key: Crypt.Key,
-    workspace: []const u8,
-    perm: Workspace.Permissions.Literal,
-) !void {
-    Workspace.validate_workspace_name(workspace) catch return error.InvalidName;
-    const perms = self.workspace_perms(key, workspace);
-    if (!perms.has(perm))
-        return error.Unauthorized;
-
-    var ws_buf: [128]u8 = undefined;
-    const ws_dir = std.fmt.bufPrint(&ws_buf, paths.workspace, .{workspace}) catch return error.NameTooLong;
-    const exists = if (std.Io.Dir.cwd().access(self.io, ws_dir, .{})) |_|
-        true
-    else |_|
-        false;
-    if (!exists and !perms.has(.create))
-        return error.Unauthorized;
 }
 
 pub fn reload(self: *@This()) !void {
@@ -234,72 +193,99 @@ pub fn _run_system_server(self: *@This()) !void {
 
 fn handle_signal(sig: std.posix.SIG) callconv(.c) void {
     log(.handle_signal, .info, "received {s}, shutting down", .{@tagName(sig)});
-
     std.process.exit(0);
 }
 
 fn recover_active_tasks(self: *@This()) !void {
-    var active_dir = std.Io.Dir.cwd().openDir(self.io, paths.weft_active, .{ .iterate = true }) catch |err| {
-        log(.respawn_active, .warn, "could not open {s}: {any}", .{ paths.weft_active, err });
-        return err;
-    };
-    defer active_dir.close(self.io);
+    var tasks = Task.iterate(self.io) catch |err|
+        if (err == error.FileNotFound) return else return err;
+    defer tasks.deinit(self.io);
 
     var spec_arena: std.heap.ArenaAllocator = .init(self.gpa);
     defer spec_arena.deinit();
 
-    var iter = active_dir.iterate();
-    while (try iter.next(self.io)) |entry| {
+    while (try tasks.next(self.io)) |task| {
         defer _ = spec_arena.reset(.retain_capacity);
+        const alloc = spec_arena.allocator();
 
-        var link_buf: [std.posix.PATH_MAX]u8 = undefined;
-        const link_len = active_dir.readLink(self.io, entry.name, &link_buf) catch continue;
+        const id = try alloc.print("{s}/{s}/{d}", task.id.wpd());
 
-        const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse {
-            log(.respawn_active, .warn, "removing unparseable active symlink '{s}'", .{entry.name});
-            active_dir.deleteFile(self.io, entry.name) catch {};
-            continue;
-        };
-
-        const task: Task = .{ .id = tid };
         const status = task.read_status(self.gpa, self.io) catch |err| {
-            log(.respawn_active, .warn, "removing dead active symlink '{s}' (status unreadable: {any})", .{ entry.name, err });
-            active_dir.deleteFile(self.io, entry.name) catch {};
+            log(.respawn_active, .warn, "removing dead active task '{s}' (status unreadable: {any})", .{ id, err });
+            task.delete_active_link(self.gpa, self.io);
             continue;
         };
 
         switch (status) {
             .done, .skipped, .failed, .killed, .not_found => {
-                log(.respawn_active, .info, "removing dead active symlink '{s}' (status: {s})", .{ entry.name, @tagName(status) });
-                active_dir.deleteFile(self.io, entry.name) catch {};
+                log(.respawn_active, .info, "removing dead active symlink '{s}' (status: {s})", .{ id, @tagName(status) });
+                task.delete_active_link(self.gpa, self.io);
             },
             .preparing, .running, .serving, .harvesting, .frozen => {
                 const running = task.is_active(self.gpa, self.io) catch false;
                 if (running)
                     continue;
 
-                const spec = task.read_spec(self.gpa, spec_arena.allocator(), self.io) catch |err| {
-                    log(.respawn_active, .warn, "task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ entry.name, err });
+                const spec = task.read_spec(self.gpa, alloc, self.io) catch |err| {
+                    log(.respawn_active, .warn, "task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ id, err });
                     task.write_status(self.gpa, self.io, .killed) catch {};
-                    active_dir.deleteFile(self.io, entry.name) catch {};
+                    task.delete_active_link(self.gpa, self.io);
+                    continue;
+                };
+                const world = task.read_world(self.gpa, self.io) catch |err| {
+                    log(.respawn_active, .warn, "couldn't read world of task {s}: {any}", .{ id, err });
                     continue;
                 };
 
                 if (spec.restartable) {
-                    log(.respawn_active, .info, "respawning inactive restartable task {s}/{s}/{d}", .{ tid.workspace, tid.pipeline, tid.deployment });
+                    log(.respawn_active, .info, "respawning inactive restartable task {s}", .{id});
                     supervisor.spawn_supervisor(
                         self.gpa,
                         self.io,
                         task.id,
                         self.config.isolate,
+                        .{ .uuid = world },
                     ) catch |err|
-                        log(.respawn_active, .err, "failed to respawn task {s}/{s}/{d}: {any}", .{ tid.workspace, tid.pipeline, tid.deployment, err });
+                        log(.respawn_active, .err, "failed to respawn task {s}: {any}", .{ id, err });
                 } else {
-                    log(.respawn_active, .info, "task {s}/{s}/{d} is inactive and not restartable; marking killed and removing symlink", .{ tid.workspace, tid.pipeline, tid.deployment });
+                    log(.respawn_active, .info, "task {s} is inactive and not restartable; marking killed and removing symlink", .{id});
                     task.write_status(self.gpa, self.io, .killed) catch {};
-                    active_dir.deleteFile(self.io, entry.name) catch {};
+                    task.delete_active_link(self.gpa, self.io);
                 }
             },
+        }
+    }
+}
+
+pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
+    try paths.ensure_dirs(io);
+    if (try World.locate(io, gpa)) |world| {
+        var daemon: @This() = try .init(gpa, io, try .init(io), world);
+        try daemon.run();
+    } else {
+        const lock = try World.lock(io);
+        defer {
+            std.Io.Dir.cwd().deleteFile(io, paths.weft_world_lock) catch {};
+            lock.close(io);
+        }
+
+        try World.gc(gpa, io);
+        const world = try World.snapshot(gpa, io);
+
+        const path = try world.binary(gpa);
+        defer gpa.free(path);
+
+        log(.daemon_start, .info, "Spawning `{s} daemon run`", .{path});
+
+        const argv = [_:null]?[*:0]const u8{ path, "daemon", "run" };
+        const envp = [_:null]?[*:0]const u8{};
+
+        const rc = std.os.linux.execve(path, &argv, &envp);
+
+        const errno = std.os.linux.errno(rc);
+        if (errno != .SUCCESS) {
+            log(.start_daemon, .err, "execve failed with errno: {any}", .{errno});
+            return error.DaemonSpawnFailed;
         }
     }
 }
@@ -314,7 +300,6 @@ pub fn run(self: *@This()) !void {
     try domain.write_file_atomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
     defer std.Io.Dir.cwd().deleteFile(self.io, paths.weft_pid) catch {};
 
-    try paths.ensure_dirs(self.io);
     DaemonInstall.setup_bin(self.gpa, self.io) catch |err|
         log(.daemon, .warn, "could not setup bin dir: {any}", .{err});
 
@@ -351,7 +336,10 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
         return error.InvalidProtocol;
 
     const client_key: Crypt.Key = hello.client_public;
-    if (!self.is_authorized(client_key)) {
+
+    if (try self.clients.lock(self.io, .{ .key = client_key }, true)) |_| {
+        self.clients.release(self.io);
+    } else {
         log(.client_server, .warn, "rejecting client: key not authorized", .{});
         var reject_msg: Crypt.ServerChallenge = .{
             .status = .unauthorized,

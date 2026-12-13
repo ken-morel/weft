@@ -29,7 +29,6 @@ const Weft = @import("domain/Weft.zig");
 const nix = @import("nix/nix.zig");
 const supervisor = @import("supervisor/supervisor.zig");
 const argz = @import("util/argz.zig");
-const Monitor = @import("util/Monitor.zig");
 const sizes = @import("util/sizes.zig");
 const Identity = @import("wire/Identity.zig");
 
@@ -425,14 +424,14 @@ const Argz = union(enum) {
             pub const doc_deployment = "The deployment id to monitor (defaults to latest)";
             pub const doc_workspace = "The workspace name (expects a project if not specified)";
             pub const doc_samples = "Number of samples to take";
-            pub const doc_interval = "Polling interval in milliseconds (defaults to 1000)";
+            pub const doc_interval = "Polling interval duration (e.g. 500ms, 1s, 2s; defaults to 1s)";
             pub const doc_raw = "Output raw zoto poll responses directly to stdout";
 
             step: []const u8,
             deployment: ?[]const u8 = null,
             workspace: ?[]const u8 = null,
             samples: ?u32 = null,
-            interval: u32 = 1000,
+            interval: argz.Duration = .from_ms(1000),
             raw: bool = false,
         },
     },
@@ -473,12 +472,12 @@ const Argz = union(enum) {
             pub const doc_remote = "Remote name from config or 'host:port' / 'ip:port' (defaults to 'local')";
             pub const doc_samples = "Number of samples to take before exiting";
             pub const doc_raw = "Output raw zoto stat frames directly to stdout";
-            pub const doc_from = "Start timestamp: 'earliest', 'now', '-<N><s|m|h|d>', or 'YYYY-MM-DDTHH:MM:SS'";
+            pub const doc_from = "Start timestamp: 'earliest', 'now', '-<duration>' (e.g. -15m, -1h30m), '@<unix>', or ISO-8601 date/time";
 
             remote: []const u8 = "local",
             samples: ?u32 = null,
             raw: bool = false,
-            from: cmd_remote.MonitorFrom = .earliest,
+            from: argz.Timestamp = .epoch,
         },
     },
 
@@ -608,10 +607,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 try DaemonInstall.install(gpa, io, i.template);
             },
             .run => {
-                const installation: DaemonInstall = try .init(io);
-                var daemon = try Daemon.init(gpa, io, installation);
-                defer daemon.deinit();
-                return daemon.run();
+                try Daemon.start(gpa, io);
             },
             .client => |c| switch (c) {
                 .add => |a| try ClientManager.add(gpa, io, a.name, a.key, a.daemon, a.workspaces),

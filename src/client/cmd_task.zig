@@ -4,6 +4,7 @@ const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
+const argz = @import("../util/argz.zig");
 const format_bytes = @import("../util/sizes.zig").format_bytes;
 const wgraph = @import("../util/wgraph.zig");
 const zoto = @import("../util/zoto.zig");
@@ -258,7 +259,7 @@ pub fn monitor(
     deployment_spec: ?[]const u8,
     workspace_override: ?[]const u8,
     max_samples: ?u32,
-    interval_ms: u32,
+    interval: argz.Duration,
     raw: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
@@ -336,7 +337,7 @@ pub fn monitor(
             if (max_samples) |max|
                 if (samples_count >= max)
                     return;
-            try std.Io.sleep(io, .fromMilliseconds(@max(interval_ms, 50)), .awake);
+            try std.Io.sleep(io, .{ .nanoseconds = @max(interval.ns, 50 * std.time.ns_per_ms) }, .awake);
             continue;
         }
 
@@ -473,7 +474,7 @@ pub fn monitor(
             if (samples_count >= max)
                 return;
 
-        try std.Io.sleep(io, .fromMilliseconds(@max(interval_ms, 50)), .awake);
+        try std.Io.sleep(io, .{ .nanoseconds = @max(interval.ns, 50 * std.time.ns_per_ms) }, .awake);
     }
 }
 

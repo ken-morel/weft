@@ -77,6 +77,16 @@ pub inline fn is_system_workspace_name(name: []const u8) bool {
     return name.len > 0 and name[0] == '@';
 }
 
+pub fn exists(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+    const w = try gpa.print(paths.workspace, .{self.name});
+    return if (std.Io.Dir.cwd().access(io, w, .{})) |_|
+        true
+    else |err| if (err == error.FileNotFound)
+        false
+    else
+        err;
+}
+
 pub fn uid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
     const cwd: std.Io.Dir = .cwd();
 

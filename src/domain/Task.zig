@@ -9,6 +9,7 @@ const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const CGroup2 = @import("../util/CGroup2.zig");
 const zoto = @import("../util/zoto.zig");
+const UUIDv7 = @import("../util/UUIDv7.zig");
 
 const Task = @This();
 
@@ -65,7 +66,7 @@ pub const Id = struct {
     pub inline fn w(self: @This()) struct { []const u8 } {
         return .{self.workspace};
     }
-    pub inline fn w_(self: @This(), a: []const u8) struct { []const u8, []const u8 } {
+    pub inline fn w_(self: @This(), a: anytype) struct { []const u8, @TypeOf(a) } {
         return .{ self.workspace, a };
     }
     pub inline fn wp(self: @This()) struct { []const u8, []const u8 } {
@@ -74,10 +75,10 @@ pub const Id = struct {
     pub inline fn wpd(self: @This()) struct { []const u8, []const u8, Deployment.Id } {
         return .{ self.workspace, self.pipeline, self.deployment };
     }
-    pub inline fn wpd_(self: @This(), a: []const u8) struct { []const u8, []const u8, Deployment.Id, []const u8 } {
+    pub inline fn wpd_(self: @This(), a: anytype) struct { []const u8, []const u8, Deployment.Id, @TypeOf(a) } {
         return .{ self.workspace, self.pipeline, self.deployment, a };
     }
-    pub inline fn w_d(self: @This(), a: []const u8) struct { []const u8, []const u8, Deployment.Id } {
+    pub inline fn w_d(self: @This(), a: anytype) struct { []const u8, @TypeOf(a), Deployment.Id } {
         return .{ self.workspace, a, self.deployment };
     }
     pub fn from_task_dir(path: []const u8) ?@This() {
@@ -100,6 +101,27 @@ pub const Id = struct {
             .deployment = deployment,
         };
     }
+    pub fn from_cgroup_name(name: []const u8) ?@This() {
+        var s = name;
+        if (std.mem.startsWith(u8, s, "weft/"))
+            s = s["weft/".len..];
+        if (std.mem.endsWith(u8, s, ".service"))
+            s = s[0 .. s.len - ".service".len];
+        if (std.mem.startsWith(u8, s, "weft-runner-"))
+            s = s["weft-runner-".len..];
+
+        var iter = std.mem.splitScalar(u8, s, '-');
+        const workspace = iter.next() orelse return null;
+        const pipeline = iter.next() orelse return null;
+        const deployment_id = iter.next() orelse return null;
+        const deployment = Deployment.Id.parse(deployment_id) catch return null;
+
+        return .{
+            .workspace = workspace,
+            .deployment = deployment,
+            .pipeline = pipeline,
+        };
+    }
 };
 
 pub fn get_workspace(self: @This()) Workspace {
@@ -108,27 +130,6 @@ pub fn get_workspace(self: @This()) Workspace {
     };
 }
 
-pub fn from_cgroup_name(name: []const u8) ?@This() {
-    var s = name;
-    if (std.mem.startsWith(u8, s, "weft/"))
-        s = s["weft/".len..];
-    if (std.mem.endsWith(u8, s, ".service"))
-        s = s[0 .. s.len - ".service".len];
-    if (std.mem.startsWith(u8, s, "weft-runner-"))
-        s = s["weft-runner-".len..];
-
-    var iter = std.mem.splitScalar(u8, s, '-');
-    const workspace = iter.next() orelse return null;
-    const pipeline = iter.next() orelse return null;
-    const deployment_id = iter.next() orelse return null;
-    const deployment = Deployment.Id.parse(deployment_id) catch return null;
-
-    return .{ .id = .{
-        .workspace = workspace,
-        .deployment = deployment,
-        .pipeline = pipeline,
-    } };
-}
 pub fn write_spec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) !void {
     const cwd: std.Io.Dir = .cwd();
 
@@ -164,7 +165,7 @@ pub fn read_spec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, 
 
 pub fn write_status(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
     log(.task_io, .debug, "status -> {s}", .{@tagName(status)});
-    const str = try zoto.serializeAlloc(gpa, Status, status, .{ .header = true });
+    const str = try zoto.serialize_alloc(gpa, Status, status, .{ .header = true });
     defer gpa.free(str);
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
@@ -177,6 +178,21 @@ pub fn read_status(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     defer gpa.free(content);
     var slice: []const u8 = content;
     return zoto.deserialize(null, &slice, Status, .{ .header = true });
+}
+
+pub fn write_world(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUIDv7) !void {
+    const path = try gpa.print(paths.task_world_age, self.id.wpd());
+    defer gpa.free(path);
+
+    try domain.write_file_atomic(io, .cwd(), path, &world.to_string(), .{});
+}
+pub fn read_world(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
+    const path = try gpa.print(paths.task_world_age, self.id.wpd());
+    defer gpa.free(path);
+
+    var buf: [36]u8 = undefined;
+    const content = try std.Io.Dir.cwd().readFile(io, path, &buf);
+    return try UUIDv7.parse(content);
 }
 
 fn read_supervisor_pid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {
@@ -264,59 +280,15 @@ pub fn cgroup(self: @This(), gpa: std.mem.Allocator) !CGroup2 {
     return try .init(gpa, name);
 }
 
-pub const TaskSiblingsIterator = struct {
-    task: *const Task,
-    dir: ?std.Io.Dir,
-    iter: ?std.Io.Dir.Iterator,
-    skip_self: bool,
-
-    pub fn next(self: *@This(), io: std.Io) !?Task {
-        const dir = self.dir orelse return null;
-        return if (self.iter) |*iter|
-            while (try iter.next(io)) |entry| {
-                var link_buf: [std.posix.PATH_MAX]u8 = undefined;
-                const link_len = dir.readLink(io, entry.name, &link_buf) catch continue;
-                const tid = Id.from_task_dir(link_buf[0..link_len]) orelse continue;
-
-                if (!std.mem.eql(u8, tid.workspace, self.task.id.workspace) or
-                    !std.mem.eql(u8, tid.pipeline, self.task.id.pipeline))
-                    continue;
-                if (self.skip_self and tid.deployment.eq(self.task.id.deployment))
-                    continue;
-
-                var sibling = self.task.*;
-                sibling.id.deployment = tid.deployment;
-                break sibling;
-            } else null
-        else
-            null;
-    }
-
-    pub fn deinit(self: *@This(), io: std.Io) void {
-        if (self.dir) |*dir|
-            dir.close(io);
-    }
-};
-
-pub fn siblings(self: *const @This(), io: std.Io, skip_self: bool) !TaskSiblingsIterator {
-    const dir = std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true }) catch |err|
-        if (err == error.FileNotFound)
-            return .{
-                .task = self,
-                .dir = null,
-                .iter = null,
-                .skip_self = skip_self,
-            }
-        else
-            return err;
-
-    log(.task_io, .debug, "listing sibling deployments in {s}", .{paths.weft_active});
-    return .{
-        .task = self,
-        .dir = dir,
-        .iter = dir.iterate(),
-        .skip_self = skip_self,
-    };
+pub inline fn is_sibling(a: @This(), b: @This()) bool {
+    return std.mem.eql(u8, a.id.workspace, b.id.workspace) and
+        std.mem.eql(u8, a.id.pipeline, b.id.pipeline) and
+        a.id.deployment != b.id.deployment;
+}
+pub inline fn eql(a: @This(), b: @This()) bool {
+    return std.mem.eql(u8, a.id.workspace, b.id.workspace) and
+        std.mem.eql(u8, a.id.pipeline, b.id.pipeline) and
+        a.id.deployment == b.id.deployment;
 }
 
 pub fn dupe(self: @This(), alloc: std.mem.Allocator) !@This() {
@@ -537,6 +509,7 @@ pub const Spec = struct {
             gpa: std.mem.Allocator,
             env_map: *std.process.Environ.Map,
             base_path: []const u8,
+            nix_store_path: []const u8,
             mode: []const u8,
             workspace: []const u8,
         ) !void {
@@ -544,7 +517,7 @@ pub const Spec = struct {
             defer path_writer.deinit();
 
             for (self.pkgs) |pkg|
-                try path_writer.writer.print("/var/lib/weft/nix/store/{s}/bin:", .{pkg});
+                try path_writer.writer.print("{s}/{s}/bin:", .{ nix_store_path, pkg });
 
             try path_writer.writer.writeAll(base_path);
             try path_writer.writer.flush();
@@ -687,3 +660,51 @@ pub const Spec = struct {
         };
     }
 };
+
+pub fn create_active_link(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
+    const task_dir_path = try gpa.print(paths.task, self.id.wpd());
+    defer gpa.free(task_dir_path);
+    const active_link_path = try gpa.printSentinel(paths.weft_active_link, self.id.wpd(), 0);
+    defer gpa.free(active_link_path);
+    try std.Io.Dir.cwd().symLinkAtomic(io, task_dir_path, active_link_path, .{ .is_directory = true });
+}
+
+pub fn delete_active_link(self: @This(), gpa: std.mem.Allocator, io: std.Io) void {
+    const active_link_path = gpa.print(paths.weft_active_link, self.id.wpd()) catch return;
+    defer gpa.free(active_link_path);
+    std.Io.Dir.cwd().deleteFile(io, active_link_path) catch {};
+}
+
+pub const ActiveIterator = struct {
+    dir: std.Io.Dir,
+    iter: std.Io.Dir.Iterator,
+    path: [std.posix.PATH_MAX]u8,
+
+    pub fn init(io: std.Io) !@This() {
+        const active_dir = try std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true });
+        const iter = active_dir.iterate();
+        return .{
+            .dir = active_dir,
+            .iter = iter,
+            .path = undefined,
+        };
+    }
+    pub fn deinit(self: @This(), io: std.Io) void {
+        self.dir.close(io);
+    }
+    pub fn next(self: *@This(), io: std.Io) !?Task {
+        const path = while (try self.iter.next(io)) |entry|
+            if (entry.kind == .sym_link)
+                break self.path[0..try self.dir.readLink(io, entry.name, &self.path)]
+            else
+                log(.active_tasks, .warn, "Non symlink file type {any} in /var/lib/weft/active: {s}", .{ entry.kind, entry.name })
+        else
+            return null;
+
+        return .{ .id = Id.from_task_dir(path) orelse return error.InvalidTaskDir };
+    }
+};
+
+pub fn iterate(io: std.Io) !ActiveIterator {
+    return try .init(io);
+}

@@ -12,6 +12,7 @@ const nix = @import("../nix/nix.zig");
 const EventFd = @import("../util/EventFd.zig");
 const zoto = @import("../util/zoto.zig");
 const supervised = @import("supervised.zig");
+const World = @import("../daemon/World.zig");
 
 const default_max_pids = 256;
 const max_freeze_depth = 64;
@@ -45,10 +46,10 @@ fn handle_siblings(
     switch (do_sibling.then) {
         .ignore => {},
         .kill => {
-            var siblings = try task.siblings(io, true);
-            defer siblings.deinit(io);
-            while (try siblings.next(io)) |sibling|
-                if (try sibling.is_active(gpa, io)) {
+            var tasks = try Task.iterate(io);
+            defer tasks.deinit(io);
+            while (try tasks.next(io)) |sibling|
+                if (task.is_sibling(sibling) and try sibling.is_active(gpa, io)) {
                     const name = try sibling.cgroup_name(gpa);
                     defer gpa.free(name);
                     log(.supervisor_supervise, .info, "killing active sibling {s}", .{name});
@@ -68,10 +69,10 @@ fn handle_siblings(
 }
 
 fn first_active_sibling(gpa: std.mem.Allocator, io: std.Io, task: *const Task) !?Task {
-    var siblings = try task.siblings(io, true);
-    defer siblings.deinit(io);
-    return while (try siblings.next(io)) |sibling| {
-        if (try sibling.is_active(gpa, io))
+    var tasks = try Task.iterate(io);
+    defer tasks.deinit(io);
+    return while (try tasks.next(io)) |sibling| {
+        if (task.is_sibling(sibling) and try sibling.is_active(gpa, io))
             break sibling;
     } else null;
 }
@@ -153,12 +154,11 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     const balloc = barena.allocator();
 
     const cwd: std.Io.Dir = .cwd();
+    errdefer task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
 
     const run_dir_path = try alloc.print(paths.task_run, task.id.wpd());
     const run_root_path = try alloc.print(paths.task_run_root, task.id.wpd());
-    const task_dir_path = try alloc.print(paths.task, task.id.wpd());
     const scratch_path = try alloc.print(paths.scratch, task.id.wpd());
-    const active_link_path = try alloc.printSentinel(paths.active_link, task.id.wpd(), 0);
     const in_fifo_path = try alloc.printSentinel(paths.task_run_in, task.id.wpd(), 0);
 
     {
@@ -182,33 +182,30 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         _ = std.os.linux.dup2(log_file.handle, std.posix.STDERR_FILENO);
     }
 
+    const world: World = try World.locate(io, gpa) orelse return error.InWhilchWorldAmI;
+
     const cgroup_name = try task.cgroup_name(gpa);
     defer gpa.free(cgroup_name);
-    log(.supervisor_supervise, .info, "supervising task {s}", .{cgroup_name});
+    log(.supervisor_supervise, .info, "supervising task {s} in world {d}", .{ cgroup_name, world.uuid });
 
     const sig_fd: EventFd = try .signal(&.{ .TERM, .TSTP, .CONT }, .{});
     defer sig_fd.deinit();
 
     const spec = try task.read_spec(gpa, alloc, io);
     try task.write_status(gpa, io, .preparing);
-    errdefer task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
+    try task.write_world(gpa, io, world.uuid);
 
     ensure_dirs: {
         try cwd.createDirPath(io, run_root_path);
         try cwd.createDirPath(io, run_dir_path);
         try cwd.createDirPath(io, scratch_path);
-        try cwd.symLinkAtomic(
-            io,
-            task_dir_path,
-            active_link_path,
-            .{ .is_directory = true },
-        );
+        try task.create_active_link(gpa, io);
         break :ensure_dirs;
     }
     defer {
         cwd.deleteTree(io, run_dir_path) catch {};
         cwd.deleteTree(io, scratch_path) catch {};
-        cwd.deleteFile(io, active_link_path) catch {};
+        task.delete_active_link(gpa, io);
     }
     write_pid: {
         defer _ = barena.reset(.free_all);

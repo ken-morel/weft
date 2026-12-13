@@ -6,6 +6,7 @@ const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
+const Workspace = @import("../../domain/Workspace.zig");
 const supervisor = @import("../../supervisor/supervisor.zig");
 const zoto = @import("../../util/zoto.zig");
 const Connection = @import("../../wire/Connection.zig");
@@ -34,7 +35,11 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
         if (!domain.is_valid_name(id.workspace, true) or !domain.is_valid_name(id.pipeline, false))
             return error.InvalidName;
 
-        const perms = daemon.workspace_perms(client_key, id.workspace);
+        const perms = perms: {
+            const client = (try daemon.clients.lock(io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
+            defer daemon.clients.release(io);
+            break :perms client.workspace(id.workspace);
+        };
         const can_logs = perms.has(.task_logs);
         const can_monitor = perms.has(.task_monitor);
         const can_spawn = perms.has(.task_spawn);
@@ -119,7 +124,12 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     const req = try conn.recv_object(alloc, proto.task.kill.Req);
     if (!domain.is_valid_name(req.workspace, true) or !domain.is_valid_name(req.pipeline, false))
         return error.InvalidName;
-    if (!daemon.can_workspace(client_key, req.workspace, .task_kill))
+    const can_kill = can: {
+        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
+        defer daemon.clients.release(daemon.io);
+        break :can client.workspace(req.workspace).has(.task_kill);
+    };
+    if (!can_kill)
         return error.Unauthorized;
     log(.handle_task_kill, .info, "killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
     const task: Task = .{ .id = .{
@@ -143,21 +153,17 @@ fn collect_active_deployments(
     cwd: std.Io.Dir,
     workspace: []const u8,
 ) []const Deployment.Id {
-    var active_dir = cwd.openDir(io, paths.weft_active, .{ .iterate = true }) catch return &.{};
-    defer active_dir.close(io);
+    _ = cwd;
+    var tasks = Task.iterate(io) catch return &.{};
+    defer tasks.deinit(io);
 
     var active_deps: std.ArrayList(Deployment.Id) = .empty;
-    var iter = active_dir.iterate();
-    while (iter.next(io) catch null) |entry| {
-        var link_buf: [std.posix.PATH_MAX]u8 = undefined;
-        const link_len = active_dir.readLink(io, entry.name, &link_buf) catch continue;
-        const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse continue;
-        if (!std.mem.eql(u8, tid.workspace, workspace))
+    while (tasks.next(io) catch null) |t| {
+        if (!std.mem.eql(u8, t.id.workspace, workspace))
             continue;
-        const t: Task = .{ .id = tid };
         if (!(t.is_active(gpa, io) catch false))
             continue;
-        active_deps.append(alloc, tid.deployment) catch continue;
+        active_deps.append(alloc, t.id.deployment) catch continue;
     }
     return active_deps.items;
 }
@@ -190,7 +196,7 @@ fn prune_artifact(
         if (entry.kind != .directory)
             continue;
         const dep_id = Deployment.Id.parse(entry.name) catch continue;
-        if (dep_id.eq(current_dep))
+        if (dep_id.eql(current_dep))
             continue;
         try ids.append(alloc, dep_id);
     }
@@ -200,7 +206,7 @@ fn prune_artifact(
     if (ids.items.len > keep_artifacts)
         for (ids.items[keep_artifacts..]) |old_id| {
             const is_active = for (active_deps) |ad| {
-                if (ad.eq(old_id))
+                if (ad.eql(old_id))
                     break true;
             } else false;
             if (is_active)
@@ -247,7 +253,7 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retentio
             if (entry.kind != .directory)
                 continue;
             const dep_id = try Deployment.Id.parse(entry.name);
-            if (dep_id.eq(spec.id.deployment))
+            if (dep_id.eql(spec.id.deployment))
                 continue;
             try ids.append(alloc, dep_id);
         }
@@ -268,9 +274,7 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retentio
                 log(.task_retention, .debug, "pruning old task dir {s}{s}", .{ task_dir_path, &name });
                 parent_dir.deleteTree(io, &name) catch |err|
                     log(.task_retention, .warn, "failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
-                const link_path = try gpa.print(paths.active_link, old_task.id.wpd());
-                defer gpa.free(link_path);
-                cwd.deleteFile(io, link_path) catch {};
+                old_task.delete_active_link(gpa, io);
             };
     }
 
@@ -292,10 +296,22 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     const spec = (try conn.recv_object(alloc, proto.task.spawn.Req)).spec;
 
-    try daemon.ensure_workspace_write(client_key, spec.id.workspace, .task_spawn);
-    if (spec.sibling.then == .kill and !daemon.can_workspace(client_key, spec.id.workspace, .task_kill))
+    Workspace.validate_workspace_name(spec.id.workspace) catch return error.InvalidName;
+    const auth = auth: {
+        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
+        defer daemon.clients.release(daemon.io);
+        break :auth .{
+            .perms = client.workspace(spec.id.workspace),
+            .host_mount = client.daemon.has(.host_mount),
+        };
+    };
+    if (!auth.perms.has(.task_spawn))
         return error.Unauthorized;
-    if (spec.restartable and !daemon.can_workspace(client_key, spec.id.workspace, .task_restart))
+    if (!try (Workspace{ .name = spec.id.workspace }).exists(gpa, daemon.io) and !auth.perms.has(.create))
+        return error.Unauthorized;
+    if (spec.sibling.then == .kill and !auth.perms.has(.task_kill))
+        return error.Unauthorized;
+    if (spec.restartable and !auth.perms.has(.task_restart))
         return error.Unauthorized;
     if (!domain.is_valid_name(spec.id.pipeline, false))
         return error.InvalidName;
@@ -318,7 +334,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
             if (std.fs.path.isAbsolute(m.@"2")) {
                 if (!domain.is_safe_abs_path(m.@"2"))
                     return error.InvalidPath;
-                if (!daemon.can_daemon(client_key, .host_mount))
+                if (!auth.host_mount)
                     return error.Unauthorized;
             } else if (!domain.is_safe_rel_path(m.@"2"))
                 return error.InvalidPath;
@@ -345,10 +361,8 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     std.Io.Dir.cwd().deleteFile(daemon.io, log_path) catch {};
 
     try task.write_spec(gpa, daemon.io, spec);
-    log(.handle_task_spawn, .debug, "spec written", .{});
 
-    try supervisor.spawn_supervisor(gpa, daemon.io, task.id, daemon.config.isolate);
-    log(.handle_task_spawn, .debug, "supervisor spawned", .{});
+    try supervisor.spawn_supervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.world);
 
     var timeout: i16 = 60;
     return while (timeout >= 0) : (timeout -= 1)

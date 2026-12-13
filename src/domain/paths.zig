@@ -7,6 +7,12 @@ pub const weft_config = "/etc/weft/";
 pub const weft_run = "/run/weft/";
 pub const weft_binary = "/usr/local/bin/weft";
 
+pub const weft_world = weft_lib ++ "worlds/";
+pub const weft_world_lock = weft_world ++ ".lock";
+/// fmt: uuid
+pub const weft_world_exe = weft_world ++ "weft.{s}";
+pub const weft_world_exe_prefix = std.fmt.comptimePrint(weft_world_exe, .{""});
+
 pub const weft_workspace = weft_lib ++ "workspace/";
 pub const weft_tmp = weft_lib ++ "tmp/";
 pub const weft_bin = weft_lib ++ "bin/";
@@ -32,7 +38,7 @@ pub const weft_workspace_uid = weft_workspace ++ "uid";
 pub const weft_active = weft_lib ++ "active/";
 
 /// fmt: workspace, pipeline, deployment
-pub const active_link = weft_active ++ "{s}-{s}-{d}";
+pub const weft_active_link = weft_active ++ "{s}-{s}-{d}";
 
 pub const weft_socket = weft_run ++ "weft.pipe";
 
@@ -64,6 +70,8 @@ pub const artifact_tmp = workspace ++ "artifact/{s}/tmp.{d}/";
 pub const task = workspace ++ "task/{s}/{d}/";
 /// fmt: workspace, pipeline, deployment (Serialized Task.Spec)
 pub const task_spec = task ++ "spec";
+/// fmt: workspace, pipeline, deployment (Executable world age uuid)
+pub const task_world_age = task ++ "world";
 /// fmt: workspace, pipeline, deployment (Combined stdout/stderr)
 pub const task_log = task ++ "log";
 /// fmt: workspace, pipeline, deployment (pending/running/success/failed[ status])
@@ -110,6 +118,7 @@ pub fn ensure_dirs(io: std.Io) !void {
         weft_nix_nar,
         weft_nix_store,
         weft_nix_narinfo,
+        weft_world,
     };
     inline for (sys_paths) |p|
         std.Io.Dir.cwd().createDirPath(io, p) catch |err|

@@ -376,25 +376,21 @@ fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveT
         list.deinit(gpa);
     }
 
-    var active_dir = std.Io.Dir.cwd().openDir(io, paths.weft_active, .{ .iterate = true }) catch return &.{};
-    defer active_dir.close(io);
+    var tasks = Task.iterate(io) catch return &.{};
+    defer tasks.deinit(io);
 
-    var iter = active_dir.iterate();
-    while (iter.next(io) catch null) |entry| {
-        var link_buf: [std.posix.PATH_MAX]u8 = undefined;
-        const link_len = active_dir.readLink(io, entry.name, &link_buf) catch continue;
-        const tid = Task.Id.from_task_dir(link_buf[0..link_len]) orelse continue;
+    while (tasks.next(io) catch null) |task| {
+        const tid = task.id;
 
         const duplicate = existing: for (list.items) |existing| {
             if (std.mem.eql(u8, existing.id.workspace, tid.workspace) and
                 std.mem.eql(u8, existing.id.pipeline, tid.pipeline) and
-                existing.id.deployment.eq(tid.deployment))
+                existing.id.deployment == tid.deployment)
                 break :existing true;
         } else false;
         if (duplicate)
             continue;
 
-        const task: Task = .{ .id = tid };
         if (!(task.is_active(gpa, io) catch false))
             continue;
         const status = task.read_status(gpa, io) catch continue;

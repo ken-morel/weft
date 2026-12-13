@@ -188,9 +188,9 @@ fn _run(self: *@This(), clients: *ClientManager) !void {
                 const listener = &self.listeners.items[idx];
 
                 const authorized = authorized: {
-                    const client = (clients.lock_client_by_key(self.io, listener.key, true) catch break :authorized false) orelse
+                    const client = (clients.lock(self.io, .{ .key = listener.key }, true) catch break :authorized false) orelse
                         break :authorized false;
-                    defer clients.release_client(self.io);
+                    defer clients.release(self.io);
                     break :authorized client.daemon.has(.monitor);
                 };
                 if (!authorized) {

@@ -126,7 +126,7 @@ pub fn decode_stream(
             const payload = rest[header_len + @sizeOf(u64) ..];
 
             const consumed = matched: inline for (types) |T| {
-                if (hash == comptime zoto.hashType(T)) {
+                if (hash == comptime zoto.hash_type(T)) {
                     var parse_slice: []const u8 = payload;
                     const val = zoto.deserialize(alloc, &parse_slice, T, .{
                         .header = false,
@@ -144,8 +144,7 @@ pub fn decode_stream(
                         .zoton => {
                             if (!first)
                                 try out.writeByte('\n');
-                            try out.print("// zoto: {s}\n", .{@typeName(T)});
-                            try out.print("// header: {}\n", .{has_header});
+                            try out.print("// zoto: {s}{s}\n", .{ @typeName(T), if (has_header) "" else " no-header" });
                             try zoton.serialize(out, T, val);
                             try out.writeByte('\n');
                         },
@@ -193,14 +192,16 @@ fn parse_zoton_meta(source: []const u8) ZotonMeta {
         if (!std.mem.startsWith(u8, line, "//"))
             break;
         const body = std.mem.trim(u8, line[2..], " \t");
-        if (std.mem.startsWith(u8, body, "zoto:"))
-            meta.type_name = std.mem.trim(u8, body["zoto:".len..], " \t")
-        else if (std.mem.startsWith(u8, body, "header:")) {
-            const val = std.mem.trim(u8, body["header:".len..], " \t");
-            if (std.mem.eql(u8, val, "true"))
-                meta.header = true
-            else if (std.mem.eql(u8, val, "false"))
-                meta.header = false;
+        if (std.mem.startsWith(u8, body, "zoto:")) {
+            var tokens = std.mem.tokenizeAny(u8, body["zoto:".len..], " \t");
+            if (tokens.next()) |name|
+                meta.type_name = name;
+            while (tokens.next()) |flag| {
+                if (std.mem.eql(u8, flag, "no-header"))
+                    meta.header = false
+                else if (std.mem.eql(u8, flag, "header"))
+                    meta.header = true;
+            }
         }
     }
     return meta;

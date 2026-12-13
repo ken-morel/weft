@@ -552,3 +552,152 @@ pub const ExistingPath = struct {
         };
     }
 };
+
+pub const Duration = struct {
+    ns: i96,
+
+    pub fn from_ms(ms: i96) @This() {
+        return .{ .ns = ms * std.time.ns_per_ms };
+    }
+
+    pub fn to_io(self: @This()) std.Io.Duration {
+        return .{ .nanoseconds = self.ns };
+    }
+
+    pub fn parse(raw: []const u8) !@This() {
+        if (raw.len == 0)
+            return error.InvalidArgument;
+        var rest = raw;
+        const neg = if (rest[0] == '-') blk: {
+            rest = rest[1..];
+            break :blk true;
+        } else if (rest[0] == '+') blk: {
+            rest = rest[1..];
+            break :blk false;
+        } else false;
+
+        if (rest.len == 0)
+            return error.InvalidArgument;
+        if (std.mem.eql(u8, rest, "0"))
+            return .{ .ns = 0 };
+
+        var total: i96 = 0;
+        var idx: usize = 0;
+        while (idx < rest.len) {
+            const num_start = idx;
+            while (idx < rest.len and std.ascii.isDigit(rest[idx]))
+                idx += 1;
+            if (idx == num_start or idx >= rest.len)
+                return error.InvalidArgument;
+
+            const num = std.fmt.parseInt(i96, rest[num_start..idx], 10) catch return error.InvalidArgument;
+
+            const unit_start = idx;
+            while (idx < rest.len and std.ascii.isAlphabetic(rest[idx]))
+                idx += 1;
+            const unit = rest[unit_start..idx];
+            const mult: i96 = if (std.mem.eql(u8, unit, "ns"))
+                1
+            else if (std.mem.eql(u8, unit, "us"))
+                std.time.ns_per_us
+            else if (std.mem.eql(u8, unit, "ms"))
+                std.time.ns_per_ms
+            else if (std.mem.eql(u8, unit, "s"))
+                std.time.ns_per_s
+            else if (std.mem.eql(u8, unit, "m"))
+                std.time.ns_per_min
+            else if (std.mem.eql(u8, unit, "h"))
+                std.time.ns_per_hour
+            else if (std.mem.eql(u8, unit, "d"))
+                std.time.ns_per_day
+            else if (std.mem.eql(u8, unit, "w"))
+                std.time.ns_per_week
+            else
+                return error.InvalidArgument;
+
+            total = std.math.add(i96, total, std.math.mul(i96, num, mult) catch return error.InvalidArgument) catch return error.InvalidArgument;
+        }
+
+        return .{ .ns = if (neg) -total else total };
+    }
+
+    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, val: []const u8) !@This() {
+        return try .parse(val);
+    }
+};
+
+pub const Timestamp = union(enum) {
+    epoch,
+    now,
+    relative: Duration,
+    absolute: std.Io.Timestamp,
+
+    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, raw: []const u8) !@This() {
+        if (std.mem.eql(u8, raw, "earliest") or std.mem.eql(u8, raw, "epoch"))
+            return .epoch;
+        if (std.mem.eql(u8, raw, "now"))
+            return .now;
+        if (raw.len >= 2 and raw[0] == '@') {
+            const secs = std.fmt.parseInt(i64, raw[1..], 10) catch return error.InvalidArgument;
+            if (secs < 0)
+                return error.InvalidArgument;
+            return .{ .absolute = .{ .nanoseconds = @as(i96, secs) * std.time.ns_per_s } };
+        }
+        if (raw.len >= 2 and (raw[0] == '-' or raw[0] == '+'))
+            return .{ .relative = try Duration.parse(raw) };
+
+        const val = if (raw.len > 0 and raw[raw.len - 1] == 'Z')
+            raw[0 .. raw.len - 1]
+        else
+            raw;
+
+        if (val.len != 10 and val.len != 16 and val.len != 19)
+            return error.InvalidArgument;
+        if (val[4] != '-' or val[7] != '-')
+            return error.InvalidArgument;
+
+        const year = std.fmt.parseInt(i32, val[0..4], 10) catch return error.InvalidArgument;
+        const month = std.fmt.parseInt(u32, val[5..7], 10) catch return error.InvalidArgument;
+        const day = std.fmt.parseInt(u32, val[8..10], 10) catch return error.InvalidArgument;
+
+        var hour: u64 = 0;
+        var min: u64 = 0;
+        var sec: u64 = 0;
+        if (val.len >= 16) {
+            if ((val[10] != 'T' and val[10] != ' ') or val[13] != ':')
+                return error.InvalidArgument;
+            hour = std.fmt.parseInt(u64, val[11..13], 10) catch return error.InvalidArgument;
+            min = std.fmt.parseInt(u64, val[14..16], 10) catch return error.InvalidArgument;
+        }
+        if (val.len == 19) {
+            if (val[16] != ':')
+                return error.InvalidArgument;
+            sec = std.fmt.parseInt(u64, val[17..19], 10) catch return error.InvalidArgument;
+        }
+
+        if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 59)
+            return error.InvalidArgument;
+
+        const y: i64 = if (month <= 2) year - 1 else year;
+        const era: i64 = @divFloor(y, 400);
+        const yoe: i64 = y - era * 400;
+        const m: i64 = month;
+        const doy: i64 = @divFloor(153 * (if (m > 2) m - 3 else m + 9) + 2, 5) + day - 1;
+        const doe: i64 = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
+        const days: i64 = era * 146097 + doe - 719468;
+        if (days < 0)
+            return error.InvalidArgument;
+
+        const epoch_secs: i96 = @as(i96, days) * 86400 + @as(i96, @intCast(hour * 3600 + min * 60 + sec));
+        return .{ .absolute = .{ .nanoseconds = epoch_secs * std.time.ns_per_s } };
+    }
+
+    pub fn resolve(self: @This(), io: std.Io) std.Io.Timestamp {
+        return switch (self) {
+            .epoch => .{ .nanoseconds = 0 },
+            .now => std.Io.Clock.now(.real, io),
+            .relative => |d| .{ .nanoseconds = @max(0, std.Io.Clock.now(.real, io).nanoseconds + d.ns) },
+            .absolute => |ts| ts,
+        };
+    }
+};

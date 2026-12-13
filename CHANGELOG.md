@@ -2,7 +2,6 @@
 
 ## v0.3.0-dev
 
-- Removed **weft remote register root@myremote** command in preference for **ssh root@remote weft daemon client add**.
 - **`weft key` Subcommands**:
   - Turned `weft key` into a subcommand group: `weft key pub [path]` (public key, formerly plain `weft key`), `weft key priv [path]` (private key), and `weft key gen` (generate a new Ed25519 seed). `path` may be a seed key file or `-` for `stdin`.
   - Added `Identity.private_key()` and `private_length` in `src/wire/Identity.zig`, and an optional `-Dllvm` build flag in `build.zig`.
@@ -19,15 +18,24 @@
   - Changed source artifact references from `-<source>` to `@<source>` (`@src`, `@backend`, etc.) in `weft.zon` and `/in/@<source>` inside task sandboxes.
 - **Daemon Client CLI, GitHub Action & Install**:
   - Replaced `weft daemon register` with `weft daemon client` subcommands: `add`, `update`, and `path` (mutating commands automatically signal `weft daemon reload`; clients and individual permissions can also be removed or toggled directly via `rm -r "$(weft daemon client path ...)"`, `rm`, or `touch`, followed by `weft daemon reload`).
-  - Updated `weft remote register` to accept an optional `-name <name>` and call `weft daemon client add <name> <pubkey> sudo`.
+  - Removed `weft remote register` (and the automatic registration step in `weft remote install`) in favor of `ssh root@<remote> weft daemon client add ...`.
   - Updated `action.yml` for v0.3.0 (`client.zon`, idempotent `weft daemon client add`/`update`, glob-safe `authorized-keys` parsing, `version: latest`, `@`-prefixed workspace support in `cache-keep`/`cache-home`) and silenced unnecessary systemd `stop`/`disable` error logs on fresh `weft daemon install`.
   - Improved CLI `--help` documentation in `src/main.zig` (full daemon/workspace permission docs, multiline command help, fixing non-`pub` `weft cache` docstrings) and reorganized `README.md` (dedicated deployment/barrier, pipeline script, `weft supervised`, and separated `weft remote`/`weft daemon` sections, plus ZOTON schemas).
+- **Unified ZOTO/ZOTON Proxy Representation & `argz` Time Types**:
+  - Replaced `zoton_serialize`/`zoton_deserialize_leaky`/`json_serialize` hooks on user types with a unified `Zoto` proxy type (`.Zoto`, `.zoto_from` and `.zoto_to`) handled consistently by `zoto.zig` and `zoton.zig` (including JSON), and added `zoto_no_hash` on `proto.Request` so per-request tag hashes work without outer enum hash mismatches.
+  - Added reusable `argz.Duration` (`500ms`, `1h30m`, `-15m`, etc.) and `argz.Timestamp` (`earliest`, `now`, `-<duration>`, `@<unix>`, ISO-8601) in `src/util/argz.zig`, replacing `cmd_remote.MonitorFrom` and upgrading `weft task monitor -interval`.
 - **Service Lifecycle (`.service` / `.serving`), Supervisor Socket & Task CLI**:
   - Added `.service` pipeline configuration (`ready: union(enum) { after: u32, within: u32 }`, `siblings: enum { start, ready } = .start`) and `Task.Status.serving` so long-running services unblock `weft do` and `weft task spawn` once ready unless `--follow` is passed.
   - Added a per-task Unix domain socket (`$WEFT_SUPERVISOR_SOCK` / `/run/weft/supervisor.sock`), `weft supervised ready`, and read-only bind-mounting of `/proc/self/exe` at `/usr/local/bin/weft` inside isolated tasks.
   - Consolidated `weft task` subcommands (`spawn`, `kill`, `logs`, `monitor`) into `src/client/cmd_task.zig` and added `-workspace <name>` support for interacting with remote-only deployments.
 - **Nix Downloads & Transfer Reliability**:
   - Added semaphore-bounded parallel Nix downloads (`max_parallel_downloads = 6`) and automatic retries on transient NAR/HTTP failures (`max_nix_install_retries = 5`) in `src/nix/nix.zig`, and switched `src/wire/transfer.zig` to use the `.awake` clock.
+- **World Age Binary Snapshots (`src/daemon/World.zig`, `src/util/UUIDv7.zig`)**:
+  - Added per-startup binary snapshots ("world ages") under `/var/lib/weft/worlds/weft.<uuid>` (UUIDv7, guarded by `/var/lib/weft/worlds/.lock`) so upgrading or rebuilding `weft` never breaks in-flight supervisors or running tasks.
+  - On startup, `weft daemon run` garbage-collects unreferenced world binaries (`World.gc`), snapshots its executable (hardlink with copy fallback), and `execve`s into the world binary; tasks record their world UUID in `world`, and `recover_active_tasks` respawns `restart = true` tasks using their recorded world.
+- **Domain & Daemon Encapsulation**:
+  - Replaced `Daemon` client-permission wrapper methods with direct `ClientManager.lock` / `release` calls across handlers and `StatsServer`.
+  - Consolidated active-task iteration and symlink lifecycle in `Task` (`Task.iterate`, `create_active_link`, `delete_active_link`), added `Workspace.exists`, `domain.createDirAtomic` for atomic directory staging/replacement in artifact and cache pushes, and a `reply` helper in `src/daemon/handler.zig`.
 
 ## v0.2.0
 

@@ -20,6 +20,21 @@ const handlers = struct {
     const task = @import("./handler/task.zig");
 };
 
+fn reply(
+    conn: *Connection,
+    response_buf: []u8,
+    comptime name: []const u8,
+    result: anytype,
+) !void {
+    const res = result catch |err| err: {
+        if (@errorReturnTrace()) |trace|
+            std.debug.dumpErrorReturnTrace(trace);
+        log(.client_server, .err, name ++ " failed: {any}", .{err});
+        break :err err;
+    };
+    try conn.send_object(response_buf, @TypeOf(res), res);
+}
+
 pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
     defer permits.post(daemon.io);
     errdefer stream.close(daemon.io);
@@ -71,96 +86,29 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             log(.client_server, .debug, "request: {any}", .{request});
 
         switch (request) {
-            .artifact_push => {
-                const res = handlers.artifact.push(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "artifact_push failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .task_spawn => {
-                const res = handlers.task.spawn(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "task_spawn failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .artifact_pull => {
-                const res = handlers.artifact.pull(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "artifact_pull failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .task_poll => {
-                const res = handlers.task.poll(daemon, client_key, conn, response_buf) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "task_poll failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .artifact_has => {
-                const res = handlers.artifact.has(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "artifact_has failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .cache_push => {
-                const res = handlers.cache.push(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "cache_push failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .cache_pull => {
-                const res = handlers.cache.pull(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "cache_pull failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
-            .cache_has => {
-                const res = handlers.cache.has(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "cache_has failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
+            .artifact_push => try reply(conn, response_buf, "artifact_push", handlers.artifact.push(daemon, client_key, conn)),
+            .task_spawn => try reply(conn, response_buf, "task_spawn", handlers.task.spawn(daemon, client_key, conn)),
+            .artifact_pull => try reply(conn, response_buf, "artifact_pull", handlers.artifact.pull(daemon, client_key, conn)),
+            .task_poll => try reply(conn, response_buf, "task_poll", handlers.task.poll(daemon, client_key, conn, response_buf)),
+            .artifact_has => try reply(conn, response_buf, "artifact_has", handlers.artifact.has(daemon, client_key, conn)),
+            .cache_push => try reply(conn, response_buf, "cache_push", handlers.cache.push(daemon, client_key, conn)),
+            .cache_pull => try reply(conn, response_buf, "cache_pull", handlers.cache.pull(daemon, client_key, conn)),
+            .cache_has => try reply(conn, response_buf, "cache_has", handlers.cache.has(daemon, client_key, conn)),
             .system_stats => {
                 const req = try conn.recv_object_buf(response_buf, proto.system.stats.Req);
-                if (!daemon.can_daemon(client_key, .monitor)) {
+                const can_monitor = can: {
+                    const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
+                    defer daemon.clients.release(daemon.io);
+                    break :can client.daemon.has(.monitor);
+                };
+                if (!can_monitor) {
                     log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
                 try daemon.stats_server.add_listener(stream, client_key, req.from);
                 return error.ReAssigned;
             },
-            .task_kill => {
-                const res = handlers.task.kill(daemon, client_key, conn) catch |err| err: {
-                    if (@errorReturnTrace()) |trace|
-                        std.debug.dumpErrorReturnTrace(trace);
-                    log(.client_server, .err, "task_kill failed: {any}", .{err});
-                    break :err err;
-                };
-                try conn.send_object(response_buf, @TypeOf(res), res);
-            },
+            .task_kill => try reply(conn, response_buf, "task_kill", handlers.task.kill(daemon, client_key, conn)),
             _ => {
                 const hash = request.hash();
                 const req = request.req();

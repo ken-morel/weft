@@ -452,7 +452,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             .vars = spec.vars,
             .pkgs = spec.pkgs,
         };
-        try resolved_env.apply(gpa, &env_map, base_path, spec.mode, spec.id.workspace);
+        try resolved_env.apply(gpa, &env_map, base_path, "/nix/store", spec.mode, spec.id.workspace);
 
         break :env_map env_map;
     };

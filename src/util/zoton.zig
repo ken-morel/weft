@@ -55,7 +55,8 @@ pub fn Map(comptime V: type) type {
             } else null;
         }
 
-        pub fn zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub const __zoton_map = {};
+        pub fn __zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -71,7 +72,7 @@ pub fn Map(comptime V: type) type {
             }
         }
 
-        pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn __json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
             try jw.beginObject();
             for (self.items) |entry| {
                 try jw.objectField(entry.@"0");
@@ -80,7 +81,7 @@ pub fn Map(comptime V: type) type {
             try jw.endObject();
         }
 
-        pub fn zoton_deserialize_leaky(
+        pub fn __zoton_deserialize_leaky(
             ara: std.mem.Allocator,
             ctx: Context,
             node_idx: std.zig.Zoir.Node.Index,
@@ -128,7 +129,8 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             } else null;
         }
 
-        pub fn zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub const __zoton_map = {};
+        pub fn __zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -144,7 +146,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             }
         }
 
-        pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn __json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
             try jw.beginObject();
             for (self.items) |item| {
                 try jw.objectField(@field(item, key_name));
@@ -153,7 +155,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             try jw.endObject();
         }
 
-        pub fn zoton_deserialize_leaky(
+        pub fn __zoton_deserialize_leaky(
             ara: std.mem.Allocator,
             ctx: Context,
             node_idx: std.zig.Zoir.Node.Index,
@@ -253,8 +255,10 @@ fn write_json_struct(
 }
 
 fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
-    if (comptime has_decl(T, "json_serialize"))
-        return try val.json_serialize(jw);
+    if (comptime has_decl(T, "Zoto"))
+        return try write_json_value(jw, T.Zoto, T.zoto_to(val));
+    if (comptime has_decl(T, "__zoton_map"))
+        return try val.__json_serialize(jw);
 
     switch (@typeInfo(T)) {
         .void => {
@@ -366,8 +370,10 @@ fn serialize_struct(
 }
 
 pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
-    if (comptime has_decl(T, "zoton_serialize"))
-        return try val.zoton_serialize(out, depth);
+    if (comptime has_decl(T, "Zoto"))
+        return try serialize_value(T.Zoto, T.zoto_to(val), out, depth);
+    if (comptime has_decl(T, "__zoton_map"))
+        return try val.__zoton_serialize(out, depth);
 
     switch (@typeInfo(T)) {
         .void => try out.writeAll(".{}"),
@@ -606,8 +612,19 @@ fn from_zoir_leaky(
     node_idx: std.zig.Zoir.Node.Index,
     comptime T: type,
 ) Error!T {
-    if (comptime has_decl(T, "zoton_deserialize_leaky"))
-        return try T.zoton_deserialize_leaky(ara, ctx, node_idx);
+    if (comptime has_decl(T, "Zoto")) {
+        const repr = try from_zoir_leaky(ara, ctx, node_idx, T.Zoto);
+        const res = T.zoto_from(repr);
+        return if (comptime @typeInfo(@TypeOf(res)) == .error_union)
+            res catch |err| {
+                ctx.log_err(node_idx, "invalid {s}: {any}", .{ @typeName(T), err });
+                return error.InvalidType;
+            }
+        else
+            res;
+    }
+    if (comptime has_decl(T, "__zoton_map"))
+        return try T.__zoton_deserialize_leaky(ara, ctx, node_idx);
 
     const zoir = ctx.zoir;
     const node = node_idx.get(zoir);

@@ -41,39 +41,21 @@ pub const Id = bitpack struct(u40) {
         return self.format(writer);
     }
 
-    pub fn zoton_serialize(self: @This(), out: *std.Io.Writer, _: usize) std.Io.Writer.Error!void {
-        const str = self.to_string();
-        try out.print("\"{s}\"", .{str});
+    pub const Zoto = [8]u8;
+    pub inline fn zoto_from(z: Zoto) !@This() {
+        return parse(&z);
+    }
+    pub inline fn zoto_to(s: @This()) Zoto {
+        return s.to_string();
     }
 
-    pub fn json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
-        const str = self.to_string();
-        try jw.write(&str);
-    }
-
-    pub fn zoton_deserialize_leaky(
-        _: std.mem.Allocator,
-        ctx: zoton.Context,
-        node_idx: std.zig.Zoir.Node.Index,
-    ) zoton.Error!@This() {
-        return switch (node_idx.get(ctx.zoir)) {
-            .string_literal => |s| parse(s) catch {
-                ctx.log_err(node_idx, "invalid deployment id '{s}'", .{s});
-                return error.InvalidType;
-            },
-            else => |node| {
-                ctx.log_err(node_idx, "expected string literal for Deployment.Id, found {s}", .{@tagName(node)});
-                return error.InvalidType;
-            },
-        };
-    }
     pub inline fn gt(a: @This(), b: @This()) bool {
         return @backingInt(a) > @backingInt(b);
     }
     pub inline fn lt(a: @This(), b: @This()) bool {
         return @backingInt(a) < @backingInt(b);
     }
-    pub inline fn eq(a: @This(), b: @This()) bool {
+    pub inline fn eql(a: @This(), b: @This()) bool {
         return @backingInt(a) == @backingInt(b);
     }
 };
@@ -276,8 +258,7 @@ pub fn remove_running(self: *@This(), gpa: std.mem.Allocator, remote: []const u8
         if (std.mem.eql(u8, s.remote, remote) and std.mem.eql(u8, s.pipeline, pipeline)) {
             self.running[idx] = self.running[self.running.len - 1];
             self.running = gpa.realloc(self.running, self.running.len - 1) catch self.running[0 .. self.running.len - 1];
-        } else
-            idx += 1;
+        } else idx += 1;
     }
 }
 

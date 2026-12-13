@@ -272,7 +272,7 @@ pub fn run(
     }
 
     const base_path = child_env.get("PATH") orelse "/usr/bin:/bin";
-    try resolved.apply(gpa, &child_env, base_path, mode, config.workspace);
+    try resolved.apply(gpa, &child_env, base_path, "/var/lib/weft/nix/store", mode, config.workspace);
     try child_env.put("WEFT_ENV", names_spec);
 
     const shell = child_env.get("SHELL") orelse "/bin/sh";

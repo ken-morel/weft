@@ -3,6 +3,7 @@ const std = @import("std");
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
+const argz = @import("../util/argz.zig");
 const Monitor = @import("../util/Monitor.zig");
 const format_bytes = @import("../util/sizes.zig").format_bytes;
 const wgraph = @import("../util/wgraph.zig");
@@ -129,65 +130,6 @@ pub fn install(
         log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
 }
 
-pub const MonitorFrom = union(enum) {
-    earliest,
-    now,
-    lookback_ns: i96,
-    timestamp: std.Io.Timestamp,
-
-    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, val: []const u8) !@This() {
-        if (std.mem.eql(u8, val, "earliest"))
-            return .earliest;
-        if (std.mem.eql(u8, val, "now"))
-            return .now;
-        if (val.len >= 3 and val[0] == '-') {
-            const unit = val[val.len - 1];
-            const num = std.fmt.parseInt(i96, val[1 .. val.len - 1], 10) catch return error.InvalidArgument;
-            if (num <= 0)
-                return error.InvalidArgument;
-            const mult: i96 = switch (unit) {
-                's' => std.time.ns_per_s,
-                'm' => std.time.ns_per_min,
-                'h' => std.time.ns_per_hour,
-                'd' => std.time.ns_per_day,
-                else => return error.InvalidArgument,
-            };
-            return .{ .lookback_ns = num * mult };
-        }
-        if (val.len == 19 and val[4] == '-' and val[7] == '-' and val[10] == 'T' and val[13] == ':' and val[16] == ':') {
-            const year = std.fmt.parseInt(i32, val[0..4], 10) catch return error.InvalidArgument;
-            const month = std.fmt.parseInt(u32, val[5..7], 10) catch return error.InvalidArgument;
-            const day = std.fmt.parseInt(u32, val[8..10], 10) catch return error.InvalidArgument;
-            const hour = std.fmt.parseInt(u64, val[11..13], 10) catch return error.InvalidArgument;
-            const min = std.fmt.parseInt(u64, val[14..16], 10) catch return error.InvalidArgument;
-            const sec = std.fmt.parseInt(u64, val[17..19], 10) catch return error.InvalidArgument;
-            if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 59)
-                return error.InvalidArgument;
-            const y: i64 = if (month <= 2) year - 1 else year;
-            const era: i64 = @divFloor(y, 400);
-            const yoe: i64 = y - era * 400;
-            const m: i64 = month;
-            const doy: i64 = @divFloor(153 * (if (m > 2) m - 3 else m + 9) + 2, 5) + day - 1;
-            const doe: i64 = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-            const days: i64 = era * 146097 + doe - 719468;
-            if (days < 0)
-                return error.InvalidArgument;
-            const epoch_secs: i96 = @as(i96, days) * 86400 + @as(i96, @intCast(hour * 3600 + min * 60 + sec));
-            return .{ .timestamp = .{ .nanoseconds = epoch_secs * std.time.ns_per_s } };
-        }
-        return error.InvalidArgument;
-    }
-
-    pub fn resolve(self: @This(), io: std.Io) std.Io.Timestamp {
-        return switch (self) {
-            .earliest => .{ .nanoseconds = 0 },
-            .now => std.Io.Clock.now(.real, io),
-            .lookback_ns => |ns| .{ .nanoseconds = @max(0, std.Io.Clock.now(.real, io).nanoseconds - ns) },
-            .timestamp => |ts| ts,
-        };
-    }
-};
-
 const MonitorRow = struct {
     pub const cell_ram: wgraph.CellOptions = .{
         .colors = &.{
@@ -258,7 +200,7 @@ pub fn monitor(
     term: *Term,
     inst: ClientInstall,
     remote: Remote,
-    from: MonitorFrom,
+    from: argz.Timestamp,
     max_samples: ?u32,
     raw: bool,
 ) !void {

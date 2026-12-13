@@ -159,22 +159,31 @@ pub const Client = struct {
     }
 };
 
-pub fn lock_client_by_key(self: *@This(), io: std.Io, key: Crypt.Key, block: bool) !?*const Client {
+pub fn lock(self: *@This(), io: std.Io, method: union(enum) { key: Crypt.Key, name: []const u8 }, block: bool) !?*const Client {
     if (block)
         try self.mutex.lockShared(io)
     else if (!self.mutex.tryLockShared(io))
         return null;
 
-    return for (self.clients) |*client| {
-        if (std.crypto.timing_safe.eql(Crypt.Key, client.key, key))
-            break client;
-    } else {
-        self.mutex.unlockShared(io);
-        return null;
+    return switch (method) {
+        .key => |key| for (self.clients) |*client| {
+            if (std.crypto.timing_safe.eql(Crypt.Key, client.key, key))
+                break client;
+        } else {
+            self.mutex.unlockShared(io);
+            return null;
+        },
+        .name => |name| for (self.clients) |*client| {
+            if (std.mem.eql(u8, client.name, name))
+                break client;
+        } else {
+            self.mutex.unlockShared(io);
+            return null;
+        },
     };
 }
 
-pub fn release_client(self: *@This(), io: std.Io) void {
+pub fn release(self: *@This(), io: std.Io) void {
     self.mutex.unlockShared(io);
 }
 
@@ -511,15 +520,15 @@ pub fn update(
             client_dir.deleteTree(io, "daemon") catch |err|
                 if (err != error.FileNotFound)
                     return err
-        else {
-            const daemon_dir = try client_dir.createDirPathOpen(
-                io,
-                "daemon",
-                .{ .open_options = .{ .iterate = true } },
-            );
-            defer daemon_dir.close(io);
-            try dp.write_dir(io, daemon_dir);
-        };
+                else {
+                    const daemon_dir = try client_dir.createDirPathOpen(
+                        io,
+                        "daemon",
+                        .{ .open_options = .{ .iterate = true } },
+                    );
+                    defer daemon_dir.close(io);
+                    try dp.write_dir(io, daemon_dir);
+                };
 
     for (ws_updates.items) |u| {
         const pattern, const maybe_perms = u;
@@ -528,19 +537,19 @@ pub fn update(
                 client_dir.deleteTree(io, pattern) catch |err|
                     if (err != error.FileNotFound)
                         return err
-            else {
-                const ws_dir = try client_dir.createDirPathOpen(
-                    io,
-                    pattern,
-                    .{ .open_options = .{ .iterate = true } },
-                );
-                defer ws_dir.close(io);
-                try perms.write_dir(io, ws_dir);
-            }
-        else
-            client_dir.deleteTree(io, pattern) catch |err|
-                if (err != error.FileNotFound)
-                    return err;
+                    else {
+                        const ws_dir = try client_dir.createDirPathOpen(
+                            io,
+                            pattern,
+                            .{ .open_options = .{ .iterate = true } },
+                        );
+                        defer ws_dir.close(io);
+                        try perms.write_dir(io, ws_dir);
+                    }
+            else
+                client_dir.deleteTree(io, pattern) catch |err|
+                    if (err != error.FileNotFound)
+                        return err;
     }
 
     if (new_name) |nn|
