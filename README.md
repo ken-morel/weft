@@ -46,7 +46,7 @@ Edit `weft/weft.zon`:
 }
 ```
 
-Create the pipeline script `weft/build.sh` (must start with a `#!` shebang):
+Create the pipeline script `weft/build` (scripts can have any extension or no extension — Weft resolves `weft/<name>` or `weft/<name>.*` — and must start with a `#!` shebang):
 
 ```sh
 #!/bin/sh
@@ -183,7 +183,7 @@ Each pipeline executes an entry script inside an isolated working directory on t
 
 ### Script Discovery and Format
 
-- By default (`.run = null`), Weft looks for `weft/<pipeline>` or `weft/<pipeline>.<ext>` (e.g. `weft/build.sh`, `weft/migrate.py`, `weft/bundle.ts`).
+- By default (`.run = null`), Weft looks for `weft/<pipeline>` or `weft/<pipeline>.*` — scripts can have **any extension or no extension at all** (e.g. `weft/build`, `weft/build.sh`, `weft/migrate.py`, `weft/bundle.ts`).
 - You can point to a different file with `.run = .{ .file = "shared_build" }` or embed a script inline with `.run = .{ .script = "..." }` **with a 16 KiB limit**.
 - Every script **must begin with a `#!` shebang** (for example `#!/bin/sh`, `#!/usr/bin/env bash`, or `#!/usr/bin/env bun`). The supervisor executes it directly via `execve`.
 
@@ -212,7 +212,7 @@ When a task starts:
 
 All resolved `.env.vars` entries are exported alongside these built-ins.
 
-### Example: Build Script (`weft/api_build.sh`)
+### Example: Build Script (`weft/api_build` or `weft/api_build.sh`)
 
 ```sh
 #!/bin/sh
@@ -221,7 +221,7 @@ cargo build --release
 cp target/release/api "$OUT/api_build/api"
 ```
 
-### Example: Service Script (`weft/api_serve.sh`)
+### Example: Service Script (`weft/api_serve` or `weft/api_serve.sh`)
 
 ```sh
 #!/bin/sh
@@ -662,7 +662,7 @@ What happens when `weft supervised ready` succeeds:
 - Fails with `NotSupervised` if `$WEFT_SUPERVISOR_SOCK` is not set (e.g. if run outside a supervised task).
 - Rejected with `not_a_service` if called from a task whose pipeline does not have a `.service` block.
 
-**Zero-downtime swap example (`weft/weft.zon` + `weft/api_serve.sh`):**
+**Zero-downtime swap example (`weft/weft.zon` + `weft/api_serve`):**
 
 ```zig
 .api_serve = .{

@@ -8,10 +8,16 @@ const Crypt = @import("Crypt.zig");
 
 pub const max_packet_size = std.math.maxInt(u16);
 
-const ZotoOptions: zoto.Options = .{
-    .hash = true,
-    .header = false,
-};
+fn zoto_options(comptime T: type) zoto.Options {
+    const has_hash = switch (@typeInfo(T)) {
+        .@"struct", .@"union", .@"enum", .@"opaque" => !@hasDecl(T, "zoto_no_hash"),
+        else => true,
+    };
+    return .{
+        .hash = has_hash,
+        .header = false,
+    };
+}
 
 reader: *std.Io.Reader,
 writer: *std.Io.Writer,
@@ -36,7 +42,7 @@ pub fn send(self: *@This(), buffer: []u8) !void {
 
 pub fn send_object(self: *@This(), buffer: []u8, comptime T: type, data: T) !void {
     var writer: std.Io.Writer = .fixed(buffer);
-    try zoto.serialize(&writer, T, data, ZotoOptions);
+    try zoto.serialize(&writer, T, data, zoto_options(T));
     try self.send(writer.buffered());
 }
 
@@ -69,7 +75,7 @@ pub fn recv_buf(self: *@This(), buf: []u8) ![]u8 {
 
 pub fn recv_object(self: *@This(), ara: std.mem.Allocator, comptime T: type) !T {
     var data: []const u8 = try self.recv(ara);
-    return try zoto.deserialize(ara, &data, T, ZotoOptions);
+    return try zoto.deserialize(ara, &data, T, zoto_options(T));
 }
 
 pub fn recv_object_buf(self: *@This(), buf: []u8, comptime T: type) !T {

@@ -130,6 +130,7 @@ pub const system = struct {
 };
 
 pub const Request = enum(RR) {
+    pub const zoto_no_hash = {};
     const RT = u4; // request type
     const RH = u64; // request schema hash
     const RR = @Int(.unsigned, @bitSizeOf(RT) + @bitSizeOf(RH));
