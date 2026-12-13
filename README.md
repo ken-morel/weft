@@ -9,50 +9,69 @@ Weft is a Linux deployment and task orchestration tool written in Zig. A single 
 - **Pluggable transports**: Remotes communicate over direct TCP, local stdio proxy scripts (`!<script>`), or dynamic address-provider scripts (`~<script>`).
 - **Authenticated wire protocol**: Client-to-daemon connections use an Ed25519 + X25519 handshake with per-request type-hash verification, encrypting all frames with XChaCha20-Poly1305 AEAD.
 
-**Contents:** [Quick Start](#quick-start) · [1. Installation & CLI](#1-installation-and-cli-reference) · [2. Project Configuration](#2-project-configuration-weftweftzon) · [3. Daemon & Supervisor](#3-daemon-and-supervisor-internals) · [4. GitHub Actions](#4-github-actions)
+**Contents:**
+[Quick Start](#quick-start) · [1. Installation](#1-installation) · [2. Deployments & Execution Model](#2-deployments-and-execution-model) · [3. Writing Pipeline Scripts](#3-writing-pipeline-scripts) · [4. CLI Reference](#4-cli-reference) · [5. Supervised Commands](#5-supervised-commands-weft-supervised) · [6. Project Configuration](#6-project-configuration-weftweftzon) · [7. Daemon & Supervisor Internals](#7-daemon-and-supervisor-internals) · [8. GitHub Actions](#8-github-actions)
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Install the daemon locally (registers your client key automatically)
+# 1. Install the daemon locally (registers your local client key automatically)
 sudo weft daemon install kvm-large
 
-# 2. Initialize a project
+# 2. Create a project and initialize Weft files
 mkdir myapp && cd myapp
 weft init
 ```
 
-Edit `weft/weft.zon` and add a pipeline script `weft/build.sh` (with a `#!/bin/sh` shebang):
+`weft init` creates `weft/weft.zon`, `weft/.gitignore`, `weft/do/`, and `weft/cache/`.
+
+Edit `weft/weft.zon`:
 
 ```zig
 .{
     .workspace = "myapp",
+    .remotes = .{
+        .local = .{ .groups = "local" },
+    },
     .pipelines = .{
         .build = .{
             .in = .{"@src"},
-            .env = .{ .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"} },
+            .env = .{
+                .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"},
+            },
         },
     },
 }
 ```
 
+Create the pipeline script `weft/build.sh` (must start with a `#!` shebang):
+
+```sh
+#!/bin/sh
+set -eu
+bun build src/index.ts --outdir "$OUT/build"
+```
+
+Validate, run, and optionally reuse the exact same Nix packages in a local dev shell:
+
 ```bash
-# 3. Validate and run
+# 3. Validate configuration, scripts, and dependencies
 weft check
+
+# 4. Run the build pipeline (harvested output lands in weft/do/<deployment>/build/)
 weft do build
+
+# 5. Open a local shell with the same Nix packages and env vars as the build pipeline
+weft env build
 ```
 
 ---
 
-## 1. Installation and CLI Reference
+## 1. Installation
 
-Commands accept arguments positionally or as named flags (`-<field> <value>`), with `--` terminating flag parsing. Commands with terminal UIs automatically emit plain append-only logs when `stdout` is not a TTY.
-
-### Installation
-
-#### Prebuilt Binary
+### Prebuilt Binary
 
 Prebuilt static binaries are published for Linux `x86_64` and `aarch64`:
 
@@ -63,7 +82,7 @@ sudo chmod +x /usr/local/bin/weft
 
 For nightly builds, replace `latest/download` with `download/nightly`.
 
-#### Building from Source
+### Building from Source
 
 Requires Zig `0.18.0-dev` (master):
 
@@ -75,121 +94,602 @@ The binary is output to `zig-out/bin/weft`.
 
 ---
 
-### CLI Commands
+## 2. Deployments and Execution Model
 
-#### `weft init` and `weft check`
+A **deployment** is a tracked, reproducible run of one or more pipeline targets orchestrated by `weft do`.
 
-- `weft init`
-  Initializes a workspace in the current directory by creating `weft/weft.zon`, `weft/.gitignore`, `weft/do/`, and `weft/cache/`.
-- `weft check`
-  Validates `weft/weft.zon`: verifies workspace/pipeline/mode/environment identifiers, checks that all pipeline inputs and sources exist, detects dependency cycles and duplicate outputs, checks remote group constraints (`.on`), and ensures referenced script files and required environment variables resolve.
+### Deployment IDs and State
 
-#### `weft do` and `weft resume`
+- Every `weft do` creates a new deployment with an 8-character lowercase Crockford Base32 ID (30-bit 250ms timestamp + 10-bit random salt, e.g. `1fx00zqy`), which sorts chronologically.
+- State is persisted in `weft/do/<deployment>/deployment.zon`, tracking the targets, uploaded sources, completed pipelines, produced artifacts (and which remote holds each), and any failed steps with remaining retries.
+- Packaged source snapshots are saved under `weft/do/<deployment>/@<source>/`, and outputs produced by top-level targets are automatically pulled back into `weft/do/<deployment>/<output>/`.
+- Commands that accept a `[deployment]` argument (`resume`, `task`, `artifact`) default to the **latest** deployment, and also accept any unique suffix of at least 2 characters (e.g. `zqy` for `1fx00zqy`).
 
-- `weft do {[mode:][remote.]pipeline | - ...} [--follow]`
-  Packages local sources, resolves the dependency graph for the specified targets, transfers required artifacts across remotes, and runs the tasks.
-  - Omitting `<remote>.` defaults to `local`.
-  - Omitting `<mode>:` on the first target defaults to `default`. Subsequent targets without an explicit `<mode>:` inherit the preceding target's mode (e.g. `weft do prod:db.migrate db.server` runs both in `prod` mode).
-  - A standalone `-` token acts as an execution barrier: all targets before `-` must complete before any target after `-` is scheduled (e.g. `weft do site_fetch - site_build`). Targets within the same stage run concurrently.
-  - Each deployment is assigned an 8-character lowercase Crockford Base32 ID (30-bit 250ms timestamp + 10-bit random salt) and recorded under `weft/do/<deployment>/deployment.zon`.
-  - By default, `weft do` treats `.service` pipelines as complete once they enter `.serving`; pass `--follow` to keep streaming logs and stay attached until they exit.
-- `weft resume [deployment]`
-  Resumes an interrupted or failed deployment from `weft/do/`, skipping steps already marked done and retrying failed or pending steps.
-  - `deployment` accepts a full 8-character ID or a unique suffix (minimum 2 characters), defaulting to the latest deployment.
+### Target Syntax and Sticky Modes
 
-#### `weft env`
+Targets passed to `weft do` have the form:
 
-- `weft env [mode:]name[,name...] [-- cmds...]`
-  Resolves Nix packages and environment variables for one or more comma-separated pipelines or environments (matching `pipelines` first, then `environments`), provisions any missing `/nix/store/` packages through the `local` daemon, and spawns `cmds` (or `$SHELL` if omitted) in the current working directory.
-  - Multiple environments are merged left-to-right, deduplicating packages and allowing later variables to override earlier ones.
-  - Prepends `/nix/store/<pkg>/bin` paths to `PATH` and exports `WEFT_ENV`, `WEFT_MODE`, `WEFT_WORKSPACE`, and `WEFT_VERSION`.
+```text
+[mode:][remote.]pipeline
+```
 
-#### `weft task`
+- **Default remote**: Omitting `<remote>.` targets `local`.
+- **Default and sticky mode**: Omitting `<mode>:` on the first target defaults to `default`. Subsequent targets without an explicit `<mode>:` **inherit the mode of the preceding target**:
+  ```bash
+  # Runs both db.migrate and db.server in 'prod' mode
+  weft do prod:db.migrate db.server
+
+  # Runs build in 'default' mode, then deploy and smoke_test in 'prod' mode
+  weft do build - prod:srv.deploy srv.smoke_test
+  ```
+
+### Dependency Resolution and Cross-Remote Artifacts
+
+When scheduling a target `<remote>.<pipeline>`, Weft walks its `.in` list recursively:
+
+1. **Source inputs (`@<source>`)** are snapshotted once on the client (respecting `.gitignore`, `.weftignore`, and `.ignore`), uploaded to the remote that needs them, and extracted directly into the task's working directory.
+2. **Artifact inputs (`<artifact>`)** resolve to the pipeline whose `.out` (or implicit pipeline name) produces `<artifact>`.
+   - If that producer has not run yet in this deployment, Weft schedules it automatically on the consumer's target remote (checking `.on` group constraints).
+   - If that producer already ran in an earlier stage on a **different** remote (for example, built on `builder` and consumed on `prod`), Weft automatically transfers the artifact between remotes before spawning the consumer.
+3. **Virtual grouping targets (`.run = .nothing`)** spawn no remote process; they simply require all upstream pipelines listed in their `.in` to complete.
+
+### Parallel Execution
+
+Weft maximizes concurrency automatically:
+
+- **Independent targets in the same stage** run in parallel across one or more remotes.
+  ```bash
+  # Runs web_build and api_build concurrently on local
+  weft do web_build api_build
+
+  # Runs web_build on local and api_build on builder concurrently
+  weft do web_build builder.api_build
+  ```
+- **Independent dependency branches** of a target also run in parallel. If `deploy` depends on both `web_build` and `api_build`, both builds run concurrently; `deploy` starts as soon as both finish.
+
+### Stage Barriers (`-`)
+
+A standalone `-` token between targets inserts an **execution barrier** separating stages. Every target (and all of its upstream dependencies) before `-` must complete before **any** target after `-` is scheduled.
+
+```bash
+# Stage 1: build web and api in parallel on 'builder'
+# Stage 2: run database migrations on 'prod'
+# Stage 3: start web and api services in parallel on 'prod'
+weft do builder.web_build builder.api_build - prod:prod.migrate - prod.web_serve prod.api_serve
+```
+
+Common uses for `-`:
+- **Cross-remote build-then-deploy**: `weft do builder.compile - prod.deploy` guarantees `compile` runs on `builder` first, then `prod.deploy` reuses and transfers the produced artifact instead of trying to run `compile` on `prod`.
+- **Ordered rollouts**: Run schema migrations (`migrate`) before restarting application servers (`serve`), or run smoke tests after services enter `.serving`.
+- **Phased multi-host deploys**: Deploy to a canary host before rolling out to the rest of the fleet (`weft do canary.deploy - eu1.deploy eu2.deploy`).
+
+### Services in Deployments
+
+Pipelines with a `.service` block are long-running processes:
+
+- When a service becomes ready (via `.ready = .{ .after = N }` or an explicit `weft supervised ready` call), its status transitions from `.running` to `.serving` and its outputs are harvested.
+- By default, `weft do` treats a `.serving` service as complete for deployment purposes, unblocking any downstream stages after `-` and exiting once all targets finish.
+- Pass `--follow` (`weft do prod.api_serve --follow`) to keep streaming logs and remain attached until the service exits.
+
+### Retries and Resuming
+
+- If a step fails (non-zero exit code or error), Weft decrements its `retries` counter (default `10`) and retries it automatically during `weft do`.
+- If a deployment fails after exhausting retries or is interrupted (e.g. `Ctrl+C` or network drop), run `weft resume [deployment]`. Weft reloads `deployment.zon`, skips every step already marked `done`, and continues executing pending or failed steps using the current `weft/weft.zon`.
+
+---
+
+## 3. Writing Pipeline Scripts
+
+Each pipeline executes an entry script inside an isolated working directory on the target remote.
+
+### Script Discovery and Format
+
+- By default (`.run = null`), Weft looks for `weft/<pipeline>` or `weft/<pipeline>.<ext>` (e.g. `weft/build.sh`, `weft/migrate.py`, `weft/bundle.ts`).
+- You can point to a different file with `.run = .{ .file = "shared_build" }` or embed a script inline with `.run = .{ .script = "..." }` (up to 16 KiB).
+- Every script **must begin with a `#!` shebang** (for example `#!/bin/sh`, `#!/usr/bin/env bash`, or `#!/usr/bin/env bun`). The supervisor executes it directly via `execve`.
+
+### Working Directory, Inputs, and Outputs
+
+When a task starts:
+- The working directory (`$PWD`) contains all extracted `@<source>` snapshots listed in `.in` and any persistent `.keep` cache directories mounted at their configured relative paths.
+- Upstream artifact inputs listed in `.in` are mounted **read-only** at `$IN/<artifact>/`.
+- Pre-created writable output directories exist at `$OUT/<output>/` for every declared output (defaulting to `$OUT/<pipeline_name>/`). Any files written there are harvested when the script exits `0` (or when a `.service` transitions to `.serving`).
+
+### Built-in Task Environment Variables
+
+| Variable | Description |
+| :--- | :--- |
+| `IN` | Directory containing read-only input artifacts (`/in` when mount-isolated) |
+| `OUT` | Directory for staged output artifacts (`/out` when mount-isolated) |
+| `PATH` | `/nix/store/<pkg>/bin` entries from `.env.pkgs` prepended ahead of standard paths |
+| `HOME`, `USER`, `LOGNAME` | Persistent workspace home directory and workspace user (`weft-<workspace>`) |
+| `TMPDIR` | Per-task temporary directory (`/tmp`) |
+| `WEFT_WORKSPACE` | Workspace name from `weft/weft.zon` |
+| `WEFT_PIPELINE` | Current pipeline name |
+| `WEFT_DEPLOYMENT` | Current 8-character deployment ID |
+| `WEFT_MODE` | Active execution mode (e.g. `default`, `prod`) |
+| `WEFT_VERSION` | Weft binary version string |
+| `WEFT_SUPERVISOR_SOCK` | UNIX socket path used by `weft supervised` commands (`/run/weft/supervisor.sock` when mount-isolated) |
+
+All resolved `.env.vars` entries are exported alongside these built-ins.
+
+### Example: Build Script (`weft/api_build.sh`)
+
+```sh
+#!/bin/sh
+set -eu
+cargo build --release
+cp target/release/api "$OUT/api_build/api"
+```
+
+### Example: Service Script (`weft/api_serve.sh`)
+
+```sh
+#!/bin/sh
+set -eu
+"$IN/api_build/api" --port "$PORT" &
+API_PID=$!
+
+# Wait until the HTTP health endpoint responds, then notify the supervisor
+until curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; do
+    kill -0 "$API_PID" 2>/dev/null || exit 1
+    sleep 0.2
+done
+
+weft supervised ready
+wait "$API_PID"
+```
+
+---
+
+## 4. CLI Reference
+
+Commands accept arguments positionally or as named flags (`-<field> <value>`), with `--` terminating flag parsing. Commands with terminal UIs automatically switch to plain append-only logs when `stdout` is not a TTY. Run `weft help` or `weft <command> --help` for built-in usage details.
+
+---
+
+### `weft init`
+
+Initializes a new Weft project in the current working directory.
+
+```bash
+weft init
+```
+
+Creates (without overwriting existing files):
+- `weft/weft.zon` — starter configuration using the current directory name as `.workspace` and a `local` remote
+- `weft/.gitignore` — ignores `do` and `cache`
+- `weft/do/` and `weft/cache/` — local deployment and cache directories
+
+---
+
+### `weft check`
+
+Validates `weft/weft.zon` without executing any tasks.
+
+```bash
+weft check
+```
+
+Verifies:
+- Workspace, pipeline, mode, environment, and remote identifiers
+- All `.in` artifact producers and `@<source>` references exist
+- No dependency cycles or duplicate output artifact names across pipelines
+- Remote `.on` group constraints and referenced script files exist
+- Required environment variables (`.vars` entries set to `null`) resolve from `.env` files or parent environments
+
+---
+
+### `weft do`
+
+Runs one or more pipeline targets in a new deployment.
+
+```bash
+weft do {[mode:][remote.]pipeline | - ...} [--follow]
+```
+
+- `targets`: One or more `[mode:][remote.]pipeline` targets, optionally separated into sequential stages by standalone `-` tokens.
+- `--follow`: Keep streaming logs and stay attached to `.service` tasks after they enter `.serving`.
+
+**Examples:**
+
+```bash
+# Run a single pipeline on 'local' in 'default' mode
+weft do build
+
+# Run two independent pipelines in parallel
+weft do web_build api_build
+
+# Build in stage 1, then migrate and serve in 'prod' mode in stages 2 and 3
+weft do builder.api_build - prod:prod.migrate - prod.api_serve
+
+# Start a local dev service and keep tailing its logs
+weft do dev_server --follow
+```
+
+---
+
+### `weft resume`
+
+Resumes an interrupted or failed deployment from `weft/do/`.
+
+```bash
+weft resume [deployment]
+```
+
+- `deployment`: Full 8-character deployment ID or a unique suffix (minimum 2 characters). Defaults to the latest deployment in `weft/do/`.
+
+Completed steps recorded in `deployment.zon` are skipped; pending and failed steps are retried using the current `weft/weft.zon`.
+
+**Examples:**
+
+```bash
+# Resume the most recent deployment
+weft resume
+
+# Resume a specific deployment by its last 3 characters
+weft resume zqy
+```
+
+---
+
+### `weft env`
+
+Runs a local shell or command inside the resolved Nix package and environment variable context of one or more pipelines or `.environments` entries.
+
+```bash
+weft env [mode:]name[,name...] [-- cmds...]
+```
+
+- `env`: Comma-separated list of pipeline or environment names (matching `.pipelines` first, then `.environments`), optionally prefixed with `<mode>:`.
+- `cmds`: Command and arguments to execute (pass after `--` if the command takes flags). Defaults to `$SHELL` when omitted.
+
+**How it reuses your local daemon's packages:**
+- `weft env` checks whether each resolved Nix package already exists under `/nix/store/<pkg>`.
+- If any packages are missing, it asks the `local` daemon to download and unpack them into `/var/lib/weft/nix/store/` (shared with `/nix/store/`).
+- Because both `weft env` and your local daemon's pipelines share the exact same unpacked Nix store, you can run local tooling (`cargo`, `bun`, `psql`, `zig`, etc.) with the **exact same pinned package versions** your pipelines use—without installing Nix, duplicating packages, or drifting from CI/production environments.
+- Multiple comma-separated entries are merged left-to-right: packages are deduplicated and later `.vars` override earlier ones.
+- Prepends `/nix/store/<pkg>/bin` to `PATH` and exports `WEFT_ENV`, `WEFT_MODE`, `WEFT_WORKSPACE`, and `WEFT_VERSION` in your current working directory.
+
+**Examples:**
+
+```bash
+# Open an interactive shell with the 'web_build' pipeline's packages and env vars
+weft env web_build
+
+# Run a single command using the 'bun' environment (note '--' before command flags)
+weft env bun -- bun test --watch
+
+# Combine a pipeline's environment with an extra database tool environment
+weft env api_build,db_tools -- psql "$DATABASE_URL" -c '\dt'
+
+# Evaluate mode-scoped packages and variables for 'prod'
+weft env prod:api_serve -- env
+```
+
+---
+
+### `weft task`
+
+Inspects, spawns, terminates, or monitors individual tasks on a remote daemon.
 
 - `weft task spawn {[mode:][remote.]pipeline} [deployment] [--follow]`
-  Executes a single pipeline step inside an existing deployment (defaulting to latest) without scheduling its upstream dependencies. All input artifacts required by the pipeline must already exist in that deployment. Pass `--follow` to keep streaming logs after a `.service` task enters `.serving`.
+  Spawns a single pipeline inside an existing deployment (defaulting to latest) without scheduling upstream dependencies. Required input artifacts must already exist in that deployment.
 - `weft task kill {[remote.]pipeline} [deployment] [-workspace <name>]`
-  Sends a termination request to the supervisor for the specified task in `deployment` (defaulting to latest).
+  Sends a termination request (`SIGTERM`) to the supervisor for the specified task.
 - `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>]`
-  Streams combined stdout/stderr for a running or completed task starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
+  Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
 - `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]`
-  Monitors a single task on a remote (defaulting to the latest deployment), displaying live CPU and memory graphs. Pass `--raw` to stream raw `zoto` poll responses to `stdout` (e.g. `weft task monitor site_build --raw | weft zoto decode --json`).
-- `kill`, `logs`, and `monitor` work from outside a project directory (or for CI-triggered remote-only deployments) when given a full 8-character deployment ID and `-workspace <name>` (e.g. `weft task logs prod.backend_run 1fx00zqy -workspace myapp`).
+  Displays live CPU and memory graphs for a single task (default interval `1000` ms). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
 
-#### `weft supervised`
+`kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
 
-- `weft supervised ready`
-  Notifies the task's supervisor over `$WEFT_SUPERVISOR_SOCK` (`/run/weft/supervisor.sock` in isolated tasks) that a `.service` task is ready, transitioning it immediately from `.running` to `.serving`. Running tasks receive the active `weft` binary at `/usr/local/bin/weft`.
+**Examples:**
 
-#### `weft artifact`
+```bash
+# Tail logs of the latest deployment's 'api_serve' task on 'prod'
+weft task logs prod.api_serve
+
+# Re-run only 'migrate' inside an existing deployment without rebuilding upstream steps
+weft task spawn prod:prod.migrate 1fx00zqy
+
+# Stop a running service from outside the project directory
+weft task kill prod.api_serve 1fx00zqy -workspace myapp
+
+# Stream live task metrics as JSON
+weft task monitor api_build -samples 10 --raw | weft zoto decode --json
+```
+
+---
+
+### `weft artifact`
+
+Transfers or inspects deployment artifacts stored under `weft/do/<deployment>/<name>/`.
 
 - `weft artifact pull <name> [remote] [deployment]`
   Downloads artifact `<name>` from `<remote>` (default `local`) into `weft/do/<deployment>/<name>/`.
 - `weft artifact push <name> [remote] [deployment]`
   Uploads artifact or source `<name>` from `weft/do/<deployment>/<name>/` to `<remote>` (default `local`).
 - `weft artifact register <name> [remote] [deployment]`
-  Records `<remote>` (default `local`) as holding `<name>` in `deployment.zon` without transferring files, and prints the local artifact directory path to `stdout`.
+  Records `<remote>` (default `local`) as holding `<name>` in `deployment.zon` without transferring files, and prints its local path to `stdout`.
 - `weft artifact path <name> [deployment]`
   Prints the local filesystem path `weft/do/<deployment>/<name>` to `stdout`.
 
-#### `weft cache`
+**Examples:**
 
-`pull` transfers persistent workspace caches from a remote into `weft/cache/<remote>/<cache>/`. `push` transfers from `weft/cache/` to a remote.
+```bash
+# Pull an intermediate build artifact from 'builder' for local inspection
+weft artifact pull api_build builder
 
-- `weft cache pull {remote[.cache]}`
-  Pulls a specific cache (`remote.cache`), or all caches referenced in `keep` across `weft/weft.zon` (`remote`).
-- `weft cache push {src_remote[.src_cache]} [dst_remote[.dst_cache]]`
-  Pushes one or more local caches to a remote:
-  - `a.foo` — pushes `weft/cache/a/foo` to remote `a` as `foo`.
-  - `a` — pushes all caches under `weft/cache/a/` to remote `a`.
-  - `a.foo b` or `a.foo b.foo` — pushes `weft/cache/a/foo` to remote `b` as `foo`.
-  - `a.foo b.bar` — pushes `weft/cache/a/foo` to remote `b` renamed as `bar`.
-  - `a b` — pushes all caches under `weft/cache/a/` to remote `b`.
-- `weft cache path {remote[.cache]}`
-  Prints `weft/cache/<remote>[/<cache>]`.
-
-#### `weft remote` and `weft daemon`
-
-- `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [template]`
-  Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [template]`, and registers the local client's public key. `user@` defaults to `root@`.
-- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey] [-name <name>]`
-  Registers a 64-character hex Ed25519 public key (defaulting to the local client's key) as a `sudo` client on a remote daemon over SSH (`weft daemon client add`).
-- `weft remote monitor [{remote_name|domain:port|ip:port|local}] [-samples <n>] [-from <timestamp>] [--raw]`
-  Streams host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a daemon (default `local`, requires `monitor` or `sudo` daemon permission). `-from` accepts `earliest`, `now`, `-<N><s|m|h|d>`, or `YYYY-MM-DDTHH:MM:SS`. Pass `--raw` to emit raw `zoto` frames to `stdout` (e.g. `weft remote monitor --raw | weft zoto decode --json`).
-- `weft daemon install [template]`
-  Installs the running binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host utilities into `/var/lib/weft/bin/`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`). Requires root.
-  - `template` is a hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
-- `weft daemon run`
-  Runs the daemon in the foreground.
-- `weft daemon reload`
-  Signals the running daemon over `/run/weft/weft.pipe` to reload `/etc/weft/weft.zon` and `/etc/weft/clients/`.
-- `weft daemon client <subcommand>`
-  Manages authorized clients stored as directories under `/etc/weft/clients/<name>/` and reloads the daemon automatically:
-  - `add <name> <key> [daemon_perms] [pattern=perms ...]` — Registers a named client (`daemon_perms` defaults to `none`; e.g. `sudo`, `monitor`, `workspace+monitor`) with optional `<pattern>=<perms>` workspace rules.
-  - `update <id> [pattern=perms ...] [-daemon <spec>] [-name <new_name>] [-key <new_key>]` — Updates an existing client identified by `name=<name>` or `key=<64hex>`. Supports `+`/`-` permission modifiers against current permissions (e.g. `-daemon +monitor`, `myapp=+task_kill`) and removes a workspace pattern when given an empty `<pattern>=`.
-  - `path <id>` — Prints `/etc/weft/clients/<name>` for `name=<name>` or `key=<64hex>`.
-  - Clients and individual permissions can also be managed directly on disk (run `weft daemon reload` afterwards):
-    - Delete a client: `rm -r "$(weft daemon client path name=<name>)"`
-    - Clear daemon permissions: `rm -r "$(weft daemon client path name=<name>)/daemon"`
-    - Remove a single permission: `rm "$(weft daemon client path name=<name>)/<workspace>/<permission>"`
-    - Add a single permission: `touch "$(weft daemon client path name=<name>)/<workspace>/<permission>"`
-
-#### `weft nix`, `weft zoto`, `weft key`, `weft version`
-
-- `weft nix search <query>` — Searches the Devbox Nix package index.
-- `weft nix query <name>` — Lists available versions, platforms, and store path identifiers (`<hash>-<name>-<version>`) for a package.
-- `weft nix info <pkg>` — Fetches `.narinfo` metadata for `<pkg>` (full identifier or 32-character store hash) from `cache.nixos.org` and prints it as YAML.
-- `weft zoto decode [file] [out] [--json]` — Decodes one or more consecutive `zoto` binary objects (from `file` or `-` for `stdin`) into ZOTON text with leading `// zoto:` / `// header:` metadata comments, or newline-delimited JSON (NDJSON) when `--json` is passed.
-- `weft zoto encode [file] [out] [-type <name>] [-header <bool>]` — Encodes one or more consecutive ZOTON objects (from `file` or `-` for `stdin`) into a `zoto` binary stream or file (`-` for `stdout`).
-- `weft zoto edit [file]` — Decodes a `zoto` binary file to a temporary `.zon` file, opens `$VISUAL`/`$EDITOR` (falling back to `vi`), and atomically re-encodes on exit. Passing `-` reads binary `zoto` from `stdin`, attaches the editor to `/dev/tty`, and writes the edited binary to `stdout`.
-- `weft key pub [path]` — Prints the 64-character hex Ed25519 public key of the local client, or of the seed key file at `path` (`-` reads a raw 32-byte seed from `stdin`).
-- `weft key priv [path]` — Prints the hex Ed25519 private key (64-byte secret key) of the local client, or of the seed at `path` (`-` for `stdin`).
-- `weft key gen` — Generates a new valid Ed25519 seed and prints it as hex.
-- `weft version` — Prints the build version and optimization mode.
+# Push a manually prepared artifact directory into the latest deployment on 'prod'
+DIR="$(weft artifact path bundle)"
+mkdir -p "$DIR" && cp dist.tar.gz "$DIR/"
+weft artifact push bundle prod
+```
 
 ---
 
-## 2. Project Configuration (`weft/weft.zon`)
+### `weft cache`
+
+Transfers persistent workspace caches (`.keep` directories) between remote daemons and local `weft/cache/<remote>/<cache>/`.
+
+- `weft cache pull {remote[.cache]}`
+  Pulls a single cache (`remote.cache`) or all caches referenced by `.keep` entries in `weft/weft.zon` (`remote`).
+- `weft cache push {src_remote[.src_cache]} [dst_remote[.dst_cache]]`
+  Pushes one or more local caches from `weft/cache/` to a remote:
+  - `a.foo` — pushes `weft/cache/a/foo` to remote `a` as `foo`
+  - `a` — pushes all caches under `weft/cache/a/` to remote `a`
+  - `a.foo b` or `a.foo b.foo` — pushes `weft/cache/a/foo` to remote `b` as `foo`
+  - `a.foo b.bar` — pushes `weft/cache/a/foo` to remote `b` renamed as `bar`
+  - `a b` — pushes all caches under `weft/cache/a/` to remote `b`
+- `weft cache path {remote[.cache]}`
+  Prints `weft/cache/<remote>[/<cache>]` to `stdout`.
+
+**Examples:**
+
+```bash
+# Seed a new remote 'staging' with the Cargo target cache from 'local'
+weft cache pull local.backend_target
+weft cache push local.backend_target staging
+
+# Inspect where a pulled cache lives on disk
+ls "$(weft cache path local.backend_target)"
+```
+
+---
+
+### `weft remote`
+
+Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
+
+- `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [extra...]`
+  Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely, and registers the local client's public key as a `sudo` client. `user@` defaults to `root@`.
+- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey] [-name <name>]`
+  Registers a 64-character hex Ed25519 public key (defaulting to the local client's public key) as a `sudo` client on a remote daemon over SSH (`weft daemon client add`).
+- `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
+  Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
+  - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
+  - `-from`: History start point: `earliest` (default), `now`, `-<N><s|m|h|d>` (e.g. `-30m`, `-2h`), or `YYYY-MM-DDTHH:MM:SS`.
+  - `--raw`: Emits raw `zoto` stat frames to `stdout` instead of rendering the TUI.
+
+**Examples:**
+
+```bash
+# Provision a fresh VPS with Weft using the kvm-small profile
+weft remote install root@195.201.10.42 kvm-small
+
+# Register a teammate's public key on a remote host via SSH alias
+weft remote register prod-box <64hex_pubkey> -name alice
+
+# Watch live host metrics for the last 15 minutes on 'prod'
+weft remote monitor prod -from -15m
+
+# Export 5 raw metric snapshots as JSON
+weft remote monitor prod -samples 5 --raw | weft zoto decode --json
+```
+
+---
+
+### `weft daemon`
+
+Installs, runs, reloads, and administers the **local** Weft daemon on a host (requires root).
+
+#### `weft daemon install [template]`
+
+Installs the running `weft` binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host coreutils into `/var/lib/weft/bin/`, registers the invoking user's client key as `sudo`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`).
+
+- `template`: Hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
+
+```bash
+sudo weft daemon install kvm-large
+sudo weft daemon install lxc-small-9400
+```
+
+#### `weft daemon run`
+
+Runs the daemon in the foreground using `/etc/weft/weft.zon` and `/etc/weft/clients/`. Typically invoked by the host init system (`systemd`, `runit`, `openrc`) or for local debugging.
+
+```bash
+sudo weft daemon run
+```
+
+#### `weft daemon reload`
+
+Signals the running daemon over `/run/weft/weft.pipe` to reload `/etc/weft/weft.zon` and `/etc/weft/clients/` without restarting active tasks.
+
+```bash
+sudo weft daemon reload
+```
+
+#### `weft daemon client <subcommand>`
+
+Manages authorized clients stored as directories under `/etc/weft/clients/<name>/` and automatically reloads the running daemon. (See [Client Authorization](#client-authorization-etcweftclients) for the full list of permissions, templates, and pattern rules.)
+
+- `weft daemon client add <name> <key> [daemon_perms] [pattern=perms ...]`
+  Registers a new client with a 64-character hex Ed25519 public key, daemon permissions (default `none`), and zero or more `<pattern>=<perms>` workspace rules.
+- `weft daemon client update <id> [pattern=perms ...] [-daemon <spec>] [-name <new_name>] [-key <new_key>]`
+  Updates an existing client identified by `name=<name>` or `key=<64hex>`. Supports `+` and `-` modifiers against current permissions (e.g. `-daemon +monitor`, `myapp=+task_kill`). Pass `<pattern>=` with an empty value to remove a workspace pattern.
+- `weft daemon client path <id>`
+  Prints `/etc/weft/clients/<name>` for `name=<name>` or `key=<64hex>`.
+
+**Examples:**
+
+```bash
+# Add a full administrator
+sudo weft daemon client add john <64hex_pubkey> sudo
+
+# Add a scoped CI client for workspace 'myapp'
+sudo weft daemon client add ci <64hex_pubkey> none myapp=read+task_spawn+artifact_push+cache_push
+
+# Grant host monitoring and remove task_kill on 'myapp' for an existing client
+sudo weft daemon client update name=ci -daemon +monitor myapp=-task_kill
+
+# Remove a workspace pattern from a client
+sudo weft daemon client update name=ci old_app=
+
+# Rename a client or rotate its key
+sudo weft daemon client update name=ci -key <new_64hex_pubkey>
+
+# Manual filesystem edits (run `sudo weft daemon reload` afterwards)
+sudo rm -r "$(sudo weft daemon client path name=john)"                  # delete client
+sudo rm -r "$(sudo weft daemon client path name=john)/daemon"           # clear daemon permissions
+sudo rm "$(sudo weft daemon client path name=john)/myapp/task_kill"     # remove one permission
+sudo touch "$(sudo weft daemon client path name=john)/myapp/task_spawn" # add one permission
+sudo weft daemon reload
+```
+
+---
+
+### `weft nix`
+
+Searches and inspects Nix binary packages for use in `.env.pkgs`.
+
+- `weft nix search <query>` — Searches the Devbox Nix package index for matching packages.
+- `weft nix query <name>` — Lists available versions, platforms, and exact store path identifiers (`<hash>-<name>-<version>`) for a package.
+- `weft nix info <pkg>` — Fetches `.narinfo` metadata for `<pkg>` (full `<hash>-<name>` or 32-character store hash) from `cache.nixos.org` and prints it as YAML.
+
+**Examples:**
+
+```bash
+weft nix search bun
+weft nix query bun
+weft nix info qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2
+```
+
+---
+
+### `weft zoto`
+
+Inspects, encodes, and edits `zoto` binary files and streams (used internally by Weft for task specs, status files, and raw monitor streams) via ZOTON text or NDJSON.
+
+- `weft zoto decode [file] [out] [--json]` — Decodes one or more consecutive `zoto` binary objects (`file` and `out` default to `-` for `stdin`/`stdout`) into ZOTON with leading `// zoto:` / `// header:` comments, or newline-delimited JSON with `--json`.
+- `weft zoto encode [file] [out] [-type <name>] [-header <bool>]` — Encodes ZOTON text into `zoto` binary.
+- `weft zoto edit [file]` — Decodes a `zoto` file to a temporary `.zon` file, opens `$VISUAL`/`$EDITOR` (falling back to `vi`), and atomically re-encodes on exit. Passing `-` reads from `stdin`, attaches the editor to `/dev/tty`, and writes the edited binary to `stdout`.
+
+**Examples:**
+
+```bash
+# Inspect a raw monitor stream as JSON
+weft remote monitor -samples 1 --raw | weft zoto decode --json
+
+# Inspect a task's stored spec on a daemon host
+sudo weft zoto decode /var/lib/weft/workspace/myapp/task/build/1fx00zqy/spec
+```
+
+---
+
+### `weft key`
+
+Inspects and generates Ed25519 client keys (`~/.config/weft/key`).
+
+- `weft key pub [path]` — Prints the 64-character hex Ed25519 public key of the local client, or derives it from a 32-byte seed file at `path` (`-` reads from `stdin`).
+- `weft key priv [path]` — Prints the hex Ed25519 private key (64-byte secret key) of the local client, or derives it from `path` (`-` for `stdin`).
+- `weft key gen` — Generates a new random Ed25519 seed and prints it as hex.
+
+**Examples:**
+
+```bash
+# Print your local public key to share with a daemon admin
+weft key pub
+
+# Generate a dedicated CI seed key and inspect its public key
+weft key gen > ci.seed
+weft key pub ci.seed
+```
+
+---
+
+### `weft version`
+
+Prints the Weft build version and optimization mode (`Debug`, `ReleaseSafe`, `ReleaseFast`, `ReleaseSmall`).
+
+```bash
+weft version
+```
+
+---
+
+## 5. Supervised Commands (`weft supervised`)
+
+`weft supervised` is a dedicated command group intended to be run **from inside a supervised task** (not from your workstation CLI). It communicates with the task's parent supervisor over the UNIX domain socket at `$WEFT_SUPERVISOR_SOCK` (`/run/weft/supervisor.sock` inside mount-isolated tasks).
+
+To guarantee that supervised commands are always callable inside any pipeline script, the supervisor **always bind-mounts the active `weft` binary read-only at `/usr/local/bin/weft`**—even when host binary isolation (`isolate.bin = true` or `tune.io.isolate_host_bin = true`) is enabled.
+
+### `weft supervised ready`
+
+Notifies the supervisor that a `.service` task has finished initializing and is ready to serve traffic.
+
+```sh
+weft supervised ready
+```
+
+What happens when `weft supervised ready` succeeds:
+1. The task transitions immediately from `.running` to `.serving`.
+2. Any staged outputs in `$OUT/<output>/` are harvested immediately.
+3. If `.service.siblings = .ready` is configured, deferred `.sibling` handling (such as `.kill`ing the previous deployment's instance) runs now—enabling zero-downtime service swaps where the old instance stays alive until the new instance confirms readiness.
+4. Any `weft do` or `weft task spawn` client waiting on this service treats the step as ready and proceeds to downstream stages (unless `--follow` was passed).
+
+**Behavior with `.service.ready` modes:**
+- `.{ .after = N }`: Calling `weft supervised ready` transitions the service to `.serving` *early* before the `N`-second timer expires; if it is never called, the service still transitions automatically after `N` seconds.
+- `.{ .within = N }`: The task **must** call `weft supervised ready` within `N` seconds; otherwise the supervisor terminates it and marks it `.failed`.
+
+**Errors:**
+- Fails with `NotSupervised` if `$WEFT_SUPERVISOR_SOCK` is not set (e.g. if run outside a supervised task).
+- Rejected with `not_a_service` if called from a task whose pipeline does not have a `.service` block.
+
+**Zero-downtime swap example (`weft/weft.zon` + `weft/api_serve.sh`):**
+
+```zig
+.api_serve = .{
+    .in = .{"api_build"},
+    .service = .{
+        .ready = .{ .within = 30 },
+        .siblings = .ready,
+    },
+    .sibling = .{ .then = .kill },
+},
+```
+
+```sh
+#!/bin/sh
+set -eu
+"$IN/api_build/api" --listen "127.0.0.1:$PORT" &
+PID=$!
+
+# Wait for the new instance to pass its readiness probe
+until curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
+    kill -0 "$PID" 2>/dev/null || exit 1
+    sleep 0.2
+done
+
+# Mark ready (supervisor now kills the previous deployment's api_serve sibling)
+weft supervised ready
+wait "$PID"
+```
+
+---
+
+## 6. Project Configuration (`weft/weft.zon`)
 
 A project is defined by `weft/weft.zon`, pipeline scripts in `weft/`, and optional `.env` files in the project root.
 
@@ -213,24 +713,56 @@ A project is defined by `weft/weft.zon`, pipeline scripts in `weft/`, and option
             └── <cache>/    # Pulled workspace caches
 ```
 
+### ZOTON Format
+
+Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `deployment.zon`) use **ZOTON** (valid Zig Object Notation parsed by `src/util/zoton.zig`, supporting keyed maps, closed error sets, and error unions). Map keys containing special characters such as `:` (e.g. mode-prefixed `.vars` entries like `.@"prod:BASE_PATH"`) use standard ZON identifier quoting.
+
+---
+
 ### Root Schema (`weft/weft.zon`)
 
-Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `deployment.zon`) use **ZOTON** (valid ZON syntax parsed via `src/util/zoton.zig`, supporting keyed maps, closed error sets, and error unions). Keys containing special characters such as `:` (e.g. mode-prefixed `.vars` entries like `.@"prod:BASE_PATH"`) use standard ZON identifier quoting.
+```zig
+struct {
+    workspace: []const u8,                                        // required
+    modes: []const []const u8 = &.{"default"},
+    retention: struct { artifacts: u32, archive: u32 } = .{
+        .artifacts = 2,
+        .archive = 10,
+    },
+    sources: Map([]const u8) = .{ .src = ".\n!/weft" },
+    environments: Map(Env) = .{},
+    pipelines: Map(Pipeline) = .{},
+    remotes: Map(Remote) = .{
+        .local = .{ .groups = "local" },
+    },
+}
+```
+
+**Example `weft/weft.zon`:**
 
 ```zig
 .{
-    .workspace = "myapp",
+    .workspace = "acme.myapp",
     .modes = .{ "default", "prod" },
     .retention = .{ .archive = 10, .artifacts = 2 },
     .sources = .{
-        .backend = "backend/",
+        .api = "api/",
         .web =
         \\web/
         \\!node_modules
+        \\!dist
         ,
     },
     .environments = .{
-        .bun = .{ .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"} },
+        .bun = .{
+            .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"},
+        },
+        .db = .{
+            .vars = .{
+                .DATABASE_URL = "postgresql://postgres:@127.0.0.1:5432/myapp_dev",
+                .@"prod:DATABASE_URL" = null, // resolved from .env / .env.db in prod mode
+            },
+        },
     },
     .pipelines = .{
         .web_build = .{
@@ -238,6 +770,21 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
             .in = .{"@web"},
             .keep = .{ .web_modules = "node_modules/" },
             .env = .{ .uses = .{"bun"} },
+        },
+        .api_serve = .{
+            .on = .{"run"},
+            .in = .{ "@api", "web_build" },
+            .out = .{},
+            .env = .{
+                .uses = .{ "bun", "db" },
+                .vars = .{ .PORT = "8080" },
+            },
+            .service = .{
+                .ready = .{ .within = 30 },
+                .siblings = .ready,
+            },
+            .sibling = .{ .then = .kill },
+            .restart = true,
         },
     },
     .remotes = .{
@@ -247,253 +794,270 @@ Configuration files (`weft/weft.zon`, `client.zon`, `/etc/weft/weft.zon`, and `d
 }
 ```
 
-- `workspace` (`[]const u8`, required): Project identifier used by remote daemons to namespace state on disk. Must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
-- `modes` (`[]const []const u8`, default `.{"default"}`): Valid execution modes accepted in `<mode>:<remote>.<pipeline>` targets and `<mode>:<item>` conditional configuration entries.
-- `sources` (optional map of `<name> = "<spec>"`): When omitted or `null`, defaults to `.{ .src = "." }`. Each `<spec>` may be a single-line relative directory path or a multiline string where the first line is the root directory and subsequent lines are glob patterns relative to that directory (blank lines and `#` comments are ignored):
-  - Positive patterns (`src/`, `/build.zig`, `*.zig`) include matching paths; `!`-prefixed patterns (`!dist/`, `!*.log`) exclude them. Rules are evaluated in order (last match wins), and directory patterns match nested files.
-  - When at least one include pattern is present, only matched paths are included; when only exclude patterns (or no patterns) are present, everything not ignored by `.gitignore`/`.weftignore`/`.ignore` is included by default.
-  - Patterns without a `/` match at any depth; prefix with `/` or `./` to anchor to the source root (e.g. `/src`).
-- `environments` (map of `<name> = .{ ... }`, default `.{}`): Reusable package/variable bundles referenced from pipeline `.env.uses`.
-- `pipelines` (map of `<name> = .{ ... }`, default `.{}`): Task definitions.
-- `remotes` (map of `<name> = .{ ... }`, default `.{ .local = .{ .groups = "local" } }`): Target hosts.
-- `retention` (default `.{ .archive = 10, .artifacts = 2 }`): Number of recent deployments for which a remote daemon retains harvested output directories (`artifacts`) and task status/log records (`archive`). Enforced automatically whenever a new task is spawned.
+- **`workspace`** (required): Project identifier used by remote daemons to namespace state under `/var/lib/weft/workspace/<workspace>/` and match client authorization patterns. Consists of dot-separated segments (`seg[.seg ...]`) of ASCII alphanumeric characters, `_`, or `-` (no bare `_` segment). Leading `@` is reserved for system workspaces.
+- **`modes`**: Valid execution modes accepted in `<mode>:<remote>.<pipeline>` CLI targets and `<mode>:<item>` conditional configuration entries.
+- **`retention`**: Default number of recent deployments for which a remote daemon retains harvested output directories (`artifacts`) and task status/log records (`archive`). Enforced automatically whenever a new task is spawned.
+- **`sources`**: Named source directories packaged by `weft do`. Defaults to `.{ .src = ".\n!/weft" }`.
+- **`environments`**: Reusable package and variable bundles referenced from `.env.uses` or `weft env`.
+- **`pipelines`**: Task definitions keyed by pipeline name.
+- **`remotes`**: Target hosts keyed by remote name.
+
+---
+
+### `.sources`
+
+Each entry maps a `<name>` to a source specification string: either a single-line relative directory path, or a multiline string where the first line is the root directory and subsequent lines are glob rules relative to that directory (blank lines and `#` comments are ignored):
+
+```zig
+.sources = .{
+    // Include everything in backend/ not ignored by .gitignore/.weftignore/.ignore
+    .backend = "backend/",
+
+    // Exclude specific paths on top of ignore files
+    .web =
+    \\web/
+    \\!node_modules/
+    \\!*.log
+    ,
+
+    // Whitelist mode: when any positive pattern is present, only matched paths are included
+    .migrations =
+    \\.
+    \\/migrations/
+    \\/schema.sql
+    \\!migrations/scratch/
+    ,
+},
+```
+
+- Positive patterns (`src/`, `/build.zig`, `*.zig`) include matching paths; `!`-prefixed patterns (`!dist/`, `!*.log`) exclude them. Rules are evaluated in order (last match wins), and directory patterns match nested files.
+- When at least one positive include pattern is present, only matched paths are included; when only exclude patterns (or no patterns) are present, everything not ignored by `.gitignore`, `.weftignore`, or `.ignore` is included by default.
+- Patterns without a `/` match at any depth; prefix with `/` or `./` to anchor to the source root.
+- `.git`, `.jj`, `weft/do`, and `weft/cache` are always excluded.
 
 ---
 
 ### `.pipelines`
 
-Each entry under `.pipelines` is declared as `.<name> = .{ ... }`; the key is the pipeline's identifier (do not specify a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
+Each entry under `.pipelines` is declared as `.<pipeline_name> = .{ ... }`; the map key is the pipeline's identifier (do not write a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
+
+#### Pipeline Schema
 
 ```zig
-.{
-    .in = .{},                            // []const []const u8
-    .out = null,                          // ?[]const []const u8
-    .run = null,                          // ?Run (.{ .script = ... }, .{ .file = ... }, .nothing)
-    .tune = .{},                          // Tune
-    .timeout = null,                      // ?u32 (seconds)
-    .retries = 10,                        // u16
-    .restart = false,                     // bool
-    .retention = null,                    // ?Retention
-    .sibling = .{ .then = .ignore },      // HandleSibling
-    .service = null,                      // ?Service
-    .keep = .{},                          // map of <cache_name> = "<relative_path>"
-    .on = null,                           // ?[]const []const u8
-    .env = .{
-        .uses = .{},                      // []const []const u8
-        .vars = .{},                      // map of <KEY> = "<value>" | null
-        .pkgs = .{},                      // []const []const u8
-    },
+struct {
+    in: []const []const u8 = &.{},
+    out: ?[]const []const u8 = null,
+    run: ?Run = null,
+    on: ?[]const []const u8 = null,
+    keep: Map([]const u8) = .{},
+    env: struct {
+        uses: []const []const u8 = &.{},
+        pkgs: []const []const u8 = &.{},
+        vars: Map(?[]const u8) = .{},
+    } = .{},
+    sibling: HandleSibling = .{ .then = .ignore },
+    service: ?Service = null,
+    tune: Tune = .{},
+    timeout: ?u32 = null,
+    retries: u16 = 10,
+    restart: bool = false,
+    retention: ?struct { artifacts: u32, archive: u32 } = null,
 }
 ```
 
-#### `.in` and `.out`
+#### `.in`, `.out`, and Mode Filtering
 
-- **Source inputs (`@<source>`)**: An entry in `.in` starting with `@` (e.g. `"@backend"`, or `"@src"` for the default root source) references an entry in `.sources`. During `weft do`, the client snapshots the source directory (respecting `.gitignore`, `.weftignore`, and `.ignore`, and always excluding `.git`, `.jj`, `weft/do`, and `weft/cache`), uploads it to the target remote, and extracts it directly into the task's working directory.
-- **Artifact inputs (`<artifact>`)**: An entry in `.in` without a leading `@` references an output produced by another pipeline. Upstream producer pipelines run on the same target remote as the consumer step; their harvested outputs are mounted read-only at `$IN/<artifact>`.
-- **Outputs**: When `.out` is `null` (default), the pipeline implicitly declares a single output named `<pipeline.name>`. Providing `.out` overrides the output list (use `.out = &.{}` for tasks that produce no artifacts). Files written to `$OUT/<output>` during execution are harvested when the script exits with code `0`; outputs of top-level deployment targets are automatically pulled back to `weft/do/<deployment>/<output>/`.
-- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, and `.env.vars` keys may be prefixed with `<mode>:` (e.g. `"prod:migrate"`), activating that entry only when the step runs under `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
+- **Source inputs (`@<source>`)**: References an entry in `.sources` (e.g. `"@web"`, or `"@src"` for the default root source). Extracted directly into the task's working directory.
+- **Artifact inputs (`<artifact>`)**: References an output produced by another pipeline. Mounted read-only at `$IN/<artifact>/`.
+- **Outputs (`.out`)**: When `null` (default), the pipeline implicitly declares a single output named `<pipeline_name>` at `$OUT/<pipeline_name>/`. Set `.out = .{}` for tasks that produce no artifacts, or `.out = .{ "bin", "assets" }` for multiple named outputs.
+- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, and `.env.vars` keys may be prefixed with `<mode>:` (e.g. `"prod:migrate"` or `.@"prod:LOG_LEVEL" = "info"`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
 
 #### `.run`
 
 ```zig
-pub const Run = union(enum) {
+union(enum) {
     script: []const u8,
     file: []const u8,
     nothing,
-};
+}
 ```
 
-- `.{ .script = "..." }`: Inline entry script (must start with a `#!` shebang; capped at 16 KiB).
-- `.{ .file = "name" }`: Loads `weft/<name>` or `weft/<name>.*` (e.g. `.sh`, `.js`, `.py`).
-- `null` (default): Resolves `weft/<pipeline.name>` or `weft/<pipeline.name>.*`.
-- `.nothing`: Virtual target that spawns no remote process, used to group upstream dependencies in `.in`.
+- `null` (default): Loads `weft/<pipeline_name>` or `weft/<pipeline_name>.*`.
+- `.{ .file = "build_common" }`: Loads `weft/build_common` or `weft/build_common.*`.
+- `.{ .script = "#!/bin/sh\necho hello\n" }`: Inline entry script (must start with `#!`; capped at 16 KiB).
+- `.nothing`: Virtual target that spawns no remote process, used to group upstream dependencies in `.in` (e.g. `.all = .{ .in = .{ "web_build", "api_build" }, .run = .nothing }`).
 
 #### `.on`
 
-Optional list of remote group tags (`?[]const []const u8`). When `null`, the pipeline may run on any remote. When set, the pipeline is restricted to remotes whose tag string contains at least one matching tag.
+Optional list of remote group tags (`?[]const []const u8`). When `null`, the pipeline may run on any remote. When set (e.g. `.on = .{ "build", "x86" }`), the pipeline is restricted to remotes whose `.groups` string contains at least one matching tag.
 
 #### `.keep`
 
-Map of `<cache_name>` to `<relative_workdir_path>` (`zoton.Map([]const u8)`):
+Maps persistent cache names to relative paths inside the task's working directory:
 
 ```zig
 .keep = .{
-    .backend_target = "target/",
-    .node_modules = "node_modules/",
+    .cargo_target = "target/",
+    .web_modules = "node_modules/",
+    .@"prod:build_cache" = ".cache/",
 },
 ```
 
-Each entry mounts (or symlinks under `isolate.mount = false`) a persistent workspace directory `/var/lib/weft/workspace/<workspace>/keep/<cache_name>/` into the task's working directory at `<relative_workdir_path>`. Keep names may be prefixed with `<mode>:`.
+Each entry mounts (or symlinks when `isolate.mount = false`) `/var/lib/weft/workspace/<workspace>/keep/<cache_name>/` at `<relative_workdir_path>`. Cache names may be prefixed with `<mode>:`.
 
 #### `.sibling`
 
 ```zig
-pub const HandleSibling = struct {
-    then: union(enum) {
-        kill,
-        ignore,
-        fail,
-        skip,
-    },
-    wait: u32 = 0,
-    poll: u32 = 5,
-};
+struct {
+    then: union(enum) { kill, ignore, fail, skip },
+    wait: u32 = 0,   // seconds to wait for active siblings to exit
+    poll: u32 = 5,   // polling interval in seconds while waiting
+}
 ```
 
-Determines how the supervisor handles existing active tasks for the same `<workspace>/<pipeline>` (discovered via `/var/lib/weft/active/`):
+Controls how the supervisor handles already-active tasks for the same `<workspace>/<pipeline>` (discovered via `/var/lib/weft/active/`):
 
-- If `wait > 0`, the supervisor polls every `poll` seconds for up to `wait` seconds for active siblings to exit.
+- If `wait > 0`, polls every `poll` seconds for up to `wait` seconds for active siblings to exit.
 - If siblings remain active after `wait` expires:
   - `.kill`: Sends `SIGTERM` to each sibling's supervisor and waits for termination before spawning.
-  - `.ignore`: Runs concurrently alongside existing siblings.
+  - `.ignore` *(default)*: Runs concurrently alongside existing siblings.
   - `.fail`: Fails the new task immediately.
   - `.skip`: Marks the new task `.skipped` and exits without running the script.
 
 #### `.service`
 
 ```zig
-pub const Service = struct {
+struct {
     ready: union(enum) {
-        after: u32,
-        within: u32,
+        after: u32,   // auto-ready after N seconds alive (or earlier via `weft supervised ready`)
+        within: u32,  // must call `weft supervised ready` within N seconds, else failed
     },
     siblings: enum {
-        start,
-        ready,
+        start,        // handle .sibling before spawning (default)
+        ready,        // defer .sibling handling until this service transitions to .serving
     } = .start,
-};
+}
 ```
 
-Marks a pipeline as a long-running service. Once the task reaches readiness, its status transitions from `.running` to `.serving`, outputs are harvested, and `weft do` / `weft task spawn` treat the step as complete unless `--follow` is passed (which keeps streaming logs until the process exits). Use `weft task logs` or `weft task monitor` to inspect a `.serving` task later.
-
-- `ready` (required, no default):
-  - `.{ .after = N }`: Transitions to `.serving` automatically if the process stays alive for `N` seconds without crashing (or earlier if it calls `weft supervised ready` via `$WEFT_SUPERVISOR_SOCK`).
-  - `.{ .within = N }`: Requires the process to call `weft supervised ready` within `N` seconds; otherwise the supervisor terminates it and marks it `.failed`.
-  - *(Independent of `.timeout`, which enforces the global lifetime limit across both `.running` and `.serving`.)*
-- `siblings`: When `.sibling` handling runs:
-  - `.start` (default): Handles active siblings before spawning the new task.
-  - `.ready`: Spawns the new task alongside existing siblings and defers `.sibling` handling until the new task transitions from `.running` to `.serving`.
+Marks a pipeline as a long-running service. Once ready, its status transitions from `.running` to `.serving`, outputs are harvested, and `weft do` treats the step as complete unless `--follow` is passed. `.service.ready` is independent of `.timeout`, which limits total lifetime across both `.running` and `.serving`.
 
 #### `.env`, `.environments`, and `.env` Files
 
-Top-level `.environments` entries are declared as `.<name> = .{ .uses = ..., .pkgs = ..., .vars = ... }` (without a `.name` field):
+Top-level `.environments` entries share the same fields as a pipeline's `.env`:
 
 ```zig
-.environments = .{
-    .db = .{
-        .vars = .{
-            .DATABASE_URL = "postgresql://postgres:@localhost:6100/myapp",
-        },
-    },
-    .bun = .{
-        .pkgs = .{"qkydg77xf2s395md9fq0a6djjpq7fzh4-bun-1.4.2"},
-    },
-},
+// Schema for each entry in .environments and for pipeline.env
+struct {
+    uses: []const []const u8 = &.{},   // parent .environments names (up to 100 levels deep)
+    pkgs: []const []const u8 = &.{},   // Nix store identifiers "<hash>-<name>-<version>"
+    vars: Map(?[]const u8) = .{},      // literal value, or null to resolve from .env files
+}
 ```
 
-Each pipeline's `.env` uses the same fields:
+When a `.vars` entry has value `null`, Weft resolves `<KEY>` from project `.env` files in order:
+1. `.env.<pipeline_or_env_name>` in the project root
+2. `.env` in the project root
+3. Inherited parent environments listed in `uses`
 
-```zig
-.env = .{
-    .uses = .{ "db", "bun" },
-    .pkgs = .{},
-    .vars = .{
-        .PORT = "8080",
-        .DATABASE_URL = null,
-    },
-},
-```
-
-- `uses`: Names of top-level `.environments` entries to inherit (supports up to 100 levels of nesting and `<mode>:` prefixes).
-- `pkgs`: Nix store package names (`"<hash>-<name>-<version>"`) to unpack and prepend to `PATH` (supports `<mode>:` prefixes).
-- `vars`: Map of variable names to values or `null` (keys support `<mode>:` prefixes). When the value is `null`, Weft resolves `<KEY>` from project `.env` files in the following order:
-  1. `.env.<pipeline_or_env_name>` in the project root
-  2. `.env` in the project root
-  3. Inherited parent environments listed in `uses`
+If a `null` variable cannot be resolved in any of these, `weft check` and `weft do` fail with an error.
 
 #### `.tune`
 
 ```zig
-pub const Tune = struct {
-    const Cpu = struct {
-        max: ?u64 = null,
-        quota: ?u64 = null,
-    };
-    const Mem = struct {
-        max: ?u64 = null,
-        high: ?u64 = null,
-        oom_score_adjust: ?i32 = null,
-        swap: Swap = .{},
-        const Swap = struct {
-            max: ?u64 = null,
-        };
-    };
-    const Net = struct {
-        private: bool = false,
+struct {
+    cpu: struct {
+        max: ?u64 = null,              // cgroup v2 cpu.max quota (microseconds)
+        quota: ?u64 = null,            // cgroup v2 cpu.max period (microseconds)
+    } = .{},
+    mem: struct {
+        max: ?u64 = null,              // cgroup v2 memory.max (bytes)
+        high: ?u64 = null,             // cgroup v2 memory.high (bytes)
+        oom_score_adjust: ?i32 = null, // /proc/self/oom_score_adj (-1000..1000)
+        swap: struct {
+            max: ?u64 = null,          // cgroup v2 memory.swap.max (bytes)
+        } = .{},
+    } = .{},
+    net: struct {
+        private: bool = false,         // unshare CLONE_NEWNET (loopback only)
         hosts: []const u8 =
             \\127.0.0.1 localhost localhost.localdomain
             \\::1 localhost localhost.localdomain
             \\
         ,
-    };
-    const Io = struct {
-        io_weight: ?u32 = null,
-        pids_max: ?u64 = null,
+    } = .{},
+    io: struct {
+        io_weight: ?u32 = null,        // cgroup v2 io.weight (1..10000)
+        pids_max: ?u64 = null,         // cgroup v2 pids.max
         mount: []const struct {
-            []const u8,
+            []const u8,                // target path inside sandbox
             enum { tmpfs, read, read_write },
-            []const u8,
+            []const u8,                // host source path (or size/options for tmpfs)
         } = &.{},
-        isolate_host_bin: bool = false,
-    };
-    cpu: Cpu = .{},
-    mem: Mem = .{},
-    net: Net = .{},
-    io: Io = .{},
-};
+        isolate_host_bin: bool = false,// omit host /bin and /lib* mounts (Nix-only)
+    } = .{},
+}
 ```
 
-- `cpu`: Configures cgroup v2 `cpu.max` (`max` quota and `quota` period in microseconds).
-- `mem`: Configures cgroup v2 `memory.max`, `memory.high`, `memory.swap.max` (bytes), and `/proc/self/oom_score_adj`.
-- `net`: `private = true` unshares `CLONE_NEWNET` and brings up `lo` (`127.0.0.1` / `::1`) with no external interfaces; `hosts` populates `/etc/hosts` when mount isolation is enabled.
-- `io`: Configures cgroup v2 `io.weight`, `pids.max`, custom mounts `.{ "<target_path>", .<mode>, "<source_path>" }` (`.tmpfs`, `.read`, or `.read_write`), and `isolate_host_bin` (when `true`, omits host `/var/lib/weft/bin`, `/lib*`, `/usr/lib*`, and `/etc/ld.so.cache` mounts from the sandbox so the task relies exclusively on Nix packages).
+**Example `.tune`:**
+
+```zig
+.tune = .{
+    .cpu = .{ .max = 200_000, .quota = 100_000 }, // 2 CPUs
+    .mem = .{ .max = 2 * 1024 * 1024 * 1024 },    // 2 GiB
+    .net = .{ .private = true },                  // no external network during build
+    .io = .{
+        .pids_max = 256,
+        .isolate_host_bin = true,
+    },
+},
+```
 
 #### `.timeout`, `.retries`, `.restart`, `.retention`
 
-- `timeout`: Maximum global execution duration in seconds (`?u32`), covering both `.running` and `.serving` states (distinct from `.service.after`). On expiration, the supervisor terminates the task and marks it `.failed`.
-- `retries`: Number of automatic retry attempts on failure during `weft do` / `weft resume` (`u16`, default `10`).
-- `restart`: When `true`, the daemon automatically respawns the task on daemon startup if its symlink in `/var/lib/weft/active/` was present prior to a host reboot or daemon restart (`bool`, default `false`).
-- `retention`: Optional per-pipeline override for the workspace `Retention` policy.
+- `timeout` (`?u32`, default `null`): Global lifetime limit in seconds across both `.running` and `.serving`. On expiration, the supervisor terminates the task and marks it `.failed`.
+- `retries` (`u16`, default `10`): Automatic retry attempts on failure during `weft do` / `weft resume`.
+- `restart` (`bool`, default `false`): When `true`, the daemon automatically respawns the task on startup if its symlink in `/var/lib/weft/active/` existed prior to a reboot or daemon restart.
+- `retention` (`?Retention`, default `null`): Per-pipeline override for the workspace `Retention` policy.
 
 ---
 
 ### `.remotes` and Client Configuration (`client.zon`)
 
-In `weft/weft.zon`, `.remotes` is a `zoton.NamedMap(.name, Remote)` where each entry specifies `address` (`?[]const u8 = null`) and `groups` (`[]const u8 = ""`):
+In `weft/weft.zon`, each entry under `.remotes` follows:
 
 ```zig
-.remotes = .{
-    .local = .{ .groups = "build run" },
-    .prod = .{ .address = "195.201.10.42:9338", .groups = "run" },
-},
+struct {
+    address: ?[]const u8 = null, // null = look up address in ~/.config/weft/client.zon
+    groups: []const u8 = "",     // space-separated group tags matched by pipeline .on
+}
 ```
 
-- Key (`<name>`): Identifier used in CLI targets (`<remote>.<pipeline>`).
-- `.address` (`?[]const u8`, default `null`):
-  - `"{domain|ip}[:port]"` — direct TCP connection (defaults to port `9338`).
-  - `"!<script> [args...]"` — spawns `<script>` and runs the encrypted wire protocol over its `stdin`/`stdout`.
-  - `"~<script> [args...]"` — spawns `<script>`, reads a resolved address (`host:port` or `!<script>`) from the first line of its `stdout`, and keeps the provider process alive for the session.
-  - `null` — looks up the remote's address in the local user's `~/.config/weft/client.zon`.
-- `.groups` (`[]const u8`, default `""`): Space-separated group tags matched by pipeline `.on` constraints.
+Supported `.address` formats:
+- `"{domain|ip}[:port]"` — direct TCP connection (defaults to port `9338`).
+- `"!<script> [args...]"` — spawns `<script>` and runs the encrypted wire protocol over its `stdin`/`stdout` (useful for SSH stdio proxies, tunnels, or custom transports).
+- `"~<script> [args...]"` — spawns `<script>`, reads a resolved address (`host:port` or `!<script>`) from the first line of its `stdout`, and keeps the provider process alive for the session (useful for ephemeral tunnels or cloud instances).
+- `null` — looks up the remote's address by name in the user's `~/.config/weft/client.zon`.
 
-User-level configuration resides in `$XDG_CONFIG_HOME/weft/client.zon` (or `~/.config/weft/client.zon`, with fallback to `config.zon`):
+User-level configuration lives in `$XDG_CONFIG_HOME/weft/client.zon` (or `~/.config/weft/client.zon`, falling back to `config.zon`):
+
+```zig
+// Schema for ~/.config/weft/client.zon
+struct {
+    remotes: Map([]const u8) = .{ .local = "127.0.0.1:9338" },
+    compress: bool = true,
+    decompress: bool = true,
+}
+```
+
+**Example `~/.config/weft/client.zon`:**
 
 ```zig
 .{
     .remotes = .{
-        .hetzner = "195.201.10.42:9338",
-        .colab = "!remote colab",
         .local = "127.0.0.1:9338",
+        .prod = "195.201.10.42:9338",
+        .bastion = "!ssh-proxy prod-bastion",
+        .ephemeral = "~start-tunnel prod",
     },
     .compress = true,
     .decompress = true,
@@ -505,16 +1069,16 @@ User-level configuration resides in `$XDG_CONFIG_HOME/weft/client.zon` (or `~/.c
 
 ---
 
-## 3. Daemon and Supervisor Internals
+## 7. Daemon and Supervisor Internals
 
 ### Daemon Configuration (`/etc/weft/weft.zon`)
 
 ```zig
-pub const Config = struct {
+struct {
     port: u16 = 9338,
-    isolate: Isolate = .default,
-    scale: Scale = .default,
-};
+    isolate: Isolate = .kvm,
+    scale: Scale = .small,
+}
 ```
 
 #### Isolation Profiles (`Isolate`)
@@ -525,7 +1089,7 @@ pub const Config = struct {
 | `lxc` | `false` | `true` | `true` | `true` | `true` | LXC containers without cgroup v2 delegation |
 | `vz` | `false` | `false` | `false` | `false` | `true` | OpenVZ / Virtuozzo / Colab containers blocking `unshare` and `mount` |
 
-When `isolate.bin` (daemon-wide) or a pipeline's `tune.io.isolate_host_bin` is `true`, the supervisor does not bind-mount `/var/lib/weft/bin`, host library directories (`/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`), or `/etc/ld.so.cache` into the task sandbox. Set `isolate.bin = false` in `/etc/weft/weft.zon` to expose host coreutils and shared libraries to mount-isolated tasks by default.
+When `isolate.bin` (daemon-wide) or a pipeline's `tune.io.isolate_host_bin` is `true`, the supervisor does not bind-mount `/var/lib/weft/bin`, host library directories (`/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`), or `/etc/ld.so.cache` into the task sandbox. Set `.isolate = .{ .bin = false, ... }` in `/etc/weft/weft.zon` to expose host coreutils and shared libraries to mount-isolated tasks by default.
 
 #### Scale Profiles (`Scale`)
 
@@ -555,12 +1119,28 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
     └── ...
 ```
 
-- **Daemon permissions** (`daemon/`): `monitor` (`weft remote monitor`), `workspace` (full access to all non-`@` workspaces), `workspace_system` (full access to all `@`-prefixed system workspaces). Templates: `none`, `all`, `monitor`, `sudo` (enables all daemon permissions).
-- **Workspace permissions** (`<pattern>/`): `task_spawn`, `task_kill`, `task_logs`, `task_monitor`, `artifact_push`, `artifact_pull`, `cache_push`, `cache_pull`, `create` (create workspace directory on first write). Templates: `none`, `all`, `read` (`task_logs+task_monitor+artifact_pull+cache_pull`), `monitor` (`task_monitor`), `sudo` (enables all workspace permissions).
+- **Daemon permissions** (`daemon/`):
+  - `monitor` — stream host/system metrics (`weft remote monitor`)
+  - `workspace` — full access to all non-`@` workspaces
+  - `workspace_system` — full access to all `@`-prefixed system workspaces
+  - Templates: `none`, `all`, `monitor`, `sudo` (enables all daemon permissions)
+- **Workspace permissions** (`<pattern>/`):
+  - `task_spawn`, `task_kill`, `task_logs`, `task_monitor`
+  - `artifact_push`, `artifact_pull`
+  - `cache_push`, `cache_pull`
+  - `create` — allow creating a new workspace directory on first write
+  - Templates: `none`, `all`, `read` (`task_logs+task_monitor+artifact_pull+cache_pull`), `monitor` (`task_monitor`), `sudo` (enables all workspace permissions)
 - **Modifiers**: Permission specs in `add` and `update` support `+` and `-` modifiers (e.g. `read+task_spawn`, `sudo-task_kill`, `+monitor`, `-cache_push`).
-- **Workspace pattern syntax**: Dot-separated segments `seg[.seg ...][.]` where `_` matches any single segment and a trailing `.` matches any prefix (e.g. `_.` matches all non-system workspaces, `foo.` matches `foo` and `foo.bar`, `_.baz` matches `foo.baz`). All matching patterns for a workspace are unioned together.
-- **Reserved `@` workspaces**: Patterns without a leading `@` (such as `_` or `_.`) never match `@`-prefixed system workspaces (e.g. `@weft`); a client only matches an `@` workspace if it has the `workspace_system` daemon permission or a rule pattern starting with `@` (e.g. `@.` or `@system._`).
-- **Manual management**: Because each permission is an empty file, you can delete clients (`rm -r "$(weft daemon client path name=john)"`), clear daemon or workspace rules (`rm -r .../daemon`), or toggle individual permissions (`rm .../myapp/task_kill`, `touch .../myapp/task_spawn`), then run `weft daemon reload`.
+- **Workspace pattern syntax**: Dot-separated segments `seg[.seg ...][.]` where `_` matches any single segment and a trailing `.` matches any prefix:
+  - `myapp` — matches only `myapp`
+  - `_` — matches any single-segment workspace (`foo`, `bar`)
+  - `_.` — matches any non-system workspace (`foo`, `foo.bar`, ...)
+  - `acme.` — matches `acme`, `acme.api`, `acme.api.v2`
+  - `_.prod` — matches `api.prod`, `web.prod`
+  - `@system._` — matches `@system.foo`
+  - All matching patterns for a workspace are unioned together.
+- **Reserved `@` workspaces**: Patterns without a leading `@` (such as `_` or `_.`) never match `@`-prefixed system workspaces; a client only matches an `@` workspace if it has the `workspace_system` daemon permission or a rule pattern starting with `@`.
+- **Manual filesystem management**: Because each permission is an empty marker file, you can manage clients directly with standard shell tools (`rm -r`, `rm`, `touch`) using `weft daemon client path`, then apply changes with `sudo weft daemon reload`.
 
 ---
 
@@ -596,7 +1176,7 @@ When a task is spawned, the daemon starts a detached `weft supervisor supervise`
    - Stays as root outside the task cgroup. When `isolate.cgroups` is enabled, opens `<cgroup>/cgroup.procs` before `pivot_root` so it can be passed as an inherited file descriptor to `spawn`.
    - When `isolate.mount` is `true`, unshares `CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC` (plus `CLONE_NEWNET` when `net.private` is set), mounts a `16m` `tmpfs` at `root/`, writes minimal `/etc/passwd`, `/etc/group`, and `/etc/hosts`, bind-mounts `/nix/store`, `/proc`, `/tmp`, `/dev/shm`, device nodes, DNS/CA certificates (unless `net.private`), `/usr/local/bin/weft`, `/run/weft/supervisor.sock`, `/in/<artifact>`, `/out/<output>`, and `/work/<keep>` (plus `/bin`, `/usr/lib`, `/lib`, `/lib64`, and `/etc/ld.so.cache` unless `isolate.bin` or `tune.io.isolate_host_bin` is `true`), remounts `/` read-only, and calls `pivot_root`.
    - When `isolate.mount` is `false`, symlinks `/nix/store`, exposes inputs, outputs, and `keep` caches via symlinks inside `root/` and `cwd/`, and changes directory to `cwd/`.
-   - Populates the environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `IN`, `OUT`, `WEFT_VERSION`, `WEFT_MODE`, `WEFT_WORKSPACE`, `WEFT_PIPELINE`, `WEFT_DEPLOYMENT`, `WEFT_SUPERVISOR_SOCK`, and resolved `vars`), spawns `weft supervisor spawn`, closes its own `cgroup.procs` fd, and reaps descendant processes until `spawn` exits.
+   - Populates the environment, spawns `weft supervisor spawn`, closes its own `cgroup.procs` fd, and reaps descendant processes until `spawn` exits.
 5. **Cgroup attachment, privilege drop, and exec (`weft supervisor spawn`, `src/supervisor/spawn.zig`)**:
    - When given `--cgroup-fd`, writes `"0\n"` to the inherited `cgroup.procs` fd to move itself into the task cgroup before any user code runs, closes the fd, and calls `unshare(CLONE_NEWCGROUP)`.
    - Clears supplementary groups, drops UID/GID via `setresgid`/`setresuid` to the workspace UID, sets `PR_SET_NO_NEW_PRIVS`, and calls `execve` on the entry script.
@@ -604,7 +1184,7 @@ When a task is spawned, the daemon starts a detached `weft supervisor supervise`
 
 ---
 
-## 4. GitHub Actions
+## 8. GitHub Actions
 
 Weft provides a composite GitHub Action (`ken-morel/weft`) for Linux `x86_64` and `aarch64` runners (outputs: `arch`, `public-key`).
 
@@ -622,12 +1202,12 @@ jobs:
           daemon: kvm-small         # Installs the weft daemon and registers runner key as sudo
           cache-nix: true           # Caches /var/lib/weft/nix/store
           cache-keep: true          # Caches /var/lib/weft/workspace/<ws>/keep
-      - run: weft do
+      - run: weft do build
 ```
 
 ### Deploying to a Remote Daemon (Scoped CI Client)
 
-1. Generate or store a dedicated CI client seed key (`head -c 32 /dev/urandom | xxd -p -c 64`) in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key pub <seed_file>`.
+1. Generate a dedicated CI client seed key (`weft key gen`), store it in your repository secrets as `WEFT_CLIENT_KEY`, and derive its public key with `weft key pub <seed_file>`.
 2. Register the CI key on the target daemon with minimal workspace permissions:
    ```sh
    sudo weft daemon client add ci <64hex_pubkey> none myapp=read+task_spawn+artifact_push+cache_push

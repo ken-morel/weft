@@ -41,28 +41,56 @@ pub const std_options: std.Options = .{
 };
 const Argz = union(enum) {
     pub const doc =
-        \\Weft, a deployment tool https://github.com/ken-morel/weft
+        \\Weft — Linux deployment and task orchestration tool
+        \\https://github.com/ken-morel/weft
     ;
+    pub const doc_daemon = "Install, run, reload, and manage the local daemon (requires root)";
+    pub const doc_supervised = "Communicate with the task supervisor from inside a running task";
+    pub const doc_init = "Initialize a new weft project in the current directory";
+    pub const doc_check = "Validate weft/weft.zon, scripts, dependencies, and env vars";
     pub const doc_do = "Run one or more pipeline targets in a new deployment";
-    pub const doc_env = "Run a shell or command in one or more pipeline or environment contexts";
+    pub const doc_env = "Run a shell or command using a pipeline or environment's Nix packages and vars";
     pub const doc_resume = "Resume an interrupted or failed deployment";
+    pub const doc_artifact = "Transfer or inspect deployment artifacts";
+    pub const doc_cache = "Transfer or inspect persistent workspace caches (.keep)";
+    pub const doc_task = "Spawn, kill, stream logs, or monitor individual tasks";
+    pub const doc_remote = "Provision, register keys on, or monitor remote hosts";
 
     daemon: union(enum) {
         pub const hidden = !include_daemon;
-        pub const doc = "Perform actions on the local daemon";
+        pub const doc =
+            \\Install, run, reload, and administer the local weft daemon (requires root).
+            \\
+            \\Configuration:  /etc/weft/weft.zon
+            \\Clients:        /etc/weft/clients/<name>/
+            \\State & Nix:    /var/lib/weft/
+            \\Runtime socket: /run/weft/weft.pipe
+        ;
         pub const doc_install = "Install the weft daemon locally (requires root)";
+        pub const doc_run = "Run the weft daemon in the foreground (requires root)";
         pub const doc_client = "Manage authorized daemon clients in /etc/weft/clients/";
+        pub const doc_reload = "Reload /etc/weft/weft.zon and /etc/weft/clients/ without restarting tasks";
         install: struct {
             pub const doc =
                 \\Install the weft daemon locally (requires root).
                 \\Copies the binary to /usr/local/bin/weft, writes /etc/weft/weft.zon,
-                \\sets up /var/lib/weft/bin/, and configures the host init service.
+                \\hardlinks host coreutils into /var/lib/weft/bin/, registers the invoking
+                \\user's client key as sudo, and configures/starts the host init service
+                \\(systemd, runit, openrc, or detached background process).
+                \\
+                \\Examples:
+                \\  sudo weft daemon install kvm-large
+                \\  sudo weft daemon install lxc-small-9400
             ;
-            pub const doc_template = "Daemon template: <isolate>[-<scale>][-<port>] (isolates: kvm, lxc, vz; scales: atomic, tiny, small, large)";
+            pub const doc_template = "Hyphen-separated profile: <isolate>[-<scale>][-<port>] (isolates: kvm, lxc, vz; scales: atomic, tiny, small, large)";
             template: ?[]const u8 = null,
         },
         run: struct {
-            pub const doc = "Run the weft daemon in the foreground (requires root)";
+            pub const doc =
+                \\Run the weft daemon in the foreground (requires root).
+                \\Loads /etc/weft/weft.zon and /etc/weft/clients/, prunes stale active task
+                \\links, respawns tasks marked restart=true, and listens for client connections.
+            ;
         },
         client: union(enum) {
             pub const doc =
@@ -167,14 +195,28 @@ const Argz = union(enum) {
             },
         },
         reload: struct {
-            pub const doc = "Signal the running daemon over /run/weft/weft.pipe to reload /etc/weft/weft.zon and /etc/weft/clients/";
+            pub const doc =
+                \\Signal the running daemon over /run/weft/weft.pipe to reload
+                \\/etc/weft/weft.zon and /etc/weft/clients/ without interrupting running tasks.
+            ;
         },
     },
 
     supervised: union(enum) {
-        pub const doc = "Communicate with the task supervisor from inside a running task";
+        pub const doc =
+            \\Communicate with the task supervisor from inside a running task.
+            \\Talks over the UNIX socket at $WEFT_SUPERVISOR_SOCK (/run/weft/supervisor.sock
+            \\in mount-isolated tasks). The active weft binary is always bind-mounted at
+            \\/usr/local/bin/weft inside tasks, even when host binary isolation is enabled.
+        ;
+        pub const doc_ready = "Notify the supervisor that a .service task is ready to serve";
         ready: struct {
-            pub const doc = "Notify the supervisor that a service task is ready";
+            pub const doc =
+                \\Notify the supervisor that a .service task is ready.
+                \\Transitions the task immediately from .running to .serving, harvests outputs,
+                \\and runs deferred .sibling handling when .service.siblings = .ready.
+                \\Required for services configured with .service.ready = .{ .within = N }.
+            ;
         },
     },
     supervisor: union(enum) {
@@ -202,10 +244,18 @@ const Argz = union(enum) {
         pub const doc = "Display information about the weft build";
     },
     init: struct {
-        pub const doc = "Initialize a new weft project in the current directory";
+        pub const doc =
+            \\Initialize a new weft project in the current directory.
+            \\Creates weft/weft.zon, weft/.gitignore, weft/do/, and weft/cache/
+            \\without overwriting existing files.
+        ;
     },
     check: struct {
-        pub const doc = "Validate weft.zon";
+        pub const doc =
+            \\Validate weft/weft.zon without running any tasks.
+            \\Checks identifiers, input/source references, dependency cycles, duplicate
+            \\outputs, remote .on constraints, script files, and required .env variables.
+        ;
     },
     key: union(enum) {
         pub const doc = "Inspect or generate weft Ed25519 keys";
@@ -228,8 +278,10 @@ const Argz = union(enum) {
     do: struct {
         pub const doc =
             \\Run one or more pipeline targets in a new deployment.
-            \\Targets in the same stage run concurrently; separate stages with a standalone '-'.
+            \\Target syntax: [mode:][remote.]pipeline (defaults to remote 'local', mode 'default').
             \\Modes carry over to subsequent targets (e.g. `weft do prod:db.migrate db.server`).
+            \\Independent targets and dependency branches run concurrently; separate sequential
+            \\stages with a standalone '-' barrier (e.g. `weft do web api - prod.deploy`).
         ;
         pub const doc_targets = "Targets as [mode:][remote.]pipeline; use standalone '-' as a stage barrier";
         pub const doc_follow = "Keep following logs for service tasks after they transition to serving";
@@ -239,8 +291,15 @@ const Argz = union(enum) {
     },
     env: struct {
         pub const doc =
-            \\Run a shell or command in one or more pipeline or environment contexts.
-            \\Provisions missing Nix packages via the local daemon and exports resolved env vars.
+            \\Run a local shell or command in one or more pipeline or environment contexts.
+            \\Reuses the exact same Nix packages as your local daemon (/var/lib/weft/nix/store),
+            \\provisioning any missing packages via the local daemon on first use.
+            \\Multiple comma-separated names are merged left-to-right (later vars override earlier).
+            \\
+            \\Examples:
+            \\  weft env web_build
+            \\  weft env bun -- bun test --watch
+            \\  weft env prod:api_build,db_tools -- psql "$DATABASE_URL"
         ;
         pub const doc_env = "Comma-separated pipeline or environment names, optionally prefixed with <mode>:";
         pub const doc_cmds = "Command and arguments to run (pass after '--' if passing flags; defaults to $SHELL)";
@@ -251,7 +310,7 @@ const Argz = union(enum) {
     @"resume": struct {
         pub const doc =
             \\Resume an interrupted or failed deployment from weft/do/.
-            \\Skips steps already marked done and retries failed or pending steps.
+            \\Skips steps already marked done in deployment.zon and retries pending or failed steps.
         ;
         pub const doc_deployment = "Deployment ID or unique suffix (min 2 chars; defaults to latest)";
 
@@ -376,11 +435,23 @@ const Argz = union(enum) {
     },
 
     remote: union(enum) {
-        pub const doc = "Perform actions on a remote";
+        pub const doc =
+            \\Provision, register client keys on, or monitor remote Weft hosts.
+            \\Uses SSH for `install` and `register`, and the Weft wire protocol for `monitor`.
+        ;
+        pub const doc_register = "Register a client public key as a sudo client on a remote daemon over SSH";
+        pub const doc_install = "Install weft daemon on a remote host via SSH and register the local client";
+        pub const doc_monitor = "Stream live and historical host/task resource metrics from a remote daemon";
 
         register: struct {
-            pub const doc = "Register a client public key as a sudo client on a remote daemon over SSH";
-            pub const doc_ssh = "The ssh address of the remote (e.g. user@host:22)";
+            pub const doc =
+                \\Register a client public key as a sudo client on a remote daemon over SSH.
+                \\Runs `weft daemon client add` remotely (user defaults to root@).
+                \\
+                \\Example:
+                \\  weft remote register prod-box <64hex_pubkey> -name alice
+            ;
+            pub const doc_ssh = "SSH target: [user@]{ssh_alias|domain|ip}[:port] (defaults to root@)";
             pub const doc_pubkey = "Optional client public key (64 hex chars), defaults to local client key";
             pub const doc_name = "Optional client name on the remote daemon";
 
@@ -389,18 +460,32 @@ const Argz = union(enum) {
             name: ?[]const u8 = null,
         },
         install: struct {
-            pub const doc = "Install weft daemon on a remote via SSH and register the local client";
-            pub const doc_ssh = "The ssh address of the remote (e.g. user@host:22)";
+            pub const doc =
+                \\Install the weft daemon on a remote host via SSH and register the local client.
+                \\Copies the local weft binary to /usr/local/bin/weft, runs `weft daemon install`,
+                \\and registers your local client public key as sudo (user defaults to root@).
+                \\
+                \\Example:
+                \\  weft remote install root@195.201.10.42 kvm-small
+            ;
+            pub const doc_ssh = "SSH target: [user@]{ssh_alias|domain|ip}[:port] (defaults to root@)";
             pub const doc_extra = "Extra arguments passed to `weft daemon install` on the remote (e.g. kvm-small)";
 
             ssh: []const u8,
             extra: [][]const u8 = &.{},
         },
         monitor: struct {
-            pub const doc = "Monitor a remote";
-            pub const doc_remote = "The remote name to monitor or its 'ip:[port]' tuple. Follows 'local' by default.";
-            pub const doc_samples = "Number of samples to take";
-            pub const doc_raw = "Output raw zoto data stream directly to stdout";
+            pub const doc =
+                \\Stream live and historical host CPU, memory, swap, disk, network, and task
+                \\metrics from a remote daemon (requires 'monitor' or 'sudo' daemon permission).
+                \\
+                \\Examples:
+                \\  weft remote monitor prod -from -15m
+                \\  weft remote monitor prod -samples 5 --raw | weft zoto decode --json
+            ;
+            pub const doc_remote = "Remote name from config or 'host:port' / 'ip:port' (defaults to 'local')";
+            pub const doc_samples = "Number of samples to take before exiting";
+            pub const doc_raw = "Output raw zoto stat frames directly to stdout";
             pub const doc_from = "Start timestamp: 'earliest', 'now', '-<N><s|m|h|d>', or 'YYYY-MM-DDTHH:MM:SS'";
 
             remote: []const u8 = "local",
