@@ -446,22 +446,6 @@ const Argz = union(enum) {
         pub const doc_install = "Install weft daemon on a remote host via SSH and register the local client";
         pub const doc_monitor = "Stream live and historical host/task resource metrics from a remote daemon";
 
-        register: struct {
-            pub const doc =
-                \\Register a client public key as a sudo client on a remote daemon over SSH.
-                \\Runs `weft daemon client add` remotely (user defaults to root@).
-                \\
-                \\Example:
-                \\  weft remote register prod-box <64hex_pubkey> -name alice
-            ;
-            pub const doc_ssh = "SSH target: [user@]{ssh_alias|domain|ip}[:port] (defaults to root@)";
-            pub const doc_pubkey = "Optional client public key (64 hex chars), defaults to local client key";
-            pub const doc_name = "Optional client name on the remote daemon";
-
-            ssh: []const u8,
-            pubkey: ?[]const u8 = null,
-            name: ?[]const u8 = null,
-        },
         install: struct {
             pub const doc =
                 \\Install the weft daemon on a remote host via SSH and register the local client.

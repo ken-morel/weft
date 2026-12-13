@@ -2,6 +2,7 @@
 
 ## v0.3.0-dev
 
+- Removed **weft remote register root@myremote** command in preference for **ssh root@remote weft daemon client add**.
 - **`weft key` Subcommands**:
   - Turned `weft key` into a subcommand group: `weft key pub [path]` (public key, formerly plain `weft key`), `weft key priv [path]` (private key), and `weft key gen` (generate a new Ed25519 seed). `path` may be a seed key file or `-` for `stdin`.
   - Added `Identity.private_key()` and `private_length` in `src/wire/Identity.zig`, and an optional `-Dllvm` build flag in `build.zig`.

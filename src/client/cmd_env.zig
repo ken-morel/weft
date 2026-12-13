@@ -34,7 +34,7 @@ fn ensure_packages(
 
     const cwd: std.Io.Dir = .cwd();
     const missing = pkg: for (pkgs) |pkg| {
-        const store_path = try alloc.print("/nix/store/{s}", .{pkg});
+        const store_path = try alloc.print("/var/lib/weft/nix/store/{s}", .{pkg});
         cwd.access(io, store_path, .{}) catch break :pkg true;
     } else false;
 

@@ -127,7 +127,7 @@ Targets passed to `weft do` have the form:
 
 When scheduling a target `<remote>.<pipeline>`, Weft walks its `.in` list recursively:
 
-1. **Source inputs (`@<source>`)** are snapshotted once on the client (respecting `.gitignore`, `.weftignore`, and `.ignore`), uploaded to the remote that needs them, and extracted directly into the task's working directory.
+1. **Source inputs (`@<source>`)** are snapshotted once on the client (respecting `.gitignore`, `.weftignore`, `.ignore` and glob patterns in the source definition), uploaded to the remote that needs them, and extracted directly into the task's working directory.
 2. **Artifact inputs (`<artifact>`)** resolve to the pipeline whose `.out` (or implicit pipeline name) produces `<artifact>`.
    - If that producer has not run yet in this deployment, Weft schedules it automatically on the consumer's target remote (checking `.on` group constraints).
    - If that producer already ran in an earlier stage on a **different** remote (for example, built on `builder` and consumed on `prod`), Weft automatically transfers the artifact between remotes before spawning the consumer.
@@ -159,7 +159,6 @@ weft do builder.web_build builder.api_build - prod:prod.migrate - prod.web_serve
 ```
 
 Common uses for `-`:
-- **Cross-remote build-then-deploy**: `weft do builder.compile - prod.deploy` guarantees `compile` runs on `builder` first, then `prod.deploy` reuses and transfers the produced artifact instead of trying to run `compile` on `prod`.
 - **Ordered rollouts**: Run schema migrations (`migrate`) before restarting application servers (`serve`), or run smoke tests after services enter `.serving`.
 - **Phased multi-host deploys**: Deploy to a canary host before rolling out to the rest of the fleet (`weft do canary.deploy - eu1.deploy eu2.deploy`).
 
@@ -185,7 +184,7 @@ Each pipeline executes an entry script inside an isolated working directory on t
 ### Script Discovery and Format
 
 - By default (`.run = null`), Weft looks for `weft/<pipeline>` or `weft/<pipeline>.<ext>` (e.g. `weft/build.sh`, `weft/migrate.py`, `weft/bundle.ts`).
-- You can point to a different file with `.run = .{ .file = "shared_build" }` or embed a script inline with `.run = .{ .script = "..." }` (up to 16 KiB).
+- You can point to a different file with `.run = .{ .file = "shared_build" }` or embed a script inline with `.run = .{ .script = "..." }` **with a 16 KiB limit**.
 - Every script **must begin with a `#!` shebang** (for example `#!/bin/sh`, `#!/usr/bin/env bash`, or `#!/usr/bin/env bun`). The supervisor executes it directly via `execve`.
 
 ### Working Directory, Inputs, and Outputs
@@ -349,7 +348,7 @@ weft env [mode:]name[,name...] [-- cmds...]
 - If any packages are missing, it asks the `local` daemon to download and unpack them into `/var/lib/weft/nix/store/` (shared with `/nix/store/`).
 - Because both `weft env` and your local daemon's pipelines share the exact same unpacked Nix store, you can run local tooling (`cargo`, `bun`, `psql`, `zig`, etc.) with the **exact same pinned package versions** your pipelines use—without installing Nix, duplicating packages, or drifting from CI/production environments.
 - Multiple comma-separated entries are merged left-to-right: packages are deduplicated and later `.vars` override earlier ones.
-- Prepends `/nix/store/<pkg>/bin` to `PATH` and exports `WEFT_ENV`, `WEFT_MODE`, `WEFT_WORKSPACE`, and `WEFT_VERSION` in your current working directory.
+- Prepends `/var/lib/weft/nix/store/<pkg>/bin` to `PATH` and exports `WEFT_ENV`, `WEFT_MODE`, `WEFT_WORKSPACE`, and `WEFT_VERSION` in your current working directory.
 
 **Examples:**
 
@@ -376,11 +375,12 @@ Inspects, spawns, terminates, or monitors individual tasks on a remote daemon.
 - `weft task spawn {[mode:][remote.]pipeline} [deployment] [--follow]`
   Spawns a single pipeline inside an existing deployment (defaulting to latest) without scheduling upstream dependencies. Required input artifacts must already exist in that deployment.
 - `weft task kill {[remote.]pipeline} [deployment] [-workspace <name>]`
-  Sends a termination request (`SIGTERM`) to the supervisor for the specified task.
+  Sends a termination request to the supervisor for the specified task.
 - `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>]`
   Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
 - `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <ms>] [--raw]`
   Displays live CPU and memory graphs for a single task (default interval `1000` ms). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
+  A possible applicaiotn is to stream raw weft task monitor stats to `weft zoto decode --json`.
 
 `kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
 
@@ -464,8 +464,6 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 
 - `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [extra...]`
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely, and registers the local client's public key as a `sudo` client. `user@` defaults to `root@`.
-- `weft remote register {[user@]{ssh_alias|domain|ip}[:port]} [pubkey] [-name <name>]`
-  Registers a 64-character hex Ed25519 public key (defaulting to the local client's public key) as a `sudo` client on a remote daemon over SSH (`weft daemon client add`).
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
   Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
@@ -477,9 +475,6 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 ```bash
 # Provision a fresh VPS with Weft using the kvm-small profile
 weft remote install root@195.201.10.42 kvm-small
-
-# Register a teammate's public key on a remote host via SSH alias
-weft remote register prod-box <64hex_pubkey> -name alice
 
 # Watch live host metrics for the last 15 minutes on 'prod'
 weft remote monitor prod -from -15m
@@ -541,8 +536,11 @@ sudo weft daemon client add john <64hex_pubkey> sudo
 # Add a scoped CI client for workspace 'myapp'
 sudo weft daemon client add ci <64hex_pubkey> none myapp=deploy
 
-# Grant host monitoring and remove task_kill on 'myapp' for an existing client
-sudo weft daemon client update name=ci -daemon +monitor myapp=-task_kill
+# Both grant host monitoring and remove task_kill on 'myapp' for an existing client
+#                              < id >     <   [daemon]   >  <[workspaces...]>
+sudo weft daemon client update name=ci    +monitor          myapp=-task_kill
+sudo weft daemon client update name=ci    -daemon +monitor  myapp=-task_kill
+sudo weft daemon client update key=<hex>  -daemon +monitor  myapp=-task_kill
 
 # Remove a workspace pattern from a client
 sudo weft daemon client update name=ci old_app=
@@ -550,11 +548,17 @@ sudo weft daemon client update name=ci old_app=
 # Rename a client or rotate its key
 sudo weft daemon client update name=ci -key <new_64hex_pubkey>
 
+# List permissions
+
+ls "$(weft daemon client path name=john)/daemon"
+ls "$(weft daemon client path name=john)/<workspace>"
+
+
 # Manual filesystem edits (run `sudo weft daemon reload` afterwards)
-sudo rm -r "$(sudo weft daemon client path name=john)"                  # delete client
-sudo rm -r "$(sudo weft daemon client path name=john)/daemon"           # clear daemon permissions
-sudo rm "$(sudo weft daemon client path name=john)/myapp/task_kill"     # remove one permission
-sudo touch "$(sudo weft daemon client path name=john)/myapp/task_spawn" # add one permission
+sudo rm -r "$(weft daemon client path name=john)"                  # delete client
+sudo rm -r "$(weft daemon client path name=john)/daemon"           # clear daemon permissions
+sudo rm "$(weft daemon client path name=john)/myapp/task_kill"     # remove one permission
+sudo touch "$(weft daemon client path name=john)/myapp/task_spawn" # add one permission
 sudo weft daemon reload
 ```
 
@@ -603,8 +607,8 @@ sudo weft zoto decode /var/lib/weft/workspace/myapp/task/build/1fx00zqy/spec
 Inspects and generates Ed25519 client keys (`~/.config/weft/key`).
 
 - `weft key pub [path]` — Prints the 64-character hex Ed25519 public key of the local client, or derives it from a 32-byte seed file at `path` (`-` reads from `stdin`).
-- `weft key priv [path]` — Prints the hex Ed25519 private key (64-byte secret key) of the local client, or derives it from `path` (`-` for `stdin`).
-- `weft key gen` — Generates a new random Ed25519 seed and prints it as hex.
+- `weft key priv [path]` — Prints the hex Ed25519 private key (64-byte secret key) of the local client, or derives it from the file at `path` containing raw bytes for the Ed25519 seed (`-` for `stdin`).
+- `weft key gen` — Generates a new random Ed25519 seed and prints it as raw bytes.
 
 **Examples:**
 
@@ -631,7 +635,7 @@ weft version
 
 ## 5. Supervised Commands (`weft supervised`)
 
-`weft supervised` is a dedicated command group intended to be run **from inside a supervised task** (not from your workstation CLI). It communicates with the task's parent supervisor over the UNIX domain socket at `$WEFT_SUPERVISOR_SOCK` (`/run/weft/supervisor.sock` inside mount-isolated tasks).
+`weft supervised` is a dedicated command group intended to be run from inside a supervised task. It communicates with the task's parent supervisor over the UNIX domain socket at `$WEFT_SUPERVISOR_SOCK` (`/run/weft/supervisor.sock` inside mount-isolated tasks).
 
 To guarantee that supervised commands are always callable inside any pipeline script, the supervisor **always bind-mounts the active `weft` binary read-only at `/usr/local/bin/weft`**—even when host binary isolation (`isolate.bin = true` or `tune.io.isolate_host_bin = true`) is enabled.
 
@@ -801,6 +805,8 @@ struct {
 ### `.sources`
 
 Each entry maps a `<name>` to a source specification string: either a single-line relative directory path, or a multiline string where the first line is the root directory and subsequent lines are glob rules relative to that directory (blank lines and `#` comments are ignored):
+It is important to note that ignore files above the .source base directory are not read. So a global `.gitignore` will not apply
+if the source points to a subfolder.
 
 ```zig
 .sources = .{
@@ -829,11 +835,13 @@ Each entry maps a `<name>` to a source specification string: either a single-lin
 - Patterns without a `/` match at any depth; prefix with `/` or `./` to anchor to the source root.
 - `.git`, `.jj`, `weft/do`, and `weft/cache` are always excluded.
 
+
+
 ---
 
 ### `.pipelines`
 
-Each entry under `.pipelines` is declared as `.<pipeline_name> = .{ ... }`; the map key is the pipeline's identifier (do not write a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`.
+Each entry under `.pipelines` is declared as `.<pipeline_name> = .{ ... }`; the map key is the pipeline's identifier (do not write a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`, so yes; hyphens are not allowed.
 
 #### Pipeline Schema
 
@@ -915,7 +923,7 @@ Controls how the supervisor handles already-active tasks for the same `<workspac
   - `.kill`: Sends `SIGTERM` to each sibling's supervisor and waits for termination before spawning.
   - `.ignore` *(default)*: Runs concurrently alongside existing siblings.
   - `.fail`: Fails the new task immediately.
-  - `.skip`: Marks the new task `.skipped` and exits without running the script.
+  - `.skip`: Marks the new task `.skipped` and exits without running the script, but without marking it as failed either.
 
 #### `.service`
 
@@ -1134,7 +1142,7 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
   - `myapp` — matches only `myapp`
   - `_` — matches any single-segment workspace (`foo`, `bar`)
   - `_.` — matches any non-system workspace (`foo`, `foo.bar`, ...)
-  - `acme.` — matches `acme`, `acme.api`, `acme.api.v2`
+  - `acme.` — matches `acme`, `acme.api`, `acme.api.v2`, ...
   - `_.prod` — matches `api.prod`, `web.prod`
   - `@system._` — matches `@system.foo`
   - All matching patterns for a workspace are unioned together.
@@ -1199,8 +1207,9 @@ jobs:
         with:
           version: nightly          # Release tag or 'nightly'
           daemon: kvm-small         # Installs the weft daemon and registers runner key as sudo
-          cache-nix: true           # Caches /var/lib/weft/nix/store
+          cache-nix: false           # Don't cache /var/lib/weft/nix/store
           cache-keep: true          # Caches /var/lib/weft/workspace/<ws>/keep
+          cache-home: true          # Caches /var/lib/weft/workspace/<ws>/home
       - run: weft do build
 ```
 
@@ -1210,6 +1219,7 @@ jobs:
 2. Register the CI key on the target daemon with minimal workspace permissions:
    ```sh
    sudo weft daemon client add ci <64hex_pubkey> none myapp=deploy
+   weft remote register add ci <64hex_pubkey> none myapp=deploy
    ```
 3. Configure the workflow step without `daemon` (client-only):
    ```yaml
@@ -1221,6 +1231,20 @@ jobs:
          .{ .remotes = .{ .prod = "195.201.10.42:9338" } }
    - run: weft do prod.deploy
    ```
+example:
+```sh
+# generate a new seed
+weft key gen > /tmp/key.seed
+
+# store the ed25519 seed in secrets
+cat /tmp/key.seed | base64 -w0 | gh secret set WEFT_CLIENT_KEY
+
+# register the runner
+ssh root@myremote weft remote client add gh-ci $(weft key pub /tmp/key.seed) none myapp=deploy
+
+# cleanup
+rm /tmp/key.seed
+```
 
 | Input | Description |
 | :--- | :--- |

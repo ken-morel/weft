@@ -44,7 +44,7 @@ fn parse_target_leaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
     };
 }
 
-pub fn register(
+fn register(
     gpa: std.mem.Allocator,
     io: std.Io,
     inst: *const ClientInstall,

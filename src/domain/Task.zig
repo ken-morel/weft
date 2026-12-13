@@ -544,7 +544,7 @@ pub const Spec = struct {
             defer path_writer.deinit();
 
             for (self.pkgs) |pkg|
-                try path_writer.writer.print("/nix/store/{s}/bin:", .{pkg});
+                try path_writer.writer.print("/var/lib/weft/nix/store/{s}/bin:", .{pkg});
 
             try path_writer.writer.writeAll(base_path);
             try path_writer.writer.flush();
