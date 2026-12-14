@@ -1,0 +1,4 @@
+{"when":"2026-12-14T21:11:13.532373546Z","type":"problem_created","entity":"01a27665-3367-7330-b168-801e5833b3c6","by":"ken-morel"}
+{"when":"2026-12-14T21:11:31.212325619Z","type":"problem_created","entity":"01a27665-7873-7fe3-a58f-fe3a344f9e8b","by":"ken-morel"}
+{"when":"2026-12-14T21:11:47.986817795Z","type":"problem_dissolved","entity":"01a27665-7873-7fe3-a58f-fe3a344f9e8b","by":"ken-morel","rationale":"was just a test"}
+{"when":"2026-12-14T21:12:12.790580650Z","type":"problem_reopened","entity":"01a27665-3367-7330-b168-801e5833b3c6","by":"ken-morel"}
