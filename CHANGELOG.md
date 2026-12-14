@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.3.0-dev
+## v0.3.0
+
+- **Converted weft to camel case.**
 
 - **`weft key` Subcommands**:
   - Turned `weft key` into a subcommand group: `weft key pub [path]` (public key, formerly plain `weft key`), `weft key priv [path]` (private key), and `weft key gen` (generate a new Ed25519 seed). `path` may be a seed key file or `-` for `stdin`.
