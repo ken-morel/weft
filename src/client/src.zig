@@ -10,7 +10,7 @@ const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const runner = @import("runner.zig");
 
-fn glob_matches_path(glob: Glob, path: []const u8, is_dir: bool) bool {
+fn globMatchesPath(glob: Glob, path: []const u8, is_dir: bool) bool {
     if (glob.match(path, is_dir))
         return true;
     var i: usize = 0;
@@ -22,8 +22,8 @@ fn glob_matches_path(glob: Glob, path: []const u8, is_dir: bool) bool {
     return false;
 }
 
-pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInstall, project: Project, deployment: *Deployment) !void {
-    const sources = deployment.config.get_sources();
+pub fn createSources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInstall, project: Project, deployment: *Deployment) !void {
+    const sources = deployment.config.getSources();
 
     source: for (sources) |source| {
         const name, const spec = source;
@@ -32,7 +32,7 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientIns
         const source_dir_path = source_dir_path: {
             const source_name = try std.mem.join(gpa, "", &.{ "@", name });
             defer gpa.free(source_name);
-            break :source_dir_path try project.artifact_dir_path(gpa, io, deployment.id, source_name);
+            break :source_dir_path try project.artifactDirPath(gpa, io, deployment.id, source_name);
         };
         defer gpa.free(source_dir_path);
 
@@ -89,7 +89,7 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientIns
             if (globs.items.len > 0) {
                 var included = !has_includes;
                 for (globs.items) |glob|
-                    if (glob_matches_path(glob, path, is_dir)) {
+                    if (globMatchesPath(glob, path, is_dir)) {
                         included = !glob.negated;
                     };
                 if (!included)
@@ -116,6 +116,6 @@ pub fn create_sources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientIns
             source_dir_path,
             io,
         );
-        try deployment.add_source(gpa, name);
+        try deployment.addSource(gpa, name);
     }
 }

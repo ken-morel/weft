@@ -2,7 +2,7 @@ const std = @import("std");
 
 registers: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged([]const u8)),
 
-pub fn load_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
+pub fn loadLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
     var iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
     defer iter_dir.close(io);
     var registers: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged([]const u8)) = .empty;
@@ -16,7 +16,7 @@ pub fn load_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() 
         else
             continue;
 
-        const map = try load_file_leaky(
+        const map = try loadFileLeaky(
             ara,
             io,
             dir,
@@ -39,7 +39,7 @@ pub fn get(self: @This(), register_name: ?[]const u8, name: []const u8) ?[]const
         null;
 }
 
-pub fn parse_into(alloc: std.mem.Allocator, map: *std.StringHashMapUnmanaged([]const u8), content: []const u8) !void {
+pub fn parseInto(alloc: std.mem.Allocator, map: *std.StringHashMapUnmanaged([]const u8), content: []const u8) !void {
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |raw_line| {
         const line = std.mem.trim(u8, raw_line, " \t\r");
@@ -67,14 +67,14 @@ pub fn parse_into(alloc: std.mem.Allocator, map: *std.StringHashMapUnmanaged([]c
 pub fn parse(alloc: std.mem.Allocator, content: []const u8) !std.StringHashMapUnmanaged([]const u8) {
     var map: std.StringHashMapUnmanaged([]const u8) = .empty;
     errdefer map.deinit(alloc);
-    try parse_into(alloc, &map, content);
+    try parseInto(alloc, &map, content);
     return map;
 }
 
-pub fn load_file_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8) !std.StringHashMapUnmanaged([]const u8) {
+pub fn loadFileLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, filename: []const u8) !std.StringHashMapUnmanaged([]const u8) {
     var env: std.StringHashMapUnmanaged([]const u8) = .empty;
     errdefer env.deinit(ara);
     const content = try dir.readFileAlloc(io, filename, ara, .unlimited);
-    try parse_into(ara, &env, content);
+    try parseInto(ara, &env, content);
     return env;
 }

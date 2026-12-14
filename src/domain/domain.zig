@@ -13,7 +13,7 @@ pub const readable_file_permissions = @as(std.Io.File.Permissions, if (builtin.o
 else
     .default_file);
 
-pub fn is_valid_name(name: []const u8, allow_at: bool) bool {
+pub fn isValidName(name: []const u8, allow_at: bool) bool {
     if (name.len == 0 or name.len > 64)
         return false;
     const body = if (allow_at and name[0] == '@')
@@ -28,7 +28,7 @@ pub fn is_valid_name(name: []const u8, allow_at: bool) bool {
     } else true;
 }
 
-pub fn is_safe_rel_path(path: []const u8) bool {
+pub fn isSafeRelPath(path: []const u8) bool {
     if (path.len == 0 or path[0] == '/')
         return false;
     var iter = std.mem.splitScalar(u8, path, '/');
@@ -38,7 +38,7 @@ pub fn is_safe_rel_path(path: []const u8) bool {
     } else true;
 }
 
-pub fn is_safe_abs_path(path: []const u8) bool {
+pub fn isSafeAbsPath(path: []const u8) bool {
     if (path.len == 0 or path[0] != '/')
         return false;
     var iter = std.mem.splitScalar(u8, path, '/');
@@ -74,7 +74,7 @@ pub const AtomicDir = struct {
     }
 };
 
-pub fn create_dir_atomic(
+pub fn createDirAtomic(
     gpa: std.mem.Allocator,
     io: std.Io,
     dir: std.Io.Dir,
@@ -102,7 +102,7 @@ pub fn create_dir_atomic(
     };
 }
 
-pub fn write_file_atomic(
+pub fn writeFileAtomic(
     io: std.Io,
     dir: std.Io.Dir,
     path: []const u8,
@@ -124,7 +124,7 @@ pub fn write_file_atomic(
         try atomic.link(io);
 }
 
-pub fn spawn_detach(io: std.Io, spawn_options: std.process.SpawnOptions) !void {
+pub fn spawnDetach(io: std.Io, spawn_options: std.process.SpawnOptions) !void {
     const pid = std.os.linux.fork();
     if (std.os.linux.errno(pid) != .SUCCESS)
         return error.ForkFailed;
@@ -162,7 +162,7 @@ pub fn chown(parent: std.Io.Dir, sub_path: [:0]const u8, uid: u32, gid: u32) !vo
     }
 }
 
-pub fn create_dir_path_owned(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid: u32) !void {
+pub fn createDirPathOwned(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid: u32) !void {
     try dir.createDirPath(io, sub_path);
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     var end: usize = 0;

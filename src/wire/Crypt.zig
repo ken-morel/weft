@@ -23,7 +23,7 @@ pub fn encrypt(self: *@This(), tag: *[16]u8, data: []u8) !void {
         return error.EmptyMessage;
     if (data.len > packet_size)
         return error.MessageToLarge;
-    const nonce = self.nonce.to_bytes();
+    const nonce = self.nonce.toBytes();
     self.inc();
     XChaCha20Poly1305.encrypt(
         data,
@@ -39,7 +39,7 @@ pub fn decrypt(self: *@This(), tag: *[16]u8, data: []u8) !void {
         return error.EmptyMessage;
     if (data.len > packet_size)
         return error.MessageToLarge;
-    const nonce = self.nonce.to_bytes();
+    const nonce = self.nonce.toBytes();
     self.inc();
 
     try XChaCha20Poly1305.decrypt(
@@ -84,7 +84,7 @@ pub const ClientAuth = extern struct {
     signature: [Identity.signature_length]u8,
 };
 
-pub fn make_sign_data(challenge: *const [32]u8, server_temp_pub: *const [32]u8) [64]u8 {
+pub fn makeSignData(challenge: *const [32]u8, server_temp_pub: *const [32]u8) [64]u8 {
     var out: [64]u8 = undefined;
     @memcpy(out[0..32], challenge);
     @memcpy(out[32..64], server_temp_pub);

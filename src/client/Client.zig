@@ -31,7 +31,7 @@ conn: Connection,
 buffer: []u8,
 transport: Transport,
 
-fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identity: Identity) !*@This() {
+fn createTake(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identity: Identity) !*@This() {
     const self = try gpa.create(@This());
     errdefer gpa.destroy(self);
     const buffer = try gpa.alloc(u8, 8 << 10);
@@ -63,9 +63,9 @@ fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identit
     const out_nonce = try Nonce.random(io);
 
     const hello: Crypt.ClientHello = .{
-        .client_public = identity.public_key(),
+        .client_public = identity.publicKey(),
         .client_temp_pub = temp_dh.public_key,
-        .client_nonce = out_nonce.to_bytes(),
+        .client_nonce = out_nonce.toBytes(),
     };
 
     try writer.writeAll(std.mem.asBytes(&hello));
@@ -78,7 +78,7 @@ fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identit
         .unauthorized => return error.ClientUnauthorized,
     }
 
-    const sign_data = Crypt.make_sign_data(&challenge_msg.challenge, &challenge_msg.server_temp_pub);
+    const sign_data = Crypt.makeSignData(&challenge_msg.challenge, &challenge_msg.server_temp_pub);
     const sig = try identity.sign(&sign_data);
 
     const auth: Crypt.ClientAuth = .{
@@ -93,7 +93,7 @@ fn create_take(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identit
     );
 
     var in_nonce_bytes = challenge_msg.server_nonce;
-    const in_nonce = try Nonce.from_bytes(&in_nonce_bytes);
+    const in_nonce = try Nonce.fromBytes(&in_nonce_bytes);
 
     self.conn = .{
         .reader = reader,
@@ -147,7 +147,7 @@ fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: I
         },
         .net => |n| n.stream.close(io),
     };
-    return try create_take(gpa, io, transport, identity);
+    return try createTake(gpa, io, transport, identity);
 }
 
 pub fn destroy(self: *@This(), alloc: std.mem.Allocator, io: std.Io) void {
@@ -214,10 +214,10 @@ pub const Manager = struct {
         return self;
     }
 
-    pub inline fn connect_nonblocking(self: *@This(), io: std.Io, addr: Remote.Address) !?*Managed {
+    pub inline fn connectNonblocking(self: *@This(), io: std.Io, addr: Remote.Address) !?*Managed {
         return try _connect(self, io, addr, false);
     }
-    pub inline fn connect_blocking(self: *@This(), io: std.Io, addr: Remote.Address) !*Managed {
+    pub inline fn connectBlocking(self: *@This(), io: std.Io, addr: Remote.Address) !*Managed {
         return try _connect(self, io, addr, true) orelse unreachable;
     }
 
@@ -225,22 +225,22 @@ pub const Manager = struct {
         var current = addr;
         const resolved: Remote.Address = for (0..max_resolve_depth) |_| {
             switch (current) {
-                .provided => |cmd| current = try self.resolve_provided(io, cmd),
+                .provided => |cmd| current = try self.resolveProvided(io, cmd),
                 .ip, .stdio => break current,
             }
         } else {
             log(.client_connect, .err, "remote address resolution is more than {d} levels deep", .{max_resolve_depth});
             return error.AddressResolutionTooDeep;
         };
-        return try self.connect_resolved(io, resolved, block);
+        return try self.connectResolved(io, resolved, block);
     }
 
-    fn resolve_provided(self: *@This(), io: std.Io, cmd: []const []const u8) !Remote.Address {
+    fn resolveProvided(self: *@This(), io: std.Io, cmd: []const []const u8) !Remote.Address {
         try self.provider_lock.lock(io);
         defer self.provider_lock.unlock(io);
 
         const provider: *Provider = for (self.providers.items) |p| {
-            if (Remote.Address.cmd_eql(p.cmd, cmd))
+            if (Remote.Address.cmdEql(p.cmd, cmd))
                 break p;
         } else provider: {
             if (cmd.len == 0)
@@ -252,7 +252,7 @@ pub const Manager = struct {
             errdefer new_provider.arena.deinit();
             const ara = new_provider.arena.allocator();
 
-            new_provider.cmd = try Remote.Address.dupe_cmd(ara, cmd);
+            new_provider.cmd = try Remote.Address.dupeCmd(ara, cmd);
             log(.client_provider, .debug, "spawning address provider '{s}'", .{cmd[0]});
             new_provider.child = try std.process.spawn(io, .{
                 .argv = new_provider.cmd,
@@ -274,14 +274,14 @@ pub const Manager = struct {
             const addr_str = std.mem.trim(u8, line, " \t\r");
             log(.client_provider, .debug, "address provider '{s}' returned '{s}'", .{ cmd[0], addr_str });
 
-            new_provider.resolved = try Remote.Address.resolve_leaky(ara, ara, io, addr_str, self.inst, self.project);
+            new_provider.resolved = try Remote.Address.resolveLeaky(ara, ara, io, addr_str, self.inst, self.project);
             try self.providers.append(self.gpa, new_provider);
             break :provider new_provider;
         };
         return provider.resolved;
     }
 
-    fn connect_resolved(self: *@This(), io: std.Io, addr: Remote.Address, block: bool) !?*Managed {
+    fn connectResolved(self: *@This(), io: std.Io, addr: Remote.Address, block: bool) !?*Managed {
         try self.lock.lock(io);
         if (addr == .stdio) {
             for (self.clients.items) |m|
@@ -328,10 +328,10 @@ pub const Manager = struct {
         return managed;
     }
 
-    pub fn connect_str(self: *@This(), io: std.Io, addr_str: []const u8) !*Managed {
+    pub fn connectStr(self: *@This(), io: std.Io, addr_str: []const u8) !*Managed {
         const addr = try Weft.RemoteAddress.parse(self.gpa, io, addr_str);
         defer addr.deinit(self.gpa);
-        return try self.connect_blocking(io, addr);
+        return try self.connectBlocking(io, addr);
     }
 
     pub fn destroy(self: *@This(), io: std.Io) void {

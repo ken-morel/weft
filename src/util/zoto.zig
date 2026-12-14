@@ -14,7 +14,7 @@ pub const Options = struct {
     hash: bool = true,
 };
 
-pub fn has_repr(comptime T: type) bool {
+pub fn hasRepr(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, "Zoto"),
         else => false,
@@ -22,10 +22,10 @@ pub fn has_repr(comptime T: type) bool {
 }
 
 /// Get a 64-bit structural hash of type T
-pub fn hash_type(comptime T: type) u64 {
+pub fn hashType(comptime T: type) u64 {
     @setEvalBranchQuota(100_000);
-    if (comptime has_repr(T))
-        return hash_type(T.Zoto);
+    if (comptime hasRepr(T))
+        return hashType(T.Zoto);
     var h: u64 = @intCast(14695981039346656037);
     const prime = 1099511628211;
 
@@ -46,22 +46,22 @@ pub fn hash_type(comptime T: type) u64 {
             for (s.field_names, s.field_types) |f_name, f_type| {
                 for (f_name) |char|
                     h = (h ^ char) *% prime;
-                h = (h ^ hash_type(f_type)) *% prime;
+                h = (h ^ hashType(f_type)) *% prime;
             }
         },
 
         .@"union" => |u| {
             if (u.tag_type) |tt|
-                h = (h ^ hash_type(tt)) *% prime;
+                h = (h ^ hashType(tt)) *% prime;
             for (u.field_names, u.field_types) |f_name, f_type| {
                 for (f_name) |char|
                     h = (h ^ char) *% prime;
-                h = (h ^ hash_type(f_type)) *% prime;
+                h = (h ^ hashType(f_type)) *% prime;
             }
         },
 
         .@"enum" => |e| {
-            h = (h ^ hash_type(e.tag_type)) *% prime;
+            h = (h ^ hashType(e.tag_type)) *% prime;
             const tag_bits = @bitSizeOf(e.tag_type);
             const U = @Int(.unsigned, tag_bits);
             inline for (e.field_names, e.field_values) |f_name, f_value| {
@@ -84,18 +84,18 @@ pub fn hash_type(comptime T: type) u64 {
             h = (h ^ 0xCAFE) *% prime;
             h = (h ^ @backingInt(p.size)) *% prime;
             h = (h ^ @as(u64, if (p.attrs.@"const") 1 else 0)) *% prime;
-            h = (h ^ hash_type(p.child)) *% prime;
+            h = (h ^ hashType(p.child)) *% prime;
         },
 
         .array => |a| {
             h = (h ^ 0xBE5F) *% prime;
             h = (h ^ a.len) *% prime;
-            h = (h ^ hash_type(a.child)) *% prime;
+            h = (h ^ hashType(a.child)) *% prime;
         },
 
         .optional => |o| {
             h = (h ^ 0xBEEF) *% prime;
-            h = (h ^ hash_type(o.child)) *% prime;
+            h = (h ^ hashType(o.child)) *% prime;
         },
 
         .error_set => |es| if (es.error_names) |fields| {
@@ -110,8 +110,8 @@ pub fn hash_type(comptime T: type) u64 {
         },
 
         .error_union => |eu| {
-            h = (h ^ hash_type(eu.error_set)) *% prime;
-            h = (h ^ hash_type(eu.payload)) *% prime;
+            h = (h ^ hashType(eu.error_set)) *% prime;
+            h = (h ^ hashType(eu.payload)) *% prime;
         },
 
         else => @compileError("Zoto does not support hashing type: " ++ @typeName(T)),
@@ -123,23 +123,23 @@ pub fn serialize(writer: *std.Io.Writer, comptime T: type, value: T, opts: Optio
     if (opts.header)
         try writer.writeAll("ZOTO");
     if (opts.hash)
-        try write_int(writer, u64, comptime hash_type(T));
-    try serialize_value(writer, T, value);
+        try writeInt(writer, u64, comptime hashType(T));
+    try serializeValue(writer, T, value);
 }
-pub fn serialize_alloc(gpa: std.mem.Allocator, comptime T: type, value: T, opts: Options) (std.Io.Writer.Error || std.mem.Allocator.Error)![]const u8 {
+pub fn serializeAlloc(gpa: std.mem.Allocator, comptime T: type, value: T, opts: Options) (std.Io.Writer.Error || std.mem.Allocator.Error)![]const u8 {
     var allocating: std.Io.Writer.Allocating = .init(gpa);
     errdefer allocating.deinit();
     try serialize(&allocating.writer, T, value, opts);
     return try allocating.toOwnedSlice();
 }
 
-fn serialize_value(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Writer.Error!void {
-    if (comptime has_repr(T))
-        return try serialize_value(writer, T.Zoto, T.zoto_to(value));
+fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Writer.Error!void {
+    if (comptime hasRepr(T))
+        return try serializeValue(writer, T.Zoto, T.zotoTo(value));
     const info = @typeInfo(T);
 
     switch (info) {
-        inline .int => try write_int(writer, T, value),
+        inline .int => try writeInt(writer, T, value),
         inline .float => |f| try writer.writeInt(
             @Int(.unsigned, f.bits),
             @bitCast(value),
@@ -154,22 +154,22 @@ fn serialize_value(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wr
         ),
         inline .optional => |o| if (value) |payload| {
             try writer.writeByte(std.math.maxInt(u8));
-            try serialize_value(writer, o.child, payload);
+            try serializeValue(writer, o.child, payload);
         } else try writer.writeByte(std.math.minInt(u8)),
         inline .@"struct" => |s| if (s.layout == .@"bitpack")
-            try write_int(writer, s.backing_integer orelse unreachable, @backingInt(value))
+            try writeInt(writer, s.backing_integer orelse unreachable, @backingInt(value))
         else inline for (s.field_names, s.field_types) |f_name, f_type|
-            try serialize_value(
+            try serializeValue(
                 writer,
                 f_type,
                 @field(value, f_name),
             ),
 
-        inline .@"enum" => try write_int(writer, std.meta.BackingInt(T), @backingInt(value)),
+        inline .@"enum" => try writeInt(writer, std.meta.BackingInt(T), @backingInt(value)),
         inline .@"union" => {
             try writer.writeByte(@intCast(@backingInt(std.meta.activeTag(value))));
             switch (value) {
-                inline else => |payload| try serialize_value(
+                inline else => |payload| try serializeValue(
                     writer,
                     @TypeOf(payload),
                     payload,
@@ -180,23 +180,23 @@ fn serialize_value(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wr
             inline .slice => {
                 try writer.writeInt(u64, value.len, endian);
                 for (value) |item|
-                    try serialize_value(writer, p.child, item);
+                    try serializeValue(writer, p.child, item);
             },
-            inline .one => try serialize_value(writer, p.child, value.*),
+            inline .one => try serializeValue(writer, p.child, value.*),
             inline else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
         },
         inline .array => |a| for (value) |item|
-            try serialize_value(writer, a.child, item),
+            try serializeValue(writer, a.child, item),
         inline .error_set => |es| if (es.error_names != null)
-            try serialize_value(writer, []const u8, @errorName(value))
+            try serializeValue(writer, []const u8, @errorName(value))
         else
-            try serialize_value(writer, u16, @intFromError(value)),
+            try serializeValue(writer, u16, @intFromError(value)),
         inline .error_union => |eu| if (value) |payload| {
             try writer.writeByte(1);
-            try serialize_value(writer, eu.payload, payload);
+            try serializeValue(writer, eu.payload, payload);
         } else |err| {
             try writer.writeByte(0);
-            try serialize_value(writer, eu.error_set, err);
+            try serializeValue(writer, eu.error_set, err);
         },
         inline .void => {},
         else => @compileError("Unsupported type for zoto serialization: " ++ @typeName(T)),
@@ -205,7 +205,7 @@ fn serialize_value(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wr
 
 pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, opts: Options) DeserializeError!T {
     if (opts.header) {
-        const header = try read_slice(src, 4);
+        const header = try readSlice(src, 4);
         if (!std.mem.eql(u8, header, "ZOTO")) {
             log(.zoto, .err, "invalid zoto header for {s}", .{@typeName(T)});
             return error.InvalidHeader;
@@ -213,18 +213,18 @@ pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, 
     }
 
     if (opts.hash) {
-        const actual_hash = try read_int(src, u64);
-        if (actual_hash != comptime hash_type(T)) {
+        const actual_hash = try readInt(src, u64);
+        if (actual_hash != comptime hashType(T)) {
             log(.zoto, .err, "type hash mismatch for {s}: expected 0x{x:0>16}, got 0x{x:0>16}", .{
                 @typeName(T),
-                comptime hash_type(T),
+                comptime hashType(T),
                 actual_hash,
             });
             return error.TypeMismatch;
         }
     }
 
-    return try deserialize_value(ara, src, T);
+    return try deserializeValue(ara, src, T);
 }
 
 pub fn VersionedResult(comptime Latest: type) type {
@@ -234,7 +234,7 @@ pub fn VersionedResult(comptime Latest: type) type {
     };
 }
 
-fn upgrade_to_latest_leaky(
+fn upgradeToLatestLeaky(
     comptime versions: anytype,
     comptime idx: usize,
     val: versions[idx],
@@ -245,11 +245,11 @@ fn upgrade_to_latest_leaky(
     else {
         const alloc = ara orelse return error.AllocationRequired;
         const next = try val.upgrade(alloc);
-        return try upgrade_to_latest_leaky(versions, idx + 1, next, ara);
+        return try upgradeToLatestLeaky(versions, idx + 1, next, ara);
     }
 }
 
-pub fn deserialize_versioned_leaky(
+pub fn deserializeVersionedLeaky(
     ara: ?std.mem.Allocator,
     src: *[]const u8,
     comptime versions: anytype,
@@ -257,22 +257,22 @@ pub fn deserialize_versioned_leaky(
 ) !VersionedResult(versions[versions.len - 1]) {
     const Latest = versions[versions.len - 1];
     if (opts.header) {
-        const header = try read_slice(src, 4);
+        const header = try readSlice(src, 4);
         if (!std.mem.eql(u8, header, "ZOTO")) {
             log(.zoto, .err, "invalid zoto header for versioned {s}", .{@typeName(Latest)});
             return error.InvalidHeader;
         }
     }
 
-    const actual_hash = try read_int(src, u64);
+    const actual_hash = try readInt(src, u64);
     comptime var idx: usize = versions.len;
     inline while (idx > 0) {
         idx -= 1;
         const V = versions[idx];
-        if (actual_hash == comptime hash_type(V)) {
-            const val = try deserialize_value(ara, src, V);
+        if (actual_hash == comptime hashType(V)) {
+            const val = try deserializeValue(ara, src, V);
             return .{
-                .value = try upgrade_to_latest_leaky(versions, idx, val, ara),
+                .value = try upgradeToLatestLeaky(versions, idx, val, ara),
                 .upgraded = idx + 1 < versions.len,
             };
         }
@@ -293,9 +293,9 @@ pub const DeserializeError = std.mem.Allocator.Error || error{
     ZotoReprDeserializeError,
 };
 
-fn deserialize_error_set(src: *[]const u8, comptime E: type) DeserializeError!struct { err: E } {
+fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!struct { err: E } {
     return if (@typeInfo(E).error_set.error_names) |fields| blk: {
-        const name = try deserialize_value(null, src, []const u8);
+        const name = try deserializeValue(null, src, []const u8);
         break :blk inline for (fields) |f| {
             if (std.mem.eql(u8, name, f))
                 break .{ .err = @field(E, f) };
@@ -303,27 +303,27 @@ fn deserialize_error_set(src: *[]const u8, comptime E: type) DeserializeError!st
             log(.zoto, .err, "unknown error '{s}' for {s}", .{ name, @typeName(E) });
             break :blk error.InvalidError;
         };
-    } else .{ .err = @errorFromInt(try read_int(src, u16)) };
+    } else .{ .err = @errorFromInt(try readInt(src, u16)) };
 }
 
-fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeError!T {
-    if (comptime has_repr(T)) {
-        const repr = try deserialize_value(ara, src, T.Zoto);
-        return if (comptime @typeInfo(@typeInfo(@TypeOf(T.zoto_from)).@"fn".return_type.?) == .error_union)
-            T.zoto_from(repr) catch error.ZotoReprDeserializeError
+fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeError!T {
+    if (comptime hasRepr(T)) {
+        const repr = try deserializeValue(ara, src, T.Zoto);
+        return if (comptime @typeInfo(@typeInfo(@TypeOf(T.zotoFrom)).@"fn".return_type.?) == .error_union)
+            T.zotoFrom(repr) catch error.ZotoReprDeserializeError
         else
-            T.zoto_from(repr);
+            T.zotoFrom(repr);
     }
     switch (@typeInfo(T)) {
-        inline .int => return try read_int(src, T),
+        inline .int => return try readInt(src, T),
         inline .float => |f| {
             const IntT = comptime @Int(.unsigned, f.bits);
-            const raw_bits = try read_int(src, IntT);
+            const raw_bits = try readInt(src, IntT);
             return @bitCast(raw_bits);
         },
 
         inline .bool => {
-            const val = try read_byte(src);
+            const val = try readByte(src);
             return if (val == std.math.maxInt(u8))
                 true
             else if (val == std.math.minInt(u8))
@@ -335,12 +335,12 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
         },
 
         inline .optional => |o| {
-            const has_value = try read_byte(src);
+            const has_value = try readByte(src);
             return if (has_value == std.math.maxInt(u8))
                 if (comptime @typeInfo(o.child) == .error_set)
-                    @as(T, (try deserialize_error_set(src, o.child)).err)
+                    @as(T, (try deserializeErrorSet(src, o.child)).err)
                 else
-                    try deserialize_value(ara, src, o.child)
+                    try deserializeValue(ara, src, o.child)
             else if (has_value == std.math.minInt(u8))
                 null
             else {
@@ -350,20 +350,20 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
         },
 
         inline .@"struct" => |s| if (s.layout == .@"bitpack")
-            return @fromBackingInt(try read_int(src, s.backing_integer orelse unreachable))
+            return @fromBackingInt(try readInt(src, s.backing_integer orelse unreachable))
         else {
             var result: T = undefined;
             inline for (s.field_names, s.field_types) |f_name, f_type|
                 @field(result, f_name) = if (comptime @typeInfo(f_type) == .error_set)
-                    (try deserialize_error_set(src, f_type)).err
+                    (try deserializeErrorSet(src, f_type)).err
                 else
-                    try deserialize_value(ara, src, f_type);
+                    try deserializeValue(ara, src, f_type);
             return result;
         },
 
-        inline .@"enum" => return @fromBackingInt(try read_int(src, std.meta.BackingInt(T))),
+        inline .@"enum" => return @fromBackingInt(try readInt(src, std.meta.BackingInt(T))),
         inline .@"union" => |u| {
-            const tag_id = try read_byte(src);
+            const tag_id = try readByte(src);
             const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
 
             inline for (u.field_names, u.field_types) |f_name, f_type|
@@ -372,9 +372,9 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
                         T,
                         f_name,
                         if (comptime @typeInfo(f_type) == .error_set)
-                            (try deserialize_error_set(src, f_type)).err
+                            (try deserializeErrorSet(src, f_type)).err
                         else
-                            try deserialize_value(ara, src, f_type),
+                            try deserializeValue(ara, src, f_type),
                     );
 
             log(.zoto, .err, "invalid union tag {d} for {s}", .{ tag_id, @typeName(T) });
@@ -383,22 +383,22 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
 
         inline .pointer => |p| switch (p.size) {
             inline .slice => {
-                const len = try read_int(src, u64);
+                const len = try readInt(src, u64);
                 if (p.child == u8)
-                    return try read_slice(src, len)
+                    return try readSlice(src, len)
                 else if (ara) |alloc_| {
                     var slice = try alloc_.alloc(p.child, len);
                     errdefer alloc_.free(slice);
 
                     for (0..len) |i|
                         slice[i] = if (comptime @typeInfo(p.child) == .error_set)
-                            (try deserialize_error_set(src, p.child)).err
+                            (try deserializeErrorSet(src, p.child)).err
                         else
-                            try deserialize_value(ara, src, p.child);
+                            try deserializeValue(ara, src, p.child);
 
                     return slice;
-                } else if (comptime !has_pointers(p.child)) {
-                    const raw_bytes = try read_slice(src, len * @sizeOf(p.child));
+                } else if (comptime !hasPointers(p.child)) {
+                    const raw_bytes = try readSlice(src, len * @sizeOf(p.child));
                     const typed_ptr: [*]const p.child = @ptrCast(@alignCast(raw_bytes.ptr));
                     return @constCast(typed_ptr[0..len]);
                 } else {
@@ -412,12 +412,12 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
                     errdefer alloc_.destroy(ptr);
 
                     ptr.* = if (comptime @typeInfo(p.child) == .error_set)
-                        (try deserialize_error_set(src, p.child)).err
+                        (try deserializeErrorSet(src, p.child)).err
                     else
-                        try deserialize_value(ara, src, p.child);
+                        try deserializeValue(ara, src, p.child);
                     return ptr;
-                } else if (comptime !has_pointers(p.child)) {
-                    const raw_bytes = try read_slice(src, @sizeOf(p.child));
+                } else if (comptime !hasPointers(p.child)) {
+                    const raw_bytes = try readSlice(src, @sizeOf(p.child));
                     return @as(*const p.child, @ptrCast(@alignCast(raw_bytes.ptr)));
                 } else {
                     log(.zoto, .err, "allocator required to deserialize {s}", .{@typeName(T)});
@@ -431,19 +431,19 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
             var arr: T = undefined;
             for (0..a.len) |i| {
                 arr[i] = if (comptime @typeInfo(a.child) == .error_set)
-                    (try deserialize_error_set(src, a.child)).err
+                    (try deserializeErrorSet(src, a.child)).err
                 else
-                    try deserialize_value(ara, src, a.child);
+                    try deserializeValue(ara, src, a.child);
             }
             return arr;
         },
 
         inline .error_union => |eu| {
-            const is_payload = try read_byte(src);
+            const is_payload = try readByte(src);
             return if (is_payload == 1)
-                @as(T, try deserialize_value(ara, src, eu.payload))
+                @as(T, try deserializeValue(ara, src, eu.payload))
             else if (is_payload == 0)
-                @as(T, (try deserialize_error_set(src, eu.error_set)).err)
+                @as(T, (try deserializeErrorSet(src, eu.error_set)).err)
             else {
                 log(.zoto, .err, "invalid error_union byte 0x{x:0>2} for {s}", .{ is_payload, @typeName(T) });
                 return error.InvalidByte;
@@ -455,32 +455,32 @@ fn deserialize_value(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type
     }
 }
 
-fn has_pointers(comptime T: type) bool {
+fn hasPointers(comptime T: type) bool {
     const info = @typeInfo(T);
     return switch (info) {
         .pointer, .error_set, .error_union => true,
         .@"struct" => |s| inline for (s.field_types) |f_type| {
-            if (has_pointers(f_type))
+            if (hasPointers(f_type))
                 break true;
         } else false,
         .@"union" => |u| inline for (u.field_types) |f_type| {
-            if (has_pointers(f_type))
+            if (hasPointers(f_type))
                 break true;
         } else false,
-        .optional => |o| has_pointers(o.child),
-        .array => |a| has_pointers(a.child),
+        .optional => |o| hasPointers(o.child),
+        .array => |a| hasPointers(a.child),
         else => false,
     };
 }
 
-fn write_byte(buf: *[]u8, byte: u8) !void {
+fn writeByte(buf: *[]u8, byte: u8) !void {
     if (buf.len < 1)
         return error.BufferTooSmall;
     buf.*[0] = byte;
     buf.* = buf.*[1..];
 }
 
-fn read_byte(src: *[]const u8) !u8 {
+fn readByte(src: *[]const u8) !u8 {
     if (src.len < 1)
         return error.BufferTooSmall;
     const b = src.*[0];
@@ -488,7 +488,7 @@ fn read_byte(src: *[]const u8) !u8 {
     return b;
 }
 
-fn read_slice(src: *[]const u8, len: usize) ![]const u8 {
+fn readSlice(src: *[]const u8, len: usize) ![]const u8 {
     if (src.len < len)
         return error.BufferTooSmall;
     const s = src.*[0..len];
@@ -496,7 +496,7 @@ fn read_slice(src: *[]const u8, len: usize) ![]const u8 {
     return s;
 }
 
-fn read_int(src: *[]const u8, comptime IntT: type) !IntT {
+fn readInt(src: *[]const u8, comptime IntT: type) !IntT {
     const Int = comptime @typeInfo(IntT).int;
     const size = comptime @divCeil(Int.bits, 8);
     const I = comptime @Int(Int.signedness, size * 8);
@@ -506,7 +506,7 @@ fn read_int(src: *[]const u8, comptime IntT: type) !IntT {
     src.* = src.*[size..];
     return @truncate(val);
 }
-fn write_int(w: *std.Io.Writer, comptime IntT: type, val: IntT) !void {
+fn writeInt(w: *std.Io.Writer, comptime IntT: type, val: IntT) !void {
     const Int = comptime @typeInfo(IntT).int;
     const I = comptime @Int(Int.signedness, @divCeil(Int.bits, 8) * 8);
     const i: I = @intCast(val);

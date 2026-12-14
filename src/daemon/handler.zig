@@ -4,7 +4,7 @@ const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
-const format_duration = @import("../util/sizes.zig").format_duration;
+const formatDuration = @import("../util/sizes.zig").formatDuration;
 const zoto = @import("../util/zoto.zig");
 const Connection = @import("../wire/Connection.zig");
 const Packer = @import("../wire/Packer.zig");
@@ -32,7 +32,7 @@ fn reply(
         log(.client_server, .err, name ++ " failed: {any}", .{err});
         break :err err;
     };
-    try conn.send_object(response_buf, @TypeOf(res), res);
+    try conn.sendObject(response_buf, @TypeOf(res), res);
 }
 
 pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
@@ -72,7 +72,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
 
     while (true) {
         var req_buffer: [1 << 5]u8 = undefined;
-        const request = conn.recv_object_buf(&req_buffer, proto.Request) catch |err| {
+        const request = conn.recvObjectBuf(&req_buffer, proto.Request) catch |err| {
             if (err == error.EndOfStream)
                 return;
             return if (err == error.BufferTooSmall)
@@ -95,7 +95,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             .cache_pull => try reply(conn, response_buf, "cache_pull", handlers.cache.pull(daemon, client_key, conn)),
             .cache_has => try reply(conn, response_buf, "cache_has", handlers.cache.has(daemon, client_key, conn)),
             .system_stats => {
-                const req = try conn.recv_object_buf(response_buf, proto.system.stats.Req);
+                const req = try conn.recvObjectBuf(response_buf, proto.system.stats.Req);
                 const can_monitor = can: {
                     const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
                     defer daemon.clients.release(daemon.io);
@@ -105,7 +105,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                     log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
-                try daemon.stats_server.add_listener(stream, client_key, req.from);
+                try daemon.stats_server.addListener(stream, client_key, req.from);
                 return error.ReAssigned;
             },
             .task_kill => try reply(conn, response_buf, "task_kill", handlers.task.kill(daemon, client_key, conn)),
@@ -122,7 +122,7 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             const dur = t_start.durationTo(t_end);
             var dur_buf: [32]u8 = undefined;
             if (request != .task_poll)
-                log(.client_server, .info, "{s} handled in {s}", .{ @tagName(request), format_duration(&dur_buf, dur.nanoseconds) });
+                log(.client_server, .info, "{s} handled in {s}", .{ @tagName(request), formatDuration(&dur_buf, dur.nanoseconds) });
         }
     }
 }

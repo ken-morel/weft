@@ -15,7 +15,7 @@ pub const StandardOutput = union(enum) {
     truncate: []const u8,
     fd: []const u8,
 
-    fn format_property(self: @This(), alloc: std.mem.Allocator, pre: []const u8) ![]const u8 {
+    fn formatProperty(self: @This(), alloc: std.mem.Allocator, pre: []const u8) ![]const u8 {
         const tag = @tagName(self);
         const name: []const u8, const val: ?[]const u8 = switch (self) {
             .inherit, .null, .tty, .journal, .kmsg, .console, .socket => .{ tag[0..], &.{} },
@@ -160,10 +160,10 @@ pub fn run(
             try cmd.append(alloc, env);
         }
         if (opts.run.stdout) |stdout|
-            try cmd.append(alloc, try stdout.format_property(alloc, "StandardOutput"));
+            try cmd.append(alloc, try stdout.formatProperty(alloc, "StandardOutput"));
 
         if (opts.run.stderr) |stderr|
-            try cmd.append(alloc, try stderr.format_property(alloc, "StandardError"));
+            try cmd.append(alloc, try stderr.formatProperty(alloc, "StandardError"));
 
         if (opts.run.hooks.prestart) |hook|
             try cmd.append(alloc, try alloc.print("-pExecStartPre={s}", .{hook}));
@@ -329,7 +329,7 @@ pub fn stop(io: std.Io, unit: []const u8) !void {
     _ = try child.wait(io);
 }
 
-pub fn is_active(io: std.Io, unit: []const u8) !bool {
+pub fn isActive(io: std.Io, unit: []const u8) !bool {
     var child = try std.process.spawn(
         io,
         .{

@@ -84,6 +84,6 @@ pub fn fetch(gpa: std.mem.Allocator, client: *std.http.Client, hash: []const u8)
     errdefer gpa.free(data);
     return @This().parse(data) orelse error.InvalidNarInfo;
 }
-pub fn iter_references(self: @This()) std.mem.SplitIterator(u8, .scalar) {
+pub fn iterReferences(self: @This()) std.mem.SplitIterator(u8, .scalar) {
     return std.mem.splitScalar(u8, self.references, ' ');
 }

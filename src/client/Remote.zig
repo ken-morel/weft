@@ -11,7 +11,7 @@ name: []const u8,
 address: Address,
 groups: []const u8,
 
-pub fn has_group(self: @This(), group: []const u8) bool {
+pub fn hasGroup(self: @This(), group: []const u8) bool {
     var iter = std.mem.splitScalar(u8, self.groups, ' ');
     return while (iter.next()) |item| {
         if (item.len > 0 and std.mem.eql(u8, item, group))
@@ -26,7 +26,7 @@ pub fn find(remotes: []const @This(), name: []const u8) ?@This() {
     } else null;
 }
 
-pub fn resolve_remotes_leaky(
+pub fn resolveRemotesLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     io: std.Io,
@@ -46,7 +46,7 @@ pub fn resolve_remotes_leaky(
 
     if (config) |c| {
         for (c.remotes.items) |r|
-            try remotes.append(ara, try resolve_single_remote_leaky(
+            try remotes.append(ara, try resolveSingleRemoteLeaky(
                 gpa,
                 ara,
                 io,
@@ -56,7 +56,7 @@ pub fn resolve_remotes_leaky(
             ));
     } else if (inst) |i|
         for (i.config.remotes.items) |r|
-            try remotes.append(ara, try resolve_single_remote_leaky(
+            try remotes.append(ara, try resolveSingleRemoteLeaky(
                 gpa,
                 ara,
                 io,
@@ -68,7 +68,7 @@ pub fn resolve_remotes_leaky(
     return try remotes.toOwnedSlice(ara);
 }
 
-pub fn resolve_single_remote_leaky(
+pub fn resolveSingleRemoteLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     io: std.Io,
@@ -86,7 +86,7 @@ pub fn resolve_single_remote_leaky(
     if (raw_addr) |addr| {
         return .{
             .name = r.name,
-            .address = try .resolve_leaky(
+            .address = try .resolveLeaky(
                 gpa,
                 ara,
                 io,
@@ -113,12 +113,12 @@ pub const Address = union(enum) {
         return s == o and
             switch (s) {
                 .ip => self.ip.eql(&other.ip),
-                .stdio => cmd_eql(self.stdio, other.stdio),
-                .provided => cmd_eql(self.provided, other.provided),
+                .stdio => cmdEql(self.stdio, other.stdio),
+                .provided => cmdEql(self.provided, other.provided),
             };
     }
 
-    pub fn cmd_eql(a: []const []const u8, b: []const []const u8) bool {
+    pub fn cmdEql(a: []const []const u8, b: []const []const u8) bool {
         return a.len == b.len and
             for (a, b) |x, y| {
                 if (!std.mem.eql(u8, x, y))
@@ -126,22 +126,22 @@ pub const Address = union(enum) {
             } else true;
     }
 
-    pub fn resolve_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, addr_str: []const u8, inst: ?ClientInstall, proj: ?Project) !@This() {
+    pub fn resolveLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, addr_str: []const u8, inst: ?ClientInstall, proj: ?Project) !@This() {
         log(.remote_address_resolve, .trace, "resolving remote address '{s}'", .{addr_str});
         if (addr_str.len > 0 and (addr_str[0] == '!' or addr_str[0] == '~')) {
-            const cmd = try parse_cmd(gpa, addr_str[1..]);
+            const cmd = try parseCmd(gpa, addr_str[1..]);
             if (cmd.len == 0) {
                 log(.remote_address_resolve, .err, "empty command in remote address '{s}'", .{addr_str});
                 return error.EmptyCommand;
             }
             cmd[0] = script: {
                 if (proj) |p|
-                    if (try p.locate_script(gpa, io, cmd[0])) |path| {
+                    if (try p.locateScript(gpa, io, cmd[0])) |path| {
                         defer gpa.free(path);
                         break :script try ara.dupe(u8, path);
                     };
                 if (inst) |i|
-                    if (try i.locate_script(gpa, io, cmd[0])) |path| {
+                    if (try i.locateScript(gpa, io, cmd[0])) |path| {
                         defer gpa.free(path);
                         break :script try ara.dupe(u8, path);
                     };
@@ -189,8 +189,8 @@ pub const Address = union(enum) {
     pub fn dupe(self: @This(), gpa: std.mem.Allocator) !@This() {
         switch (self) {
             .ip => return self,
-            .stdio => |cmd| return .{ .stdio = try dupe_cmd(gpa, cmd) },
-            .provided => |cmd| return .{ .provided = try dupe_cmd(gpa, cmd) },
+            .stdio => |cmd| return .{ .stdio = try dupeCmd(gpa, cmd) },
+            .provided => |cmd| return .{ .provided = try dupeCmd(gpa, cmd) },
         }
     }
     pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
@@ -203,7 +203,7 @@ pub const Address = union(enum) {
             .ip => {},
         }
     }
-    pub fn dupe_cmd(gpa: std.mem.Allocator, cmd: []const []const u8) ![]const []const u8 {
+    pub fn dupeCmd(gpa: std.mem.Allocator, cmd: []const []const u8) ![]const []const u8 {
         var list: std.ArrayList([]const u8) = try .initCapacity(gpa, cmd.len);
         defer list.deinit(gpa);
         errdefer for (list.items) |c|
@@ -212,7 +212,7 @@ pub const Address = union(enum) {
             list.appendAssumeCapacity(try gpa.dupe(u8, c));
         return try list.toOwnedSlice(gpa);
     }
-    fn parse_cmd(gpa: std.mem.Allocator, raw: []const u8) ![][]const u8 {
+    fn parseCmd(gpa: std.mem.Allocator, raw: []const u8) ![][]const u8 {
         const str = std.mem.trim(u8, raw, " \t\r\n");
 
         var list: std.ArrayList([]const u8) = .empty;

@@ -38,7 +38,7 @@ pub fn formatNumber(
         try writer.printInt(self.bytes[i], base, num.case, opts);
     }
 }
-pub fn to_string(self: UUIDv7) [36]u8 {
+pub fn toString(self: UUIDv7) [36]u8 {
     var buf: [36]u8 = undefined;
     _ = std.fmt.bufPrint(&buf, "{x:0>2}", .{self}) catch unreachable;
     return buf;

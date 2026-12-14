@@ -64,7 +64,7 @@ pub const DecodeFormat = enum {
     json,
 };
 
-fn resolve_type_name(name: []const u8) ?[]const u8 {
+fn resolveTypeName(name: []const u8) ?[]const u8 {
     inline for (types) |T| {
         if (std.mem.eql(u8, name, @typeName(T)))
             return @typeName(T);
@@ -72,7 +72,7 @@ fn resolve_type_name(name: []const u8) ?[]const u8 {
     return null;
 }
 
-pub fn decode_stream(
+pub fn decodeStream(
     gpa: std.mem.Allocator,
     reader: *std.Io.Reader,
     out: *std.Io.Writer,
@@ -126,7 +126,7 @@ pub fn decode_stream(
             const payload = rest[header_len + @sizeOf(u64) ..];
 
             const consumed = matched: inline for (types) |T| {
-                if (hash == comptime zoto.hash_type(T)) {
+                if (hash == comptime zoto.hashType(T)) {
                     var parse_slice: []const u8 = payload;
                     const val = zoto.deserialize(alloc, &parse_slice, T, .{
                         .header = false,
@@ -149,7 +149,7 @@ pub fn decode_stream(
                             try out.writeByte('\n');
                         },
                         .json => {
-                            try zoton.serialize_json(out, T, val);
+                            try zoton.serializeJson(out, T, val);
                             try out.writeByte('\n');
                         },
                     }
@@ -182,7 +182,7 @@ const ZotonMeta = struct {
     header: ?bool = null,
 };
 
-fn parse_zoton_meta(source: []const u8) ZotonMeta {
+fn parseZotonMeta(source: []const u8) ZotonMeta {
     var meta: ZotonMeta = .{};
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |raw_line| {
@@ -212,7 +212,7 @@ const ZotonSpan = struct {
     end: usize,
 };
 
-fn next_zoton_span(source: [:0]const u8, at_eof: bool) !?ZotonSpan {
+fn nextZotonSpan(source: [:0]const u8, at_eof: bool) !?ZotonSpan {
     var tok: std.zig.Tokenizer = .init(source);
     const t0 = tok.next();
     if (t0.tag == .eof)
@@ -290,7 +290,7 @@ fn next_zoton_span(source: [:0]const u8, at_eof: bool) !?ZotonSpan {
     }
 }
 
-pub fn encode_stream(
+pub fn encodeStream(
     gpa: std.mem.Allocator,
     reader: *std.Io.Reader,
     out: *std.Io.Writer,
@@ -298,7 +298,7 @@ pub fn encode_stream(
     header_override: ?bool,
 ) !void {
     const fixed_type: ?[]const u8 = if (type_override) |name|
-        resolve_type_name(name) orelse {
+        resolveTypeName(name) orelse {
             log(.zoto_encode, .err, "unknown zoto type '{s}'", .{name});
             return error.UnknownType;
         }
@@ -339,12 +339,12 @@ pub fn encode_stream(
             defer _ = arena.reset(.retain_capacity);
 
             const rest: [:0]const u8 = buf.items[pos..data_len :0];
-            const span = (try next_zoton_span(rest, at_eof)) orelse break :encode_items;
+            const span = (try nextZotonSpan(rest, at_eof)) orelse break :encode_items;
 
-            const meta = parse_zoton_meta(rest[0..span.start]);
+            const meta = parseZotonMeta(rest[0..span.start]);
             if (fixed_type == null) {
                 if (meta.type_name) |name| {
-                    active_type = resolve_type_name(name) orelse {
+                    active_type = resolveTypeName(name) orelse {
                         log(.zoto_encode, .err, "unknown zoto type '{s}'", .{name});
                         return error.UnknownType;
                     };
@@ -364,7 +364,7 @@ pub fn encode_stream(
 
             inline for (types) |T| {
                 if (std.mem.eql(u8, type_name, @typeName(T))) {
-                    const val = try zoton.deserialize_leaky(gpa, alloc, expr_z, T);
+                    const val = try zoton.deserializeLeaky(gpa, alloc, expr_z, T);
                     try zoto.serialize(out, T, val, .{
                         .header = has_header,
                         .hash = true,
@@ -390,23 +390,23 @@ pub fn encode_stream(
     }
 }
 
-fn open_input(io: std.Io, file: []const u8) !std.Io.File {
+fn openInput(io: std.Io, file: []const u8) !std.Io.File {
     return if (std.mem.eql(u8, file, "-"))
         std.Io.File.stdin()
     else
         try std.Io.Dir.cwd().openFile(io, file, .{});
 }
 
-fn write_output(io: std.Io, out_path: []const u8, bytes: []const u8) !void {
+fn writeOutput(io: std.Io, out_path: []const u8, bytes: []const u8) !void {
     if (std.mem.eql(u8, out_path, "-")) {
         var buf: [4096]u8 = undefined;
         var stdout_writer = std.Io.File.stdout().writerStreaming(io, &buf);
         try stdout_writer.interface.writeAll(bytes);
         try stdout_writer.interface.flush();
-    } else try domain.write_file_atomic(io, .cwd(), out_path, bytes, .{ .replace = true });
+    } else try domain.writeFileAtomic(io, .cwd(), out_path, bytes, .{ .replace = true });
 }
 
-pub fn run_decode(
+pub fn runDecode(
     gpa: std.mem.Allocator,
     io: std.Io,
     file: []const u8,
@@ -414,7 +414,7 @@ pub fn run_decode(
     format: DecodeFormat,
 ) !void {
     const is_stdin = std.mem.eql(u8, file, "-");
-    const in_file = try open_input(io, file);
+    const in_file = try openInput(io, file);
     defer if (!is_stdin)
         in_file.close(io);
 
@@ -423,17 +423,17 @@ pub fn run_decode(
     if (std.mem.eql(u8, out_path, "-")) {
         var wbuf: [4096]u8 = undefined;
         var stdout_writer = std.Io.File.stdout().writerStreaming(io, &wbuf);
-        try decode_stream(gpa, &in_reader.interface, &stdout_writer.interface, format);
+        try decodeStream(gpa, &in_reader.interface, &stdout_writer.interface, format);
         try stdout_writer.interface.flush();
     } else {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
-        try decode_stream(gpa, &in_reader.interface, &out.writer, format);
-        try domain.write_file_atomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
+        try decodeStream(gpa, &in_reader.interface, &out.writer, format);
+        try domain.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
     }
 }
 
-pub fn run_encode(
+pub fn runEncode(
     gpa: std.mem.Allocator,
     io: std.Io,
     file: []const u8,
@@ -442,7 +442,7 @@ pub fn run_encode(
     header_override: ?bool,
 ) !void {
     const is_stdin = std.mem.eql(u8, file, "-");
-    const in_file = try open_input(io, file);
+    const in_file = try openInput(io, file);
     defer if (!is_stdin)
         in_file.close(io);
 
@@ -451,17 +451,17 @@ pub fn run_encode(
     if (std.mem.eql(u8, out_path, "-")) {
         var wbuf: [4096]u8 = undefined;
         var stdout_writer = std.Io.File.stdout().writerStreaming(io, &wbuf);
-        try encode_stream(gpa, &in_reader.interface, &stdout_writer.interface, type_override, header_override);
+        try encodeStream(gpa, &in_reader.interface, &stdout_writer.interface, type_override, header_override);
         try stdout_writer.interface.flush();
     } else {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
-        try encode_stream(gpa, &in_reader.interface, &out.writer, type_override, header_override);
-        try domain.write_file_atomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
+        try encodeStream(gpa, &in_reader.interface, &out.writer, type_override, header_override);
+        try domain.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
     }
 }
 
-fn prompt_reopen(io: std.Io) bool {
+fn promptReopen(io: std.Io) bool {
     const tty = std.Io.Dir.openFileAbsolute(io, "/dev/tty", .{ .mode = .read_write }) catch return false;
     defer tty.close(io);
 
@@ -477,7 +477,7 @@ fn prompt_reopen(io: std.Io) bool {
     return trimmed.len == 0 or (trimmed[0] != 'n' and trimmed[0] != 'N');
 }
 
-pub fn run_edit(
+pub fn runEdit(
     gpa: std.mem.Allocator,
     io: std.Io,
     file: []const u8,
@@ -488,11 +488,11 @@ pub fn run_edit(
     var zoton_buf: std.Io.Writer.Allocating = .init(gpa);
     defer zoton_buf.deinit();
     {
-        const in_file = try open_input(io, file);
+        const in_file = try openInput(io, file);
         defer if (!is_stdio)
             in_file.close(io);
         var in_reader = in_file.readerStreaming(io, &.{});
-        try decode_stream(gpa, &in_reader.interface, &zoton_buf.writer, .zoton);
+        try decodeStream(gpa, &in_reader.interface, &zoton_buf.writer, .zoton);
     }
 
     var rand_bytes: [8]u8 = undefined;
@@ -544,7 +544,7 @@ pub fn run_edit(
         var encoded: std.Io.Writer.Allocating = .init(gpa);
         defer encoded.deinit();
 
-        encode_stream(
+        encodeStream(
             gpa,
             &tmp_reader.interface,
             &encoded.writer,
@@ -552,13 +552,13 @@ pub fn run_edit(
             null,
         ) catch |err| {
             log(.zoto_edit, .err, "failed to encode edited ZOTON: {any}", .{err});
-            if (prompt_reopen(io))
+            if (promptReopen(io))
                 continue
             else
                 return err;
         };
 
-        try write_output(io, file, encoded.written());
+        try writeOutput(io, file, encoded.written());
         return;
     }
 }
@@ -580,7 +580,7 @@ test "decode_stream and encode_stream multi-frame roundtrip" {
     var raw_reader: std.Io.Reader = .fixed(raw_out.written());
     var zoton_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer zoton_out.deinit();
-    try decode_stream(std.testing.allocator, &raw_reader, &zoton_out.writer, .zoton);
+    try decodeStream(std.testing.allocator, &raw_reader, &zoton_out.writer, .zoton);
 
     const text = zoton_out.written();
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "// zoto:"));
@@ -588,7 +588,7 @@ test "decode_stream and encode_stream multi-frame roundtrip" {
     var zoton_reader: std.Io.Reader = .fixed(text);
     var reencoded: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer reencoded.deinit();
-    try encode_stream(std.testing.allocator, &zoton_reader, &reencoded.writer, null, null);
+    try encodeStream(std.testing.allocator, &zoton_reader, &reencoded.writer, null, null);
     try std.testing.expectEqualSlices(u8, raw_out.written(), reencoded.written());
 }
 
@@ -605,12 +605,12 @@ test "encode_stream multiple structs with single --type" {
     var in_reader: std.Io.Reader = .fixed(input);
     var encoded: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer encoded.deinit();
-    try encode_stream(std.testing.allocator, &in_reader, &encoded.writer, @typeName(Task.Id), true);
+    try encodeStream(std.testing.allocator, &in_reader, &encoded.writer, @typeName(Task.Id), true);
 
     var bin_reader: std.Io.Reader = .fixed(encoded.written());
     var json_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json_out.deinit();
-    try decode_stream(std.testing.allocator, &bin_reader, &json_out.writer, .json);
+    try decodeStream(std.testing.allocator, &bin_reader, &json_out.writer, .json);
 
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, json_out.written(), "\n"), '\n');
     const line1 = lines.next() orelse return error.TestUnexpectedResult;
@@ -652,7 +652,7 @@ test "decode_stream proto.task.poll.Res to json" {
     var raw_reader: std.Io.Reader = .fixed(raw_out.written());
     var json_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json_out.deinit();
-    try decode_stream(std.testing.allocator, &raw_reader, &json_out.writer, .json);
+    try decodeStream(std.testing.allocator, &raw_reader, &json_out.writer, .json);
 
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, json_out.written(), "\n"), '\n');
     const line1 = lines.next() orelse return error.TestUnexpectedResult;
@@ -688,8 +688,8 @@ test "encode_stream and decode_stream across tiny read chunks" {
                 .step = step,
                 .reader = .{
                     .vtable = &.{
-                        .stream = stream_fn,
-                        .readVec = read_vec_fn,
+                        .stream = streamFn,
+                        .readVec = readVecFn,
                     },
                     .buffer = &.{},
                     .seek = 0,
@@ -698,11 +698,11 @@ test "encode_stream and decode_stream across tiny read chunks" {
             };
         }
 
-        fn stream_fn(_: *std.Io.Reader, _: *std.Io.Writer, _: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        fn streamFn(_: *std.Io.Reader, _: *std.Io.Writer, _: std.Io.Limit) std.Io.Reader.StreamError!usize {
             unreachable;
         }
 
-        fn read_vec_fn(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
+        fn readVecFn(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
             const self: *@This() = @fieldParentPtr("reader", r);
             if (self.pos >= self.data.len)
                 return error.EndOfStream;
@@ -717,12 +717,12 @@ test "encode_stream and decode_stream across tiny read chunks" {
     var cr = ChunkReader.init(input, 3);
     var encoded: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer encoded.deinit();
-    try encode_stream(std.testing.allocator, &cr.reader, &encoded.writer, @typeName(Task.Status), true);
+    try encodeStream(std.testing.allocator, &cr.reader, &encoded.writer, @typeName(Task.Status), true);
 
     var br = ChunkReader.init(encoded.written(), 5);
     var json_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json_out.deinit();
-    try decode_stream(std.testing.allocator, &br.reader, &json_out.writer, .json);
+    try decodeStream(std.testing.allocator, &br.reader, &json_out.writer, .json);
 
     try std.testing.expectEqualStrings(
         "\"running\"\n\"done\"\n{\"failed\":{\"ok\":42}}\n",

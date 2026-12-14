@@ -19,19 +19,19 @@ pub const Context = struct {
     ast: *const std.zig.Ast,
     zoir: *const std.zig.Zoir,
 
-    pub fn log_err(self: @This(), node_idx: std.zig.Zoir.Node.Index, comptime fmt: []const u8, args: anytype) void {
+    pub fn logErr(self: @This(), node_idx: std.zig.Zoir.Node.Index, comptime fmt: []const u8, args: anytype) void {
         const tok = self.ast.firstToken(node_idx.getAstNode(self.zoir));
         const loc = self.ast.tokenLocation(0, tok);
         log(.zoton, .err, "{d}:{d}: " ++ fmt, .{ loc.line + 1, loc.column + 1 } ++ args);
     }
 
-    pub fn parse_leaky(
+    pub fn parseLeaky(
         self: @This(),
         ara: std.mem.Allocator,
         node_idx: std.zig.Zoir.Node.Index,
         comptime T: type,
     ) Error!T {
-        return try from_zoir_leaky(ara, self, node_idx, T);
+        return try fromZoirLeaky(ara, self, node_idx, T);
     }
 };
 
@@ -48,7 +48,7 @@ pub fn Map(comptime V: type) type {
             } else null;
         }
 
-        pub fn get_ptr(self: @This(), key: []const u8) ?*const V {
+        pub fn getPtr(self: @This(), key: []const u8) ?*const V {
             return for (self.items) |*entry| {
                 if (std.mem.eql(u8, entry.@"0", key))
                     break &entry.@"1";
@@ -56,7 +56,7 @@ pub fn Map(comptime V: type) type {
         }
 
         pub const __zoton_map = {};
-        pub fn __zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -64,7 +64,7 @@ pub fn Map(comptime V: type) type {
                 for (self.items) |entry| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(entry.@"0")});
-                    try serialize_value(V, entry.@"1", out, depth + 1);
+                    try serializeValue(V, entry.@"1", out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -72,16 +72,16 @@ pub fn Map(comptime V: type) type {
             }
         }
 
-        pub fn __json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
             try jw.beginObject();
             for (self.items) |entry| {
                 try jw.objectField(entry.@"0");
-                try write_json_value(jw, V, entry.@"1");
+                try writeJsonValue(jw, V, entry.@"1");
             }
             try jw.endObject();
         }
 
-        pub fn __zoton_deserialize_leaky(
+        pub fn _zotonDeserializeLeaky(
             ara: std.mem.Allocator,
             ctx: Context,
             node_idx: std.zig.Zoir.Node.Index,
@@ -94,14 +94,14 @@ pub fn Map(comptime V: type) type {
                         entries[i] = .{
                             try ara.dupe(u8, nts.get(ctx.zoir)),
                             if (comptime @typeInfo(V) == .error_set)
-                                (try error_set_from_zoir(ctx, sl.vals.at(@intCast(i)), V)).err
+                                (try errorSetFromZoir(ctx, sl.vals.at(@intCast(i)), V)).err
                             else
-                                try ctx.parse_leaky(ara, sl.vals.at(@intCast(i)), V),
+                                try ctx.parseLeaky(ara, sl.vals.at(@intCast(i)), V),
                         };
                     break :map .{ .items = entries };
                 },
                 else => |node| {
-                    ctx.log_err(node_idx, "expected map struct literal for {s}, found {s}", .{ @typeName(@This()), @tagName(node) });
+                    ctx.logErr(node_idx, "expected map struct literal for {s}, found {s}", .{ @typeName(@This()), @tagName(node) });
                     return error.InvalidType;
                 },
             };
@@ -130,7 +130,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
         }
 
         pub const __zoton_map = {};
-        pub fn __zoton_serialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -138,7 +138,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
                 for (self.items) |item| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(@field(item, key_name))});
-                    try serialize_struct(V, item, out, depth + 1, key_name);
+                    try serializeStruct(V, item, out, depth + 1, key_name);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -146,16 +146,16 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             }
         }
 
-        pub fn __json_serialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
             try jw.beginObject();
             for (self.items) |item| {
                 try jw.objectField(@field(item, key_name));
-                try write_json_struct(jw, V, item, key_name);
+                try writeJsonStruct(jw, V, item, key_name);
             }
             try jw.endObject();
         }
 
-        pub fn __zoton_deserialize_leaky(
+        pub fn _zotonDeserializeLeaky(
             ara: std.mem.Allocator,
             ctx: Context,
             node_idx: std.zig.Zoir.Node.Index,
@@ -166,12 +166,12 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
                     const entries = try ara.alloc(V, sl.names.len);
                     for (sl.names, 0..) |nts, i| {
                         const key = try ara.dupe(u8, nts.get(ctx.zoir));
-                        entries[i] = try parse_struct_leaky(ara, ctx, sl.vals.at(@intCast(i)), V, key_name, key);
+                        entries[i] = try parseStructLeaky(ara, ctx, sl.vals.at(@intCast(i)), V, key_name, key);
                     }
                     break :map .{ .items = entries };
                 },
                 else => |node| {
-                    ctx.log_err(node_idx, "expected map struct literal for {s}, found {s}", .{ @typeName(@This()), @tagName(node) });
+                    ctx.logErr(node_idx, "expected map struct literal for {s}, found {s}", .{ @typeName(@This()), @tagName(node) });
                     return error.InvalidType;
                 },
             };
@@ -179,14 +179,14 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
     };
 }
 
-fn has_decl(comptime T: type, comptime name: []const u8) bool {
+fn hasDecl(comptime T: type, comptime name: []const u8) bool {
     return switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum" => @hasDecl(T, name),
         else => false,
     };
 }
 
-fn is_hidden_field(comptime name: []const u8) bool {
+fn isHiddenField(comptime name: []const u8) bool {
     return std.mem.startsWith(u8, name, "__");
 }
 
@@ -196,7 +196,7 @@ pub fn indent(out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
         try out.writeAll("  ");
 }
 
-fn is_multiline_string(val: []const u8) bool {
+fn isMultilineString(val: []const u8) bool {
     if (std.mem.indexOfScalar(u8, val, '\n') == null)
         return false;
     if (!std.unicode.utf8ValidateSlice(val))
@@ -207,8 +207,8 @@ fn is_multiline_string(val: []const u8) bool {
     } else true;
 }
 
-fn write_string(val: []const u8, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
-    if (is_multiline_string(val)) {
+fn writeString(val: []const u8, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+    if (isMultilineString(val)) {
         var lines = std.mem.splitScalar(u8, val, '\n');
         try out.writeByte('\n');
         while (lines.next()) |line| {
@@ -219,7 +219,7 @@ fn write_string(val: []const u8, out: *std.Io.Writer, depth: usize) std.Io.Write
     } else try out.print("\"{f}\"", .{std.zig.fmtString(val)});
 }
 
-fn is_ambiguous_error_union_payload(comptime P: type) bool {
+fn isAmbiguousErrorUnionPayload(comptime P: type) bool {
     return switch (@typeInfo(P)) {
         .@"enum", .error_set, .error_union, .@"union" => true,
         else => false,
@@ -227,15 +227,15 @@ fn is_ambiguous_error_union_payload(comptime P: type) bool {
 }
 
 pub fn serialize(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
-    try serialize_value(T, val, out, 0);
+    try serializeValue(T, val, out, 0);
 }
 
-pub fn serialize_json(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
+pub fn serializeJson(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
     var jw: std.json.Stringify = .{ .writer = out };
-    try write_json_value(&jw, T, val);
+    try writeJsonValue(&jw, T, val);
 }
 
-fn write_json_struct(
+fn writeJsonStruct(
     jw: *std.json.Stringify,
     comptime T: type,
     val: T,
@@ -244,21 +244,21 @@ fn write_json_struct(
     const s = @typeInfo(T).@"struct";
     try jw.beginObject();
     inline for (s.field_names, s.field_types) |f_name, f_type| {
-        const skip = comptime f_type == void or is_hidden_field(f_name) or
+        const skip = comptime f_type == void or isHiddenField(f_name) or
             (if (omit_field) |omit| std.mem.eql(u8, f_name, omit) else false);
         if (!skip) {
             try jw.objectField(f_name);
-            try write_json_value(jw, f_type, @field(val, f_name));
+            try writeJsonValue(jw, f_type, @field(val, f_name));
         }
     }
     try jw.endObject();
 }
 
-fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
-    if (comptime has_decl(T, "Zoto"))
-        return try write_json_value(jw, T.Zoto, T.zoto_to(val));
-    if (comptime has_decl(T, "__zoton_map"))
-        return try val.__json_serialize(jw);
+fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
+    if (comptime hasDecl(T, "Zoto"))
+        return try writeJsonValue(jw, T.Zoto, T.zotoTo(val));
+    if (comptime hasDecl(T, "__zoton_map"))
+        return try val._jsonSerialize(jw);
 
     switch (@typeInfo(T)) {
         .void => {
@@ -274,7 +274,7 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
             try jw.beginObject();
             if (val) |payload| {
                 try jw.objectField("ok");
-                try write_json_value(jw, eu.payload, payload);
+                try writeJsonValue(jw, eu.payload, payload);
             } else |err| {
                 try jw.objectField("err");
                 try jw.write(@errorName(err));
@@ -282,7 +282,7 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
             try jw.endObject();
         },
         .optional => |o| if (val) |payload|
-            try write_json_value(jw, o.child, payload)
+            try writeJsonValue(jw, o.child, payload)
         else
             try jw.write(null),
         .pointer => |p| switch (p.size) {
@@ -291,10 +291,10 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
             else {
                 try jw.beginArray();
                 for (val) |item|
-                    try write_json_value(jw, p.child, item);
+                    try writeJsonValue(jw, p.child, item);
                 try jw.endArray();
             },
-            .one => try write_json_value(jw, p.child, val.*),
+            .one => try writeJsonValue(jw, p.child, val.*),
             else => @compileError("Unsupported pointer size for json: " ++ @typeName(T)),
         },
         .array => |a| if (a.child == u8)
@@ -302,15 +302,15 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
         else {
             try jw.beginArray();
             for (val) |item|
-                try write_json_value(jw, a.child, item);
+                try writeJsonValue(jw, a.child, item);
             try jw.endArray();
         },
         .@"struct" => |s| if (s.is_tuple) {
             try jw.beginArray();
             inline for (s.field_names, s.field_types) |f_name, f_type|
-                try write_json_value(jw, f_type, @field(val, f_name));
+                try writeJsonValue(jw, f_type, @field(val, f_name));
             try jw.endArray();
-        } else try write_json_struct(jw, T, val, null),
+        } else try writeJsonStruct(jw, T, val, null),
         .@"union" => |u| {
             if (u.tag_type == null)
                 @compileError("Union must be tagged for json: " ++ @typeName(T));
@@ -320,7 +320,7 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
                 else {
                     try jw.beginObject();
                     try jw.objectField(@tagName(tag));
-                    try write_json_value(jw, @TypeOf(payload), payload);
+                    try writeJsonValue(jw, @TypeOf(payload), payload);
                     try jw.endObject();
                 },
             }
@@ -329,7 +329,7 @@ fn write_json_value(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Wr
     }
 }
 
-fn serialize_struct(
+fn serializeStruct(
     comptime T: type,
     val: T,
     out: *std.Io.Writer,
@@ -340,7 +340,7 @@ fn serialize_struct(
     const visible_count = comptime count: {
         var n: usize = 0;
         for (s.field_names) |f_name| {
-            if (is_hidden_field(f_name))
+            if (isHiddenField(f_name))
                 continue;
             if (omit_field) |omit|
                 if (std.mem.eql(u8, f_name, omit))
@@ -355,12 +355,12 @@ fn serialize_struct(
     else {
         try out.writeAll(".{\n");
         inline for (s.field_names, s.field_types) |f_name, f_type| {
-            const skip = comptime is_hidden_field(f_name) or
+            const skip = comptime isHiddenField(f_name) or
                 (if (omit_field) |omit| std.mem.eql(u8, f_name, omit) else false);
             if (!skip) {
                 try indent(out, depth + 1);
                 try out.print(".{f} = ", .{std.zig.fmtId(f_name)});
-                try serialize_value(f_type, @field(val, f_name), out, depth + 1);
+                try serializeValue(f_type, @field(val, f_name), out, depth + 1);
                 try out.writeAll(",\n");
             }
         }
@@ -369,11 +369,11 @@ fn serialize_struct(
     }
 }
 
-pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
-    if (comptime has_decl(T, "Zoto"))
-        return try serialize_value(T.Zoto, T.zoto_to(val), out, depth);
-    if (comptime has_decl(T, "__zoton_map"))
-        return try val.__zoton_serialize(out, depth);
+pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+    if (comptime hasDecl(T, "Zoto"))
+        return try serializeValue(T.Zoto, T.zotoTo(val), out, depth);
+    if (comptime hasDecl(T, "__zoton_map"))
+        return try val._zotonSerialize(out, depth);
 
     switch (@typeInfo(T)) {
         .void => try out.writeAll(".{}"),
@@ -389,40 +389,40 @@ pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usi
             try out.print("{d}", .{val}),
         .@"enum" => try out.print(".{f}", .{std.zig.fmtId(@tagName(val))}),
         .error_set => try out.print(".{f}", .{std.zig.fmtId(@errorName(val))}),
-        .error_union => |eu| if (comptime is_ambiguous_error_union_payload(eu.payload)) {
+        .error_union => |eu| if (comptime isAmbiguousErrorUnionPayload(eu.payload)) {
             if (val) |payload| {
                 try out.writeAll(".{ .ok = ");
-                try serialize_value(eu.payload, payload, out, depth);
+                try serializeValue(eu.payload, payload, out, depth);
                 try out.writeAll(" }");
             } else |err| try out.print(".{{ .err = .{f} }}", .{std.zig.fmtId(@errorName(err))});
         } else if (val) |payload|
-            try serialize_value(eu.payload, payload, out, depth)
+            try serializeValue(eu.payload, payload, out, depth)
         else |err|
             try out.print(".{f}", .{std.zig.fmtId(@errorName(err))}),
         .optional => if (val) |payload|
-            try serialize_value(@TypeOf(payload), payload, out, depth)
+            try serializeValue(@TypeOf(payload), payload, out, depth)
         else
             try out.writeAll("null"),
         .pointer => |p| switch (p.size) {
             .slice => if (p.child == u8)
-                try write_string(val, out, depth)
+                try writeString(val, out, depth)
             else if (val.len == 0)
                 try out.writeAll(".{}")
             else if (val.len == 1) {
                 try out.writeAll(".{ ");
-                try serialize_value(p.child, val[0], out, depth + 1);
+                try serializeValue(p.child, val[0], out, depth + 1);
                 try out.writeAll(" }");
             } else {
                 try out.writeAll(".{\n");
                 for (val) |item| {
                     try indent(out, depth + 1);
-                    try serialize_value(p.child, item, out, depth + 1);
+                    try serializeValue(p.child, item, out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
                 try out.writeAll("}");
             },
-            .one => try serialize_value(p.child, val.*, out, depth),
+            .one => try serializeValue(p.child, val.*, out, depth),
             else => @compileError("Unsupported pointer size for zoton: " ++ @typeName(T)),
         },
         .array => |a| if (a.child == u8)
@@ -431,13 +431,13 @@ pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usi
             try out.writeAll(".{}")
         else if (val.len == 1) {
             try out.writeAll(".{ ");
-            try serialize_value(a.child, val[0], out, depth + 1);
+            try serializeValue(a.child, val[0], out, depth + 1);
             try out.writeAll(" }");
         } else {
             try out.writeAll(".{\n");
             for (val) |item| {
                 try indent(out, depth + 1);
-                try serialize_value(a.child, item, out, depth + 1);
+                try serializeValue(a.child, item, out, depth + 1);
                 try out.writeAll(",\n");
             }
             try indent(out, depth);
@@ -450,13 +450,13 @@ pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usi
                 try out.writeAll(".{\n");
                 inline for (s.field_names, s.field_types) |f_name, f_type| {
                     try indent(out, depth + 1);
-                    try serialize_value(f_type, @field(val, f_name), out, depth + 1);
+                    try serializeValue(f_type, @field(val, f_name), out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
                 try out.writeAll("}");
             }
-        } else try serialize_struct(T, val, out, depth, null),
+        } else try serializeStruct(T, val, out, depth, null),
         .@"union" => |u| {
             if (u.tag_type == null)
                 @compileError("Union must be tagged for zoton: " ++ @typeName(T));
@@ -465,7 +465,7 @@ pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usi
                     try out.print(".{f}", .{std.zig.fmtId(@tagName(tag))})
                 else {
                     try out.print(".{{ .{f} = ", .{std.zig.fmtId(@tagName(tag))});
-                    try serialize_value(@TypeOf(payload), payload, out, depth);
+                    try serializeValue(@TypeOf(payload), payload, out, depth);
                     try out.writeAll(" }");
                 },
             }
@@ -474,7 +474,7 @@ pub fn serialize_value(comptime T: type, val: T, out: *std.Io.Writer, depth: usi
     }
 }
 
-pub fn deserialize_leaky(
+pub fn deserializeLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     source: [:0]const u8,
@@ -497,12 +497,12 @@ pub fn deserialize_leaky(
         return error.ParseZoton;
     }
 
-    return try from_zoir_leaky(ara, .{ .ast = &ast, .zoir = &zoir }, .root, T);
+    return try fromZoirLeaky(ara, .{ .ast = &ast, .zoir = &zoir }, .root, T);
 }
 
-fn error_set_from_zoir(ctx: Context, node_idx: std.zig.Zoir.Node.Index, comptime E: type) Error!struct { err: E } {
+fn errorSetFromZoir(ctx: Context, node_idx: std.zig.Zoir.Node.Index, comptime E: type) Error!struct { err: E } {
     const fields = @typeInfo(E).error_set.error_names orelse {
-        ctx.log_err(node_idx, "cannot deserialize open error set 'anyerror'", .{});
+        ctx.logErr(node_idx, "cannot deserialize open error set 'anyerror'", .{});
         return error.UnsupportedAnyerror;
     };
     return switch (node_idx.get(ctx.zoir)) {
@@ -512,18 +512,18 @@ fn error_set_from_zoir(ctx: Context, node_idx: std.zig.Zoir.Node.Index, comptime
                 if (std.mem.eql(u8, name, f))
                     break .{ .err = @field(E, f) };
             } else {
-                ctx.log_err(node_idx, "unknown error '.{s}' for {s}", .{ name, @typeName(E) });
+                ctx.logErr(node_idx, "unknown error '.{s}' for {s}", .{ name, @typeName(E) });
                 break :blk error.InvalidError;
             };
         },
         else => |node| {
-            ctx.log_err(node_idx, "expected error literal for {s}, found {s}", .{ @typeName(E), @tagName(node) });
+            ctx.logErr(node_idx, "expected error literal for {s}, found {s}", .{ @typeName(E), @tagName(node) });
             return error.InvalidType;
         },
     };
 }
 
-fn parse_struct_leaky(
+fn parseStructLeaky(
     ara: std.mem.Allocator,
     ctx: Context,
     node_idx: std.zig.Zoir.Node.Index,
@@ -536,7 +536,7 @@ fn parse_struct_leaky(
     const node = node_idx.get(zoir);
 
     inline for (s.field_names, s.field_types, s.field_attrs) |f_name, f_type, f_attr| {
-        if (comptime is_hidden_field(f_name)) {
+        if (comptime isHiddenField(f_name)) {
             if (comptime f_attr.defaultValue(f_type) == null)
                 @compileError("zoton: '__'-prefixed field '" ++ f_name ++ "' in " ++ @typeName(T) ++ " must have a default value");
         }
@@ -549,11 +549,11 @@ fn parse_struct_leaky(
                 const is_injected = comptime if (inject_field) |inj| std.mem.eql(u8, f_name, inj) else false;
                 if (is_injected)
                     @field(res, f_name) = inject_val orelse unreachable
-                else if (comptime is_hidden_field(f_name))
+                else if (comptime isHiddenField(f_name))
                     @field(res, f_name) = comptime f_attr.defaultValue(f_type) orelse unreachable
                 else
                     @field(res, f_name) = f_attr.defaultValue(f_type) orelse {
-                        ctx.log_err(node_idx, "missing required field '.{s}' in {s}", .{ f_name, @typeName(T) });
+                        ctx.logErr(node_idx, "missing required field '.{s}' in {s}", .{ f_name, @typeName(T) });
                         return error.MissingField;
                     };
             }
@@ -563,13 +563,13 @@ fn parse_struct_leaky(
             for (sl.names, 0..) |nts, i| {
                 const name = nts.get(zoir);
                 const known = inline for (s.field_names) |f_name| {
-                    const forbidden = comptime is_hidden_field(f_name) or
+                    const forbidden = comptime isHiddenField(f_name) or
                         (if (inject_field) |inj| std.mem.eql(u8, f_name, inj) else false);
                     if (!forbidden and std.mem.eql(u8, name, f_name))
                         break true;
                 } else false;
                 if (!known) {
-                    ctx.log_err(sl.vals.at(@intCast(i)), "unknown field '.{s}' in {s}", .{ name, @typeName(T) });
+                    ctx.logErr(sl.vals.at(@intCast(i)), "unknown field '.{s}' in {s}", .{ name, @typeName(T) });
                     return error.UnknownField;
                 }
             }
@@ -578,7 +578,7 @@ fn parse_struct_leaky(
                 const is_injected = comptime if (inject_field) |inj| std.mem.eql(u8, f_name, inj) else false;
                 if (is_injected)
                     @field(res, f_name) = inject_val orelse unreachable
-                else if (comptime is_hidden_field(f_name))
+                else if (comptime isHiddenField(f_name))
                     @field(res, f_name) = comptime f_attr.defaultValue(f_type) orelse unreachable
                 else {
                     const found_idx: ?u32 = idx: for (sl.names, 0..) |nts, i| {
@@ -587,12 +587,12 @@ fn parse_struct_leaky(
                     } else null;
                     @field(res, f_name) = if (found_idx) |i|
                         if (comptime @typeInfo(f_type) == .error_set)
-                            (try error_set_from_zoir(ctx, sl.vals.at(i), f_type)).err
+                            (try errorSetFromZoir(ctx, sl.vals.at(i), f_type)).err
                         else
-                            try from_zoir_leaky(ara, ctx, sl.vals.at(i), f_type)
+                            try fromZoirLeaky(ara, ctx, sl.vals.at(i), f_type)
                     else
                         f_attr.defaultValue(f_type) orelse {
-                            ctx.log_err(node_idx, "missing required field '.{s}' in {s}", .{ f_name, @typeName(T) });
+                            ctx.logErr(node_idx, "missing required field '.{s}' in {s}", .{ f_name, @typeName(T) });
                             return error.MissingField;
                         };
                 }
@@ -600,31 +600,31 @@ fn parse_struct_leaky(
             break :res res;
         },
         else => {
-            ctx.log_err(node_idx, "expected struct {s}, found {s}", .{ @typeName(T), @tagName(node) });
+            ctx.logErr(node_idx, "expected struct {s}, found {s}", .{ @typeName(T), @tagName(node) });
             return error.InvalidType;
         },
     };
 }
 
-fn from_zoir_leaky(
+fn fromZoirLeaky(
     ara: std.mem.Allocator,
     ctx: Context,
     node_idx: std.zig.Zoir.Node.Index,
     comptime T: type,
 ) Error!T {
-    if (comptime has_decl(T, "Zoto")) {
-        const repr = try from_zoir_leaky(ara, ctx, node_idx, T.Zoto);
-        const res = T.zoto_from(repr);
+    if (comptime hasDecl(T, "Zoto")) {
+        const repr = try fromZoirLeaky(ara, ctx, node_idx, T.Zoto);
+        const res = T.zotoFrom(repr);
         return if (comptime @typeInfo(@TypeOf(res)) == .error_union)
             res catch |err| {
-                ctx.log_err(node_idx, "invalid {s}: {any}", .{ @typeName(T), err });
+                ctx.logErr(node_idx, "invalid {s}: {any}", .{ @typeName(T), err });
                 return error.InvalidType;
             }
         else
             res;
     }
-    if (comptime has_decl(T, "__zoton_map"))
-        return try T.__zoton_deserialize_leaky(ara, ctx, node_idx);
+    if (comptime hasDecl(T, "__zoton_map"))
+        return try T._zotonDeserializeLeaky(ara, ctx, node_idx);
 
     const zoir = ctx.zoir;
     const node = node_idx.get(zoir);
@@ -632,7 +632,7 @@ fn from_zoir_leaky(
         .void => switch (node) {
             .empty_literal => {},
             else => {
-                ctx.log_err(node_idx, "expected void (.{{}}), found {s}", .{@tagName(node)});
+                ctx.logErr(node_idx, "expected void (.{{}}), found {s}", .{@tagName(node)});
                 return error.InvalidType;
             },
         },
@@ -640,27 +640,27 @@ fn from_zoir_leaky(
             .true => true,
             .false => false,
             else => {
-                ctx.log_err(node_idx, "expected bool, found {s}", .{@tagName(node)});
+                ctx.logErr(node_idx, "expected bool, found {s}", .{@tagName(node)});
                 return error.InvalidType;
             },
         },
         .int => switch (node) {
             .int_literal => |lit| switch (lit) {
                 .small => |v| std.math.cast(T, v) orelse {
-                    ctx.log_err(node_idx, "integer {d} out of range for {s}", .{ v, @typeName(T) });
+                    ctx.logErr(node_idx, "integer {d} out of range for {s}", .{ v, @typeName(T) });
                     return error.InvalidInt;
                 },
                 .big => |b| b.toInt(T) catch {
-                    ctx.log_err(node_idx, "integer out of range for {s}", .{@typeName(T)});
+                    ctx.logErr(node_idx, "integer out of range for {s}", .{@typeName(T)});
                     return error.InvalidInt;
                 },
             },
             .char_literal => |c| std.math.cast(T, c) orelse {
-                ctx.log_err(node_idx, "char literal out of range for {s}", .{@typeName(T)});
+                ctx.logErr(node_idx, "char literal out of range for {s}", .{@typeName(T)});
                 return error.InvalidInt;
             },
             else => {
-                ctx.log_err(node_idx, "expected {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                ctx.logErr(node_idx, "expected {s}, found {s}", .{ @typeName(T), @tagName(node) });
                 return error.InvalidType;
             },
         },
@@ -674,7 +674,7 @@ fn from_zoir_leaky(
             .neg_inf => -std.math.inf(T),
             .nan => std.math.nan(T),
             else => {
-                ctx.log_err(node_idx, "expected {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                ctx.logErr(node_idx, "expected {s}, found {s}", .{ @typeName(T), @tagName(node) });
                 return error.InvalidType;
             },
         },
@@ -685,43 +685,43 @@ fn from_zoir_leaky(
                     if (std.mem.eql(u8, name, f))
                         break @field(T, f);
                 } else {
-                    ctx.log_err(node_idx, "unknown enum tag '.{s}' for {s}", .{ name, @typeName(T) });
+                    ctx.logErr(node_idx, "unknown enum tag '.{s}' for {s}", .{ name, @typeName(T) });
                     break :blk error.InvalidEnum;
                 };
             },
             else => {
-                ctx.log_err(node_idx, "expected enum literal for {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                ctx.logErr(node_idx, "expected enum literal for {s}, found {s}", .{ @typeName(T), @tagName(node) });
                 return error.InvalidType;
             },
         },
         .error_union => |eu| switch (node) {
             .struct_literal => |sl| if (sl.names.len == 1 and std.mem.eql(u8, sl.names[0].get(zoir), "err"))
-                @as(T, (try error_set_from_zoir(ctx, sl.vals.at(0), eu.error_set)).err)
+                @as(T, (try errorSetFromZoir(ctx, sl.vals.at(0), eu.error_set)).err)
             else if (sl.names.len == 1 and std.mem.eql(u8, sl.names[0].get(zoir), "ok"))
-                @as(T, try from_zoir_leaky(ara, ctx, sl.vals.at(0), eu.payload))
+                @as(T, try fromZoirLeaky(ara, ctx, sl.vals.at(0), eu.payload))
             else
-                @as(T, try from_zoir_leaky(ara, ctx, node_idx, eu.payload)),
-            .enum_literal => if (comptime !is_ambiguous_error_union_payload(eu.payload))
-                @as(T, (try error_set_from_zoir(ctx, node_idx, eu.error_set)).err)
+                @as(T, try fromZoirLeaky(ara, ctx, node_idx, eu.payload)),
+            .enum_literal => if (comptime !isAmbiguousErrorUnionPayload(eu.payload))
+                @as(T, (try errorSetFromZoir(ctx, node_idx, eu.error_set)).err)
             else {
-                ctx.log_err(node_idx, "ambiguous enum literal for {s}; use .{{ .ok = ... }} or .{{ .err = ... }}", .{@typeName(T)});
+                ctx.logErr(node_idx, "ambiguous enum literal for {s}; use .{{ .ok = ... }} or .{{ .err = ... }}", .{@typeName(T)});
                 return error.InvalidType;
             },
-            else => @as(T, try from_zoir_leaky(ara, ctx, node_idx, eu.payload)),
+            else => @as(T, try fromZoirLeaky(ara, ctx, node_idx, eu.payload)),
         },
         .optional => |o| switch (node) {
             .null => null,
             else => if (comptime @typeInfo(o.child) == .error_set)
-                @as(T, (try error_set_from_zoir(ctx, node_idx, o.child)).err)
+                @as(T, (try errorSetFromZoir(ctx, node_idx, o.child)).err)
             else
-                try from_zoir_leaky(ara, ctx, node_idx, o.child),
+                try fromZoirLeaky(ara, ctx, node_idx, o.child),
         },
         .pointer => |p| switch (p.size) {
             .slice => switch (node) {
                 .string_literal => |s| if (p.child == u8)
                     try ara.dupe(u8, s)
                 else {
-                    ctx.log_err(node_idx, "expected slice {s}, found string_literal", .{@typeName(T)});
+                    ctx.logErr(node_idx, "expected slice {s}, found string_literal", .{@typeName(T)});
                     return error.InvalidType;
                 },
                 .empty_literal => if (p.attrs.@"const")
@@ -732,22 +732,22 @@ fn from_zoir_leaky(
                     const out = try ara.alloc(p.child, range.len);
                     for (0..range.len) |i|
                         out[i] = if (comptime @typeInfo(p.child) == .error_set)
-                            (try error_set_from_zoir(ctx, range.at(@intCast(i)), p.child)).err
+                            (try errorSetFromZoir(ctx, range.at(@intCast(i)), p.child)).err
                         else
-                            try from_zoir_leaky(ara, ctx, range.at(@intCast(i)), p.child);
+                            try fromZoirLeaky(ara, ctx, range.at(@intCast(i)), p.child);
                     break :slice out;
                 },
                 else => {
-                    ctx.log_err(node_idx, "expected slice {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                    ctx.logErr(node_idx, "expected slice {s}, found {s}", .{ @typeName(T), @tagName(node) });
                     return error.InvalidType;
                 },
             },
             .one => ptr: {
                 const ptr = try ara.create(p.child);
                 ptr.* = if (comptime @typeInfo(p.child) == .error_set)
-                    (try error_set_from_zoir(ctx, node_idx, p.child)).err
+                    (try errorSetFromZoir(ctx, node_idx, p.child)).err
                 else
-                    try from_zoir_leaky(ara, ctx, node_idx, p.child);
+                    try fromZoirLeaky(ara, ctx, node_idx, p.child);
                 break :ptr ptr;
             },
             else => @compileError("Unsupported pointer size for zoton: " ++ @typeName(T)),
@@ -755,37 +755,37 @@ fn from_zoir_leaky(
         .array => |a| switch (node) {
             .string_literal => |s| if (a.child == u8) arr: {
                 if (s.len != a.len) {
-                    ctx.log_err(node_idx, "expected string length {d} for {s}, found {d}", .{ a.len, @typeName(T), s.len });
+                    ctx.logErr(node_idx, "expected string length {d} for {s}, found {d}", .{ a.len, @typeName(T), s.len });
                     return error.LengthMismatch;
                 }
                 var arr: T = undefined;
                 @memcpy(&arr, s);
                 break :arr arr;
             } else {
-                ctx.log_err(node_idx, "expected array {s}, found string_literal", .{@typeName(T)});
+                ctx.logErr(node_idx, "expected array {s}, found string_literal", .{@typeName(T)});
                 return error.InvalidType;
             },
             .empty_literal => if (a.len == 0)
                 .{}
             else {
-                ctx.log_err(node_idx, "expected array length {d} for {s}, found 0", .{ a.len, @typeName(T) });
+                ctx.logErr(node_idx, "expected array length {d} for {s}, found 0", .{ a.len, @typeName(T) });
                 return error.LengthMismatch;
             },
             .array_literal => |range| arr: {
                 if (range.len != a.len) {
-                    ctx.log_err(node_idx, "expected array length {d} for {s}, found {d}", .{ a.len, @typeName(T), range.len });
+                    ctx.logErr(node_idx, "expected array length {d} for {s}, found {d}", .{ a.len, @typeName(T), range.len });
                     return error.LengthMismatch;
                 }
                 var arr: T = undefined;
                 for (0..a.len) |i|
                     arr[i] = if (comptime @typeInfo(a.child) == .error_set)
-                        (try error_set_from_zoir(ctx, range.at(@intCast(i)), a.child)).err
+                        (try errorSetFromZoir(ctx, range.at(@intCast(i)), a.child)).err
                     else
-                        try from_zoir_leaky(ara, ctx, range.at(@intCast(i)), a.child);
+                        try fromZoirLeaky(ara, ctx, range.at(@intCast(i)), a.child);
                 break :arr arr;
             },
             else => {
-                ctx.log_err(node_idx, "expected array {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                ctx.logErr(node_idx, "expected array {s}, found {s}", .{ @typeName(T), @tagName(node) });
                 return error.InvalidType;
             },
         },
@@ -793,27 +793,27 @@ fn from_zoir_leaky(
             .empty_literal => if (s.field_names.len == 0)
                 .{}
             else {
-                ctx.log_err(node_idx, "expected tuple length {d} for {s}, found 0", .{ s.field_names.len, @typeName(T) });
+                ctx.logErr(node_idx, "expected tuple length {d} for {s}, found 0", .{ s.field_names.len, @typeName(T) });
                 return error.LengthMismatch;
             },
             .array_literal => |range| tuple: {
                 if (range.len != s.field_names.len) {
-                    ctx.log_err(node_idx, "expected tuple length {d} for {s}, found {d}", .{ s.field_names.len, @typeName(T), range.len });
+                    ctx.logErr(node_idx, "expected tuple length {d} for {s}, found {d}", .{ s.field_names.len, @typeName(T), range.len });
                     return error.LengthMismatch;
                 }
                 var res: T = undefined;
                 inline for (s.field_names, s.field_types, 0..) |f_name, f_type, i|
                     @field(res, f_name) = if (comptime @typeInfo(f_type) == .error_set)
-                        (try error_set_from_zoir(ctx, range.at(@intCast(i)), f_type)).err
+                        (try errorSetFromZoir(ctx, range.at(@intCast(i)), f_type)).err
                     else
-                        try from_zoir_leaky(ara, ctx, range.at(@intCast(i)), f_type);
+                        try fromZoirLeaky(ara, ctx, range.at(@intCast(i)), f_type);
                 break :tuple res;
             },
             else => {
-                ctx.log_err(node_idx, "expected tuple {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                ctx.logErr(node_idx, "expected tuple {s}, found {s}", .{ @typeName(T), @tagName(node) });
                 return error.InvalidType;
             },
-        } else try parse_struct_leaky(ara, ctx, node_idx, T, null, null),
+        } else try parseStructLeaky(ara, ctx, node_idx, T, null, null),
         .@"union" => |u| blk: {
             if (u.tag_type == null)
                 @compileError("Union must be tagged for zoton: " ++ @typeName(T));
@@ -825,36 +825,36 @@ fn from_zoir_leaky(
                             if (f_type == void)
                                 break @unionInit(T, f_name, {})
                             else {
-                                ctx.log_err(node_idx, "union variant '.{s}' in {s} requires a payload", .{ name, @typeName(T) });
+                                ctx.logErr(node_idx, "union variant '.{s}' in {s} requires a payload", .{ name, @typeName(T) });
                                 break :tag error.InvalidUnion;
                             }
                         }
                     } else {
-                        ctx.log_err(node_idx, "unknown union variant '.{s}' for {s}", .{ name, @typeName(T) });
+                        ctx.logErr(node_idx, "unknown union variant '.{s}' for {s}", .{ name, @typeName(T) });
                         break :tag error.InvalidUnion;
                     };
                 },
                 .struct_literal => |sl| tag: {
                     if (sl.names.len != 1) {
-                        ctx.log_err(node_idx, "expected single-field union literal for {s}, found {d} fields", .{ @typeName(T), sl.names.len });
+                        ctx.logErr(node_idx, "expected single-field union literal for {s}, found {d} fields", .{ @typeName(T), sl.names.len });
                         return error.InvalidUnion;
                     }
                     const name = sl.names[0].get(zoir);
                     break :tag inline for (u.field_names, u.field_types) |f_name, f_type| {
                         if (std.mem.eql(u8, name, f_name)) {
                             const payload = if (comptime @typeInfo(f_type) == .error_set)
-                                (try error_set_from_zoir(ctx, sl.vals.at(0), f_type)).err
+                                (try errorSetFromZoir(ctx, sl.vals.at(0), f_type)).err
                             else
-                                try from_zoir_leaky(ara, ctx, sl.vals.at(0), f_type);
+                                try fromZoirLeaky(ara, ctx, sl.vals.at(0), f_type);
                             break @unionInit(T, f_name, payload);
                         }
                     } else {
-                        ctx.log_err(node_idx, "unknown union variant '.{s}' for {s}", .{ name, @typeName(T) });
+                        ctx.logErr(node_idx, "unknown union variant '.{s}' for {s}", .{ name, @typeName(T) });
                         break :tag error.InvalidUnion;
                     };
                 },
                 else => {
-                    ctx.log_err(node_idx, "expected union {s}, found {s}", .{ @typeName(T), @tagName(node) });
+                    ctx.logErr(node_idx, "expected union {s}, found {s}", .{ @typeName(T), @tagName(node) });
                     return error.InvalidType;
                 },
             };

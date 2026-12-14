@@ -46,7 +46,7 @@ pub const Status = struct {
         self.window_start = now;
     }
 
-    fn add_wire(self: *@This(), n: usize) void {
+    fn addWire(self: *@This(), n: usize) void {
         self.wire_bytes += n;
     }
 
@@ -97,10 +97,10 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
     );
     try conn.send(pull_pkt);
     if (status) |s|
-        s.add_wire(pull_pkt.len);
-    const header_bytes = try conn.recv_buf(conn_buffer);
+        s.addWire(pull_pkt.len);
+    const header_bytes = try conn.recvBuf(conn_buffer);
     if (status) |s|
-        s.add_wire(header_bytes.len);
+        s.addWire(header_bytes.len);
     if (header_bytes.len != 4 + 1 + @sizeOf(proto.Pack.Push) or
         !std.mem.eql(u8, header_bytes[0..4], "pack") or
         header_bytes[4] != @backingInt(proto.Pack.push))
@@ -116,9 +116,9 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
     }
 
     while (true) {
-        const data = try conn.recv_buf(conn_buffer);
+        const data = try conn.recvBuf(conn_buffer);
         if (status) |s|
-            s.add_wire(data.len);
+            s.addWire(data.len);
         if (data.len < 5 or !std.mem.eql(u8, data[0..4], "pack"))
             return error.ExpectedPackHeader;
 
@@ -200,15 +200,15 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
         s.reset(io);
     }
 
-    var packer: Packer = try Packer.packer_take(
+    var packer: Packer = try Packer.packerTake(
         gpa,
         dir,
     );
     defer packer.deinit(io);
 
-    const header_bytes = try conn.recv_buf(read_buffer);
+    const header_bytes = try conn.recvBuf(read_buffer);
     if (status) |s|
-        s.add_wire(header_bytes.len);
+        s.addWire(header_bytes.len);
     if (header_bytes.len != 4 + 1 + @sizeOf(proto.Pack.Pull) or
         !std.mem.eql(u8, header_bytes[0..4], "pack") or
         header_bytes[4] != @backingInt(proto.Pack.pull))
@@ -234,7 +234,7 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
     );
     try conn.send(push_pkt);
     if (status) |s|
-        s.add_wire(push_pkt.len);
+        s.addWire(push_pkt.len);
 
     var pressor: Pressor = if (compress)
         .init(try alloc.alloc(u8, Pressor.buffer_size))
@@ -263,13 +263,13 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
             const file_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}{s}", .{ proto.file, &fsize_buf, path });
             try conn.send(file_pkt);
             if (status) |s|
-                s.add_wire(file_pkt.len);
+                s.addWire(file_pkt.len);
         },
         .folder => |path| {
             const folder_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}", .{ proto.folder, path });
             try conn.send(folder_pkt);
             if (status) |s|
-                s.add_wire(folder_pkt.len);
+                s.addWire(folder_pkt.len);
         },
         .data => |bytes| {
             var reader: std.Io.Reader = .fixed(bytes);
@@ -301,12 +301,12 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
             try conn.send(data_pkt);
             if (status) |s| {
                 s.add(io, bytes.len);
-                s.add_wire(data_pkt.len);
+                s.addWire(data_pkt.len);
             }
         },
     };
     const end_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}", .{proto.end});
     try conn.send(end_pkt);
     if (status) |s|
-        s.add_wire(end_pkt.len);
+        s.addWire(end_pkt.len);
 }

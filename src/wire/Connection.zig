@@ -8,7 +8,7 @@ const Crypt = @import("Crypt.zig");
 
 pub const max_packet_size = std.math.maxInt(u16);
 
-fn zoto_options(comptime T: type) zoto.Options {
+fn zotoOptions(comptime T: type) zoto.Options {
     const has_hash = switch (@typeInfo(T)) {
         .@"struct", .@"union", .@"enum", .@"opaque" => !@hasDecl(T, "zoto_no_hash"),
         else => true,
@@ -40,9 +40,9 @@ pub fn send(self: *@This(), buffer: []u8) !void {
     try self.writer.flush();
 }
 
-pub fn send_object(self: *@This(), buffer: []u8, comptime T: type, data: T) !void {
+pub fn sendObject(self: *@This(), buffer: []u8, comptime T: type, data: T) !void {
     var writer: std.Io.Writer = .fixed(buffer);
-    try zoto.serialize(&writer, T, data, zoto_options(T));
+    try zoto.serialize(&writer, T, data, zotoOptions(T));
     try self.send(writer.buffered());
 }
 
@@ -63,7 +63,7 @@ pub fn recv(self: *@This(), alloc: std.mem.Allocator) ![]u8 {
     return data;
 }
 
-pub fn recv_buf(self: *@This(), buf: []u8) ![]u8 {
+pub fn recvBuf(self: *@This(), buf: []u8) ![]u8 {
     var fba: std.heap.FixedBufferAllocator = .init(buf);
     return self.recv(fba.allocator()) catch |err| {
         return if (err == error.OutOfMemory)
@@ -73,14 +73,14 @@ pub fn recv_buf(self: *@This(), buf: []u8) ![]u8 {
     };
 }
 
-pub fn recv_object(self: *@This(), ara: std.mem.Allocator, comptime T: type) !T {
+pub fn recvObject(self: *@This(), ara: std.mem.Allocator, comptime T: type) !T {
     var data: []const u8 = try self.recv(ara);
-    return try zoto.deserialize(ara, &data, T, zoto_options(T));
+    return try zoto.deserialize(ara, &data, T, zotoOptions(T));
 }
 
-pub fn recv_object_buf(self: *@This(), buf: []u8, comptime T: type) !T {
+pub fn recvObjectBuf(self: *@This(), buf: []u8, comptime T: type) !T {
     var alloc: std.heap.FixedBufferAllocator = .init(buf);
-    return self.recv_object(alloc.allocator(), T) catch |err|
+    return self.recvObject(alloc.allocator(), T) catch |err|
         return if (err == error.OutOfMemory)
             error.BufferTooSmall
         else

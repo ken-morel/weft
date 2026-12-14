@@ -5,7 +5,7 @@ const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const argz = @import("../util/argz.zig");
 const Monitor = @import("../util/Monitor.zig");
-const format_bytes = @import("../util/sizes.zig").format_bytes;
+const formatBytes = @import("../util/sizes.zig").formatBytes;
 const wgraph = @import("../util/wgraph.zig");
 const zoto = @import("../util/zoto.zig");
 const Client = @import("Client.zig");
@@ -18,7 +18,7 @@ const TargetInfo = struct {
     port: ?[]const u8,
 };
 
-fn parse_target_leaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
+fn parseTargetLeaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
     var user: []const u8 = "root";
     var rest = raw;
 
@@ -55,7 +55,7 @@ pub fn install(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const target = try parse_target_leaky(alloc, ssh_target);
+    const target = try parseTargetLeaky(alloc, ssh_target);
     const exe_path = try std.process.executablePathAlloc(io, alloc);
 
     log(.remote_install, .info, "uploading weft binary to {s}...", .{target.ssh_dest});
@@ -176,21 +176,21 @@ const MonitorRow = struct {
     tcp: wgraph.Count,
 };
 
-fn connect_stats(
+fn connectStats(
     io: std.Io,
     clients: *Client.Manager,
     remote: Remote,
     from: std.Io.Timestamp,
 ) !*Client.Managed {
-    var managed = clients.connect_blocking(io, remote.address) catch |err| {
+    var managed = clients.connectBlocking(io, remote.address) catch |err| {
         log(.monitor_connect, .err, "failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
         return err;
     };
     errdefer managed.release(io);
 
     var req_buf: [256]u8 = undefined;
-    try managed.inner.conn.send_object(&req_buf, proto.Request, .system_stats);
-    try managed.inner.conn.send_object(&req_buf, proto.system.stats.Req, .{ .from = from });
+    try managed.inner.conn.sendObject(&req_buf, proto.Request, .system_stats);
+    try managed.inner.conn.sendObject(&req_buf, proto.system.stats.Req, .{ .from = from });
     return managed;
 }
 
@@ -208,7 +208,7 @@ pub fn monitor(
     defer clients.destroy(io);
 
     const initial_from = from.resolve(io);
-    var maybe_client: ?*Client.Managed = try connect_stats(io, clients, remote, initial_from);
+    var maybe_client: ?*Client.Managed = try connectStats(io, clients, remote, initial_from);
     defer if (maybe_client) |c|
         c.release(io);
 
@@ -223,7 +223,7 @@ pub fn monitor(
     var read_pos: usize = 0;
     var footer_lines: u16 = 0;
     defer if (!raw) {
-        term.clear_above(footer_lines);
+        term.clearAbove(footer_lines);
         term.flush() catch {};
     };
 
@@ -246,7 +246,7 @@ pub fn monitor(
                 .{ .nanoseconds = ps.time_ns + 1 }
             else
                 initial_from;
-            maybe_client = connect_stats(io, clients, remote, resume_ts) catch null;
+            maybe_client = connectStats(io, clients, remote, resume_ts) catch null;
             continue;
         };
 
@@ -296,19 +296,19 @@ pub fn monitor(
                 continue;
             }
 
-            term.clear_above(footer_lines);
+            term.clearAbove(footer_lines);
             footer_lines = 0;
 
             if (samples_count == 1) banner: {
                 var ram_t_buf: [32]u8 = undefined;
                 var swp_t_buf: [32]u8 = undefined;
                 var disk_t_buf: [32]u8 = undefined;
-                const ram_t_str = format_bytes(&ram_t_buf, stats.ram.total) catch "...";
-                const swp_t_str = format_bytes(&swp_t_buf, stats.swap.total) catch "...";
-                const disk_t_str = format_bytes(&disk_t_buf, stats.disk.total) catch "...";
+                const ram_t_str = formatBytes(&ram_t_buf, stats.ram.total) catch "...";
+                const swp_t_str = formatBytes(&swp_t_buf, stats.swap.total) catch "...";
+                const disk_t_str = formatBytes(&disk_t_buf, stats.disk.total) catch "...";
 
                 if (term.is_tty)
-                    term.clear_line();
+                    term.clearLine();
                 term.styled(.bold, "remote: ", .{});
                 term.styled(.cyan, "{s}", .{remote.name});
                 term.styled(.dim, "   cpu: ", .{});
@@ -359,16 +359,16 @@ pub fn monitor(
                 .col_sep = " ",
             };
 
-            if (samples_count == 1 or lines_since_header >= term.header_interval(footer_lines)) {
+            if (samples_count == 1 or lines_since_header >= term.headerInterval(footer_lines)) {
                 if (term.is_tty)
-                    term.clear_line();
+                    term.clearLine();
                 try graph.header(io, graph_opts);
                 lines_since_header = 0;
             }
 
             if (term.is_tty)
-                term.clear_line();
-            try graph.draw_row(io, graph_opts);
+                term.clearLine();
+            try graph.drawRow(io, graph_opts);
             lines_since_header += 1;
 
             if (term.is_tty) footer: {
@@ -376,7 +376,7 @@ pub fn monitor(
                 term.rule(wgraph.Graph(MonitorRow).width(graph_opts));
                 lines += 1;
 
-                term.clear_line();
+                term.clearLine();
                 term.styled(.dim, "cpu: ", .{});
                 term.print("{s} ({d}@{d}MHz", .{ stats.cpu.model, stats.cpu.cores, stats.cpu.freq });
                 if (stats.cpu.steal > 0)
@@ -399,41 +399,41 @@ pub fn monitor(
                 var disk_u_buf: [32]u8 = undefined;
                 var disk_t_buf: [32]u8 = undefined;
 
-                term.clear_line();
+                term.clearLine();
                 term.styled(.dim, "ram: ", .{});
                 term.print("{s}/{s} ({d}%, avail {s}, cache {s})", .{
-                    format_bytes(&ram_u_buf, stats.ram.used) catch "...",
-                    format_bytes(&ram_t_buf, stats.ram.total) catch "...",
+                    formatBytes(&ram_u_buf, stats.ram.used) catch "...",
+                    formatBytes(&ram_t_buf, stats.ram.total) catch "...",
                     ram_pct,
-                    format_bytes(&ram_a_buf, stats.ram.avail) catch "...",
-                    format_bytes(&ram_c_buf, stats.ram.cached) catch "...",
+                    formatBytes(&ram_a_buf, stats.ram.avail) catch "...",
+                    formatBytes(&ram_c_buf, stats.ram.cached) catch "...",
                 });
                 if (stats.swap.total > 0) {
                     var swp_u_buf: [32]u8 = undefined;
                     var swp_t_buf: [32]u8 = undefined;
                     term.styled(.dim, "   swap: ", .{});
                     term.print("{s}/{s}", .{
-                        format_bytes(&swp_u_buf, stats.swap.used) catch "...",
-                        format_bytes(&swp_t_buf, stats.swap.total) catch "...",
+                        formatBytes(&swp_u_buf, stats.swap.used) catch "...",
+                        formatBytes(&swp_t_buf, stats.swap.total) catch "...",
                     });
                 }
                 term.styled(.dim, "   disk: ", .{});
                 term.println("{s}/{s} ({d}%)", .{
-                    format_bytes(&disk_u_buf, stats.disk.used) catch "...",
-                    format_bytes(&disk_t_buf, stats.disk.total) catch "...",
+                    formatBytes(&disk_u_buf, stats.disk.used) catch "...",
+                    formatBytes(&disk_t_buf, stats.disk.total) catch "...",
                     disk_pct,
                 });
                 lines += 1;
 
                 if (stats.active_tasks.len == 0) {
-                    term.clear_line();
-                    term.styled_ln(.dim, "  (no active tasks on {s})", .{remote.name});
+                    term.clearLine();
+                    term.styledLn(.dim, "  (no active tasks on {s})", .{remote.name});
                     lines += 1;
                 } else for (stats.active_tasks) |active| {
                     const task_key = try frame_arena.allocator().print("{s}.{s}", .{ active.id.workspace, active.id.pipeline });
-                    term.clear_line();
-                    term.styled_ln(Term.task_color(task_key), "! {s} {s}  ({s})", .{
-                        &active.id.deployment.to_string(),
+                    term.clearLine();
+                    term.styledLn(Term.taskColor(task_key), "! {s} {s}  ({s})", .{
+                        &active.id.deployment.toString(),
                         task_key,
                         @tagName(active.status),
                     });
@@ -441,7 +441,7 @@ pub fn monitor(
                 }
 
                 footer_lines = lines;
-                term.clear_to_end();
+                term.clearToEnd();
                 break :footer;
             }
 

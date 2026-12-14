@@ -67,7 +67,7 @@ pub const Config = struct {
     scale: Scale = .default,
     retention: Retention = .{},
 
-    pub fn from_template(spec: ?[]const u8) !@This() {
+    pub fn fromTemplate(spec: ?[]const u8) !@This() {
         var cfg: @This() = .{};
         const s = spec orelse return cfg;
         var it = std.mem.splitScalar(u8, s, '-');
@@ -152,7 +152,7 @@ pub const InitSystem = enum {
             .runit => &.{ "sv", "start", svc },
             .openrc => &.{ "rc-service", svc, "start" },
             .none => {
-                try domain.spawn_detach(io, .{
+                try domain.spawnDetach(io, .{
                     .argv = &.{ "sh", "-c", "nohup " ++ paths.weft_binary ++ " daemon run &!" },
                     .stdin = .ignore,
                     .stdout = .ignore,
@@ -187,7 +187,7 @@ pub const InitSystem = enum {
         }
         return term;
     }
-    pub fn setup_weft_svc(self: @This(), io: std.Io) !void {
+    pub fn setupWeftSvc(self: @This(), io: std.Io) !void {
         const cwd: std.Io.Dir = .cwd();
         switch (self) {
             .systemd => {
@@ -310,9 +310,9 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
     log(.daemon_install, .debug, "installed binary to {s}", .{paths.weft_binary});
 
     write_config: {
-        var config = try Config.from_template(template);
+        var config = try Config.fromTemplate(template);
 
-        if (read_config(alloc, io)) |c| {
+        if (readConfig(alloc, io)) |c| {
             config.port = c.port;
         } else |_| {}
 
@@ -341,10 +341,10 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         });
         break :write_config;
     }
-    try paths.ensure_dirs(io);
+    try paths.ensureDirs(io);
     log(.daemon_install, .info, "configuring service with init system: {s}", .{@tagName(pid1)});
-    try pid1.setup_weft_svc(io);
-    try setup_bin(gpa, io);
+    try pid1.setupWeftSvc(io);
+    try setupBin(gpa, io);
     log(.daemon_install, .info, "weft daemon successfully installed and started", .{});
 }
 
@@ -357,7 +357,7 @@ const allowed_tools =
     "egrep,fgrep,sed,awk,gawk,find,xargs,tar,gzip,gunzip,zcat,bzip2,bunzip2,bzcat,xz,unxz," ++
     "xzcat,zstd,unzstd,zip,unzip,diff,diff3,patch,cmp,file,weft";
 
-pub fn setup_bin(gpa: std.mem.Allocator, io: std.Io) !void {
+pub fn setupBin(gpa: std.mem.Allocator, io: std.Io) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -388,7 +388,7 @@ pub fn setup_bin(gpa: std.mem.Allocator, io: std.Io) !void {
     }
 }
 
-pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
+pub fn readConfig(gpa: std.mem.Allocator, io: std.Io) !Config {
     const cwd = std.Io.Dir.cwd();
 
     var file = cwd.openFile(io, paths.weft_config_file, .{}) catch |err| {
@@ -416,5 +416,5 @@ pub fn read_config(gpa: std.mem.Allocator, io: std.Io) !Config {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return try zoton.deserialize_leaky(gpa, arena.allocator(), content, Config);
+    return try zoton.deserializeLeaky(gpa, arena.allocator(), content, Config);
 }

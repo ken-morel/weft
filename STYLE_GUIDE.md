@@ -1,9 +1,5 @@
 # Style guide for coding in weft
 
-## snake_case !!!
-
-Let's use snake case please. I know I'm asking a lot from you.
-
 ## Use on ly {} when needed
 
 In most cases, simple if, for and while don't need {}
@@ -48,16 +44,16 @@ leaky functions and implies it should be passed an arena allocator.
 The last allocator is `alloc` which is a function-scoped arena allocator.
 
 ```zig
-fn load_config_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator) Config {
+fn loadConfigLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator) Config {
   // use the gpa here where you can free the result
   const path = gpa.print("/tmp/config.zon");
   defer gpa.free(path);
 
   // the returned Config will depend on this file_contents, so it can not be freed here, and since it is not
   // returned it must use the arena allocator so it can be freed
-  const file_contents = read_file_content(ara, path);
+  const file_contents = readFileContent(ara, path);
 
-  return zero_copy_parse(Config, .{
+  return zeroCopyParse(Config, .{
     .gpa = gpa,
     .arena = ara,
     .content = file_contents,
@@ -65,9 +61,9 @@ fn load_config_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator) Config {
 }
 ```
 
-## Functions taking an `ara` must have the `_leaky` suffix
+## Functions taking an `ara` must have the `Leaky` suffix
 
-if a function makes non-tracable allocations which need to be freed, and thus takes an `ara`, then it should have the `_leaky` suffix.
+if a function makes non-tracable allocations which need to be freed, and thus takes an `ara`, then it should have the `Leaky` suffix.
 
 ## specify the type in the type annotations, not the value
 

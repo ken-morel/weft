@@ -12,12 +12,12 @@ const decode_table: [128]u8 = blk: {
     break :blk table;
 };
 
-pub inline fn encoded_len(comptime T: type) usize {
+pub inline fn encodedLen(comptime T: type) usize {
     return @divCeil(@bitSizeOf(T), 5);
 }
 
-pub fn encode(comptime T: type, value: T) [encoded_len(T)]u8 {
-    const len = comptime encoded_len(T);
+pub fn encode(comptime T: type, value: T) [encodedLen(T)]u8 {
+    const len = comptime encodedLen(T);
     var buf: [len]u8 = undefined;
     var v = value;
     var i: usize = len;
@@ -30,7 +30,7 @@ pub fn encode(comptime T: type, value: T) [encoded_len(T)]u8 {
 }
 
 pub fn decode(comptime T: type, str: []const u8) !T {
-    const len = encoded_len(T);
+    const len = encodedLen(T);
     if (str.len != len)
         return error.InvalidLength;
     var val: T = 0;

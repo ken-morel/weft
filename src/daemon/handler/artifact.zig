@@ -24,8 +24,8 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
     const alloc = arena.allocator();
     const io = daemon.io;
 
-    const req = try conn.recv_object(alloc, proto.artifact.has.Req);
-    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, true))
+    const req = try conn.recvObject(alloc, proto.artifact.has.Req);
+    if (!domain.isValidName(req.id.workspace, true) or !domain.isValidName(req.id.pipeline, true))
         return error.InvalidName;
     const perms = perms: {
         const client = (try daemon.clients.lock(io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
@@ -53,8 +53,8 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const req = try conn.recv_object(alloc, proto.artifact.pull.Req);
-    if (!domain.is_valid_name(req.id.workspace, true) or !domain.is_valid_name(req.id.pipeline, true))
+    const req = try conn.recvObject(alloc, proto.artifact.pull.Req);
+    if (!domain.isValidName(req.id.workspace, true) or !domain.isValidName(req.id.pipeline, true))
         return error.InvalidName;
     const can_pull = can: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
@@ -81,9 +81,9 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const req = try conn.recv_object(alloc, proto.artifact.push.Req);
-    Workspace.validate_workspace_name(req.id.workspace) catch return error.InvalidName;
-    if (!domain.is_valid_name(req.id.pipeline, true))
+    const req = try conn.recvObject(alloc, proto.artifact.push.Req);
+    Workspace.validateWorkspaceName(req.id.workspace) catch return error.InvalidName;
+    if (!domain.isValidName(req.id.pipeline, true))
         return error.InvalidName;
     const perms = perms: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
@@ -98,7 +98,7 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     log(.handle_artifact_push, .info, "pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     const artifact_path = try alloc.print(paths.artifact, req.id.wpd());
-    var atomic = try domain.create_dir_atomic(gpa, daemon.io, .cwd(), artifact_path);
+    var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), artifact_path);
     defer atomic.deinit(gpa, daemon.io);
 
     try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.scale.decompress, null);

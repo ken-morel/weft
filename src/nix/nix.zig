@@ -3,7 +3,7 @@ const std = @import("std");
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
-const format_bytes = @import("../util/sizes.zig").format_bytes;
+const formatBytes = @import("../util/sizes.zig").formatBytes;
 pub const devbox = @import("devbox.zig");
 pub const NarInfo = @import("NarInfo.zig");
 const NarUnpacker = @import("NarUnpacker.zig");
@@ -15,15 +15,15 @@ const max_http_attempts: usize = 4;
 //TODO: Allow to configure these
 pub const max_parallel_downloads: usize = 6;
 
-pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore) anyerror!void {
+pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore) anyerror!void {
     for (0..max_nix_install_retries) |i|
-        if (_install_package(gpa, io, client, pkg_id, permits, i > 0))
+        if (_installPackage(gpa, io, client, pkg_id, permits, i > 0))
             break
         else |err| {
-            log(.install_package, .err, "Error installing package {s}: {any}", .{ pkg_id, err });
+            log(.installPackage, .err, "Error installing package {s}: {any}", .{ pkg_id, err });
             switch (err) {
                 error.InvalidNarInfo, error.InvalidHttpResponse, error.EndOfStream, error.DownloadFailed => log(
-                    .install_package,
+                    .installPackage,
                     .info,
                     "retrying for the {d}'th time",
                     .{i},
@@ -32,9 +32,9 @@ pub fn install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cli
             }
         }
     else
-        log(.install_package, .err, "Failed to install {s} after {d} retries", .{ pkg_id, max_nix_install_retries });
+        log(.installPackage, .err, "Failed to install {s} after {d} retries", .{ pkg_id, max_nix_install_retries });
 }
-fn _install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore, force: bool) anyerror!void {
+fn _installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore, force: bool) anyerror!void {
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_hash = pkg_id[0..32];
@@ -48,38 +48,38 @@ fn _install_package(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
         return err;
 
     const narinfo = if (force)
-        try fetch_narinfo_remote(gpa, io, client, pkg_hash)
+        try fetchNarinfoRemote(gpa, io, client, pkg_hash)
     else
-        try fetch_narinfo(gpa, io, client, pkg_hash);
+        try fetchNarinfo(gpa, io, client, pkg_hash);
     defer narinfo.deinit(gpa);
 
-    try cache_narinfo(gpa, io, narinfo, force);
+    try cacheNarinfo(gpa, io, narinfo, force);
 
     var group: std.Io.Group = .init;
     errdefer group.cancel(io);
 
-    var references = narinfo.iter_references();
+    var references = narinfo.iterReferences();
     while (references.next()) |dep| {
         if (dep.len == 0 or std.mem.eql(u8, dep, pkg_id))
             continue;
-        try spawn(io, install_package, .{ gpa, io, client, dep, permits }, .{ .group = &group });
+        try spawn(io, installPackage, .{ gpa, io, client, dep, permits }, .{ .group = &group });
     }
     try group.await(io);
     {
         try permits.wait(io);
         defer permits.post(io);
         log(.nix, .trace, "downloading {s}.nar.zst for {s}", .{ narinfo.file_hash orelse "??", pkg_id });
-        try download_nar(gpa, io, client, narinfo, force);
+        try downloadNar(gpa, io, client, narinfo, force);
         log(.nix, .trace, "downloaded {s}.nar.zst for {s}. Installing to {s}", .{ narinfo.file_hash orelse "??", pkg_id, narinfo.store_path });
     }
 
-    install_nar(gpa, io, narinfo) catch |err| {
+    installNar(gpa, io, narinfo) catch |err| {
         log(.nix, .err, "failed to unpack nar for {s} ({s}), refetching...", .{ pkg_id, @errorName(err) });
         return err;
     };
 }
 
-fn fetch_narinfo_remote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
+fn fetchNarinfoRemote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
     log(.nix, .trace, "fetching narinfo for {s} from cache.nixos.org...", .{hash});
 
     var attempt: usize = 0;
@@ -99,7 +99,7 @@ fn fetch_narinfo_remote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Cl
         };
 }
 
-pub fn fetch_narinfo(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
+pub fn fetchNarinfo(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
     if (hash.len != 32)
         return error.InvalidHash;
     const cwd: std.Io.Dir = .cwd();
@@ -118,10 +118,10 @@ pub fn fetch_narinfo(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Clien
     } else |err| if (err != error.FileNotFound)
         return err;
 
-    return try fetch_narinfo_remote(gpa, io, client, hash);
+    return try fetchNarinfoRemote(gpa, io, client, hash);
 }
 
-pub fn cache_narinfo(gpa: std.mem.Allocator, io: std.Io, info: NarInfo, force: bool) !void {
+pub fn cacheNarinfo(gpa: std.mem.Allocator, io: std.Io, info: NarInfo, force: bool) !void {
     const cwd: std.Io.Dir = .cwd();
     const narinfo_dir = try cwd.openDir(io, paths.weft_nix_narinfo, .{});
     defer narinfo_dir.close(io);
@@ -144,10 +144,11 @@ pub fn cache_narinfo(gpa: std.mem.Allocator, io: std.Io, info: NarInfo, force: b
                 return err;
 }
 
-fn parse_nix_sha256(encoded: []const u8) ?[32]u8 {
+fn parseNixSha256(encoded: []const u8) ?[32]u8 {
     if (std.mem.startsWith(u8, encoded, "sha256:")) {
         const val = encoded["sha256:".len..];
         if (val.len == 52) {
+            //PERF: We could use a lookup table here, but duh
             const alphabet = "0123456789abcdfghijklmnpqrsvwxyz";
             var out: [32]u8 = @splat(0);
             for (0..val.len) |i| {
@@ -159,11 +160,10 @@ fn parse_nix_sha256(encoded: []const u8) ?[32]u8 {
                 out[byte_idx] |= digit << bit_idx;
                 if (bit_idx > 3) {
                     const overflow = digit >> @intCast(8 - @as(u4, bit_idx));
-                    if (byte_idx + 1 < out.len) {
-                        out[byte_idx + 1] |= overflow;
-                    } else if (overflow != 0) {
+                    if (byte_idx + 1 < out.len)
+                        out[byte_idx + 1] |= overflow
+                    else if (overflow != 0)
                         return null;
-                    }
                 }
             }
             return out;
@@ -184,12 +184,12 @@ fn parse_nix_sha256(encoded: []const u8) ?[32]u8 {
     return null;
 }
 
-fn verify_nar_file(io: std.Io, file: std.Io.File, narinfo: NarInfo) !bool {
+fn verifyNarFile(io: std.Io, file: std.Io.File, narinfo: NarInfo) !bool {
     const stat = try file.stat(io);
     if (narinfo.file_size > 0 and stat.size != narinfo.file_size)
         return false;
 
-    const expected = if (narinfo.file_hash) |h| parse_nix_sha256(h) else null;
+    const expected = if (narinfo.file_hash) |h| parseNixSha256(h) else null;
     if (expected == null)
         return true;
 
@@ -211,7 +211,7 @@ fn verify_nar_file(io: std.Io, file: std.Io.File, narinfo: NarInfo) !bool {
     return std.mem.eql(u8, &actual, &expected.?);
 }
 
-fn check_content_range_offset(head: std.http.Client.Response.Head, expected_offset: u64) bool {
+fn checkContentRangeOffset(head: std.http.Client.Response.Head, expected_offset: u64) bool {
     var prefix_buf: [48]u8 = undefined;
     const prefix = std.fmt.bufPrint(&prefix_buf, "bytes {d}-", .{expected_offset}) catch return false;
 
@@ -223,7 +223,7 @@ fn check_content_range_offset(head: std.http.Client.Response.Head, expected_offs
     return false;
 }
 
-pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, narinfo: NarInfo, force: bool) !void {
+pub fn downloadNar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, narinfo: NarInfo, force: bool) !void {
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_id = std.fs.path.basename(narinfo.store_path);
@@ -268,7 +268,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
     defer part_file.close(io);
 
     var size_buf: [32]u8 = undefined;
-    const size_str = format_bytes(&size_buf, narinfo.file_size) catch "...";
+    const size_str = formatBytes(&size_buf, narinfo.file_size) catch "...";
 
     const initial_stat = try part_file.stat(io);
     if (narinfo.file_size > 0 and initial_stat.size > narinfo.file_size) {
@@ -280,7 +280,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
         try part_file.setLength(io, 0);
     } else if (initial_stat.size > 0) {
         var off_buf: [32]u8 = undefined;
-        const off_str = format_bytes(&off_buf, initial_stat.size) catch "...";
+        const off_str = formatBytes(&off_buf, initial_stat.size) catch "...";
         log(.nix, .warn, "resuming {s} for {s} ({s} / {s})...", .{ nar_name, pkg_id, off_str, size_str });
     } else log(.nix, .warn, "downloading {s} for {s} ({s})...", .{ nar_name, pkg_id, size_str });
 
@@ -294,7 +294,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
         const offset = (try part_file.stat(io)).size;
         if (narinfo.file_size > 0 and offset == narinfo.file_size) {
             log(.nix, .trace, "verifying {s} ({s})...", .{ nar_name, size_str });
-            if (try verify_nar_file(io, part_file, narinfo)) {
+            if (try verifyNarFile(io, part_file, narinfo)) {
                 try nar_dir.rename(part_name, nar_dir, nar_name, io);
                 log(.nix, .trace, "downloaded {s}", .{nar_name});
                 return;
@@ -303,7 +303,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
             try part_file.setLength(io, 0);
         }
 
-        const dl_result = download_attempt(
+        const dl_result = downloadAttempt(
             io,
             client,
             url,
@@ -315,7 +315,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
 
         if (dl_result) |_| {
             log(.nix, .trace, "verifying {s} ({s})...", .{ nar_name, size_str });
-            if (try verify_nar_file(io, part_file, narinfo)) {
+            if (try verifyNarFile(io, part_file, narinfo)) {
                 try nar_dir.rename(part_name, nar_dir, nar_name, io);
                 log(.nix, .trace, "downloaded {s}", .{nar_name});
                 return;
@@ -340,7 +340,7 @@ pub fn download_nar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client
     return error.DownloadFailed;
 }
 
-fn download_attempt(
+fn downloadAttempt(
     io: std.Io,
     client: *std.http.Client,
     url: []const u8,
@@ -375,7 +375,7 @@ fn download_attempt(
             }
         },
         .partial_content => {
-            if (initial_offset > 0 and !check_content_range_offset(resp.head, initial_offset)) {
+            if (initial_offset > 0 and !checkContentRangeOffset(resp.head, initial_offset)) {
                 try part_file.setLength(io, 0);
                 return error.InvalidContentRange;
             }
@@ -401,7 +401,7 @@ fn download_attempt(
     try writer.interface.flush();
 }
 
-pub fn install_nar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
+pub fn installNar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
     const cwd: std.Io.Dir = .cwd();
     const nar_name = std.fs.path.basename(narinfo.url);
     const pkg_id = std.fs.path.basename(narinfo.store_path);

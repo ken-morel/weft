@@ -1,5 +1,5 @@
 const std = @import("std");
-const format_bytes = @import("sizes.zig").format_bytes;
+const formatBytes = @import("sizes.zig").formatBytes;
 
 pub const Options = struct {
     term: *std.Io.Terminal,
@@ -232,7 +232,7 @@ pub const Bytes = struct {
     pub fn format(self: @This(), buf: []u8) !Plain {
         return .{
             @floatFromInt(self.bytes),
-            try format_bytes(buf, self.bytes),
+            try formatBytes(buf, self.bytes),
         };
     }
 };
@@ -248,14 +248,14 @@ pub const Usage = struct {
     pub fn format(self: @This(), buf: []u8) !Plain {
         const tot = self.total orelse return .{
             null,
-            try format_bytes(buf, self.used),
+            try formatBytes(buf, self.used),
         };
         if (tot == 0)
             return .{ null, "-" };
         const pct = (@as(f64, @floatFromInt(self.used)) * 100.0) / @as(f64, @floatFromInt(tot));
         return .{
             pct,
-            try format_bytes(buf, self.used),
+            try formatBytes(buf, self.used),
         };
     }
 };
@@ -280,7 +280,7 @@ pub const Rate = struct {
         if (self.bytes_per_sec == 0)
             return .{ 0, "0 B/s" };
         var b_buf: [32]u8 = undefined;
-        const b_str = try format_bytes(&b_buf, self.bytes_per_sec);
+        const b_str = try formatBytes(&b_buf, self.bytes_per_sec);
         return .{
             @floatFromInt(self.bytes_per_sec),
             try std.fmt.bufPrint(buf, "{s}/s", .{b_str}),
@@ -322,7 +322,7 @@ pub fn format(comptime T: type, val: T, buf: []u8) !Plain {
     };
 }
 
-fn default_label(comptime raw: []const u8) []const u8 {
+fn defaultLabel(comptime raw: []const u8) []const u8 {
     comptime {
         var buf: [raw.len]u8 = undefined;
         for (raw, 0..) |c, i|
@@ -332,7 +332,7 @@ fn default_label(comptime raw: []const u8) []const u8 {
     }
 }
 
-fn center_into(dst: []u8, src: []const u8) void {
+fn centerInto(dst: []u8, src: []const u8) void {
     @memset(dst, ' ');
     if (src.len >= dst.len)
         @memcpy(dst, src[0..dst.len])
@@ -342,8 +342,8 @@ fn center_into(dst: []u8, src: []const u8) void {
     }
 }
 
-pub fn cell_opts(comptime D: type, comptime name: []const u8, comptime T: type) CellOptions {
-    const base = type_cell_opts(T);
+pub fn cellOpts(comptime D: type, comptime name: []const u8, comptime T: type) CellOptions {
+    const base = typeCellOpts(T);
     var res: CellOptions = if (@hasDecl(D, "cell_" ++ name))
         @field(D, "cell_" ++ name)
     else
@@ -353,13 +353,13 @@ pub fn cell_opts(comptime D: type, comptime name: []const u8, comptime T: type) 
     return res;
 }
 
-fn type_cell_opts(comptime T: type) CellOptions {
+fn typeCellOpts(comptime T: type) CellOptions {
     return switch (@typeInfo(T)) {
         .@"struct", .@"enum", .@"union", .@"opaque" => if (@hasDecl(T, "cell_options"))
             @field(T, "cell_options")
         else
             .default,
-        .optional => |Opt| type_cell_opts(Opt.child),
+        .optional => |Opt| typeCellOpts(Opt.child),
         else => .default,
     };
 }
@@ -374,7 +374,7 @@ pub fn Graph(comptime D: type) type {
             var total: usize = 0;
             var first = true;
             inline for (Di.field_names, Di.field_types) |field_name, field_type| {
-                const copts = comptime cell_opts(D, field_name, field_type);
+                const copts = comptime cellOpts(D, field_name, field_type);
                 if (comptime copts.hidden)
                     continue;
                 if (!first)
@@ -396,7 +396,7 @@ pub fn Graph(comptime D: type) type {
                 try opts.term.setColor(.bold);
             var first = true;
             inline for (Di.field_names, Di.field_types) |_name, field_type| {
-                const copts = comptime cell_opts(D, _name, field_type);
+                const copts = comptime cellOpts(D, _name, field_type);
                 if (comptime copts.hidden)
                     continue;
                 if (!first)
@@ -406,8 +406,8 @@ pub fn Graph(comptime D: type) type {
                 const col_w = copts.col_size orelse opts.col_size;
                 var col_buf: [256]u8 = undefined;
                 const col = col_buf[0..col_w];
-                const label = copts.name orelse comptime default_label(_name);
-                center_into(col, label);
+                const label = copts.name orelse comptime defaultLabel(_name);
+                centerInto(col, label);
 
                 try opts.term.writer.writeAll(col);
             }
@@ -421,12 +421,12 @@ pub fn Graph(comptime D: type) type {
             self.curr = data;
         }
 
-        pub fn draw_row(self: @This(), io: std.Io, opts: Options) !void {
+        pub fn drawRow(self: @This(), io: std.Io, opts: Options) !void {
             const curr = self.curr orelse return error.Empty;
             const prev = self.prev;
             var first = true;
             inline for (Di.field_names, Di.field_types) |field_name, field_type| {
-                const copts = comptime cell_opts(D, field_name, field_type);
+                const copts = comptime cellOpts(D, field_name, field_type);
                 if (comptime copts.hidden)
                     continue;
                 if (!first)
@@ -469,7 +469,7 @@ pub fn Graph(comptime D: type) type {
 
             var cell_buf: [256]u8 = undefined;
             const cell = cell_buf[0..col_w];
-            center_into(cell, text);
+            centerInto(cell, text);
 
             try copts.render(opts, prev_float, float_val, cell);
         }
@@ -536,7 +536,7 @@ test "Graph header and draw_row" {
         .secret = 99,
         .net_rx = .{ .bytes_per_sec = 0 },
     });
-    try g.draw_row(std.testing.io, opts);
+    try g.drawRow(std.testing.io, opts);
 
     const rendered = writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, rendered, "TIME") != null);

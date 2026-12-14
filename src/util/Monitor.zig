@@ -59,7 +59,7 @@ pub const Stats = struct {
     pub fn free(self: @This(), gpa: std.mem.Allocator) void {
         gpa.free(self.cpu.model);
         for (self.active_tasks) |active|
-            active.id.free_duped(gpa);
+            active.id.freeDuped(gpa);
         gpa.free(self.active_tasks);
     }
 };
@@ -91,13 +91,13 @@ pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
 
 pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
     const time = std.Io.Clock.now(.real, io);
-    const cpu = try self.fetch_cpu(gpa, io);
+    const cpu = try self.fetchCpu(gpa, io);
     errdefer gpa.free(cpu.model);
-    const mem = fetch_ram_swap(io);
-    const disk = fetch_disk(io);
-    const net = fetch_net(io);
-    const sched = fetch_load(io);
-    const active_tasks = fetch_active_tasks(gpa, io) catch &.{};
+    const mem = fetchRamSwap(io);
+    const disk = fetchDisk(io);
+    const net = fetchNet(io);
+    const sched = fetchLoad(io);
+    const active_tasks = fetchActiveTasks(gpa, io) catch &.{};
 
     return .{
         .time = time,
@@ -112,9 +112,9 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
     };
 }
 
-fn fetch_cpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
+fn fetchCpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
     var stat_buf: [4096]u8 = undefined;
-    const stat_content = read_file(io, "/proc/stat", &stat_buf) orelse "";
+    const stat_content = readFile(io, "/proc/stat", &stat_buf) orelse "";
 
     var cur: CpuTicks = .{};
     var core_count: u16 = 0;
@@ -123,14 +123,14 @@ fn fetch_cpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (std.mem.startsWith(u8, trimmed, "cpu ")) {
             var it = std.mem.tokenizeScalar(u8, trimmed[4..], ' ');
-            cur.user = parse_next_u64(&it);
-            cur.nice = parse_next_u64(&it);
-            cur.system = parse_next_u64(&it);
-            cur.idle = parse_next_u64(&it);
-            cur.iowait = parse_next_u64(&it);
-            cur.irq = parse_next_u64(&it);
-            cur.softirq = parse_next_u64(&it);
-            cur.steal = parse_next_u64(&it);
+            cur.user = parseNextU64(&it);
+            cur.nice = parseNextU64(&it);
+            cur.system = parseNextU64(&it);
+            cur.idle = parseNextU64(&it);
+            cur.iowait = parseNextU64(&it);
+            cur.irq = parseNextU64(&it);
+            cur.softirq = parseNextU64(&it);
+            cur.steal = parseNextU64(&it);
         } else if (std.mem.startsWith(u8, trimmed, "cpu") and trimmed.len > 3 and std.ascii.isDigit(trimmed[3]))
             core_count += 1;
     }
@@ -152,14 +152,14 @@ fn fetch_cpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
 
     var freq: u32 = 0;
     var freq_buf: [64]u8 = undefined;
-    if (read_file(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
+    if (readFile(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
         const khz = std.fmt.parseInt(u32, std.mem.trim(u8, content, " \t\r\n"), 10) catch 0;
         freq = khz / 1000;
     }
 
     if (self.cpu_model == null or freq == 0) {
         var cpuinfo_buf: [8192]u8 = undefined;
-        if (read_file(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
+        if (readFile(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
             var clines = std.mem.splitScalar(u8, cpuinfo, '\n');
             while (clines.next()) |cline| {
                 const trimmed = std.mem.trim(u8, cline, " \t\r");
@@ -187,9 +187,9 @@ fn fetch_cpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
     };
 }
 
-fn fetch_ram_swap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
+fn fetchRamSwap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
     var buf: [4096]u8 = undefined;
-    const content = read_file(io, "/proc/meminfo", &buf) orelse "";
+    const content = readFile(io, "/proc/meminfo", &buf) orelse "";
 
     var mem_total: u64 = 0;
     var mem_avail: u64 = 0;
@@ -201,17 +201,17 @@ fn fetch_ram_swap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "MemTotal:"))
-            mem_total = parse_meminfo_kb(line) * 1024
+            mem_total = parseMeminfoKb(line) * 1024
         else if (std.mem.startsWith(u8, line, "MemAvailable:"))
-            mem_avail = parse_meminfo_kb(line) * 1024
+            mem_avail = parseMeminfoKb(line) * 1024
         else if (std.mem.startsWith(u8, line, "MemFree:"))
-            mem_free = parse_meminfo_kb(line) * 1024
+            mem_free = parseMeminfoKb(line) * 1024
         else if (std.mem.startsWith(u8, line, "Cached:"))
-            mem_cached = parse_meminfo_kb(line) * 1024
+            mem_cached = parseMeminfoKb(line) * 1024
         else if (std.mem.startsWith(u8, line, "SwapTotal:"))
-            swap_total = parse_meminfo_kb(line) * 1024
+            swap_total = parseMeminfoKb(line) * 1024
         else if (std.mem.startsWith(u8, line, "SwapFree:"))
-            swap_free = parse_meminfo_kb(line) * 1024;
+            swap_free = parseMeminfoKb(line) * 1024;
     }
 
     const avail = if (mem_avail > 0) mem_avail else mem_free;
@@ -229,7 +229,7 @@ fn fetch_ram_swap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
     };
 }
 
-fn fetch_disk(io: std.Io) Stats.Disk {
+fn fetchDisk(io: std.Io) Stats.Disk {
     const Statfs = extern struct {
         f_type: isize,
         f_bsize: isize,
@@ -260,7 +260,7 @@ fn fetch_disk(io: std.Io) Stats.Disk {
     var read_bytes: u64 = 0;
     var write_bytes: u64 = 0;
     var ds_buf: [16384]u8 = undefined;
-    if (read_file(io, "/proc/diskstats", &ds_buf)) |content| {
+    if (readFile(io, "/proc/diskstats", &ds_buf)) |content| {
         var dlines = std.mem.splitScalar(u8, content, '\n');
         while (dlines.next()) |line| {
             var it = std.mem.tokenizeAny(u8, line, " \t\r");
@@ -271,10 +271,10 @@ fn fetch_disk(io: std.Io) Stats.Disk {
                 continue;
             _ = it.next();
             _ = it.next();
-            const sec_r = parse_next_u64(&it);
+            const sec_r = parseNextU64(&it);
             _ = it.next();
             _ = it.next();
-            const sec_w = parse_next_u64(&it);
+            const sec_w = parseNextU64(&it);
             read_bytes += sec_r * 512;
             write_bytes += sec_w * 512;
         }
@@ -288,9 +288,9 @@ fn fetch_disk(io: std.Io) Stats.Disk {
     };
 }
 
-fn fetch_net(io: std.Io) Stats.Net {
+fn fetchNet(io: std.Io) Stats.Net {
     var buf: [8192]u8 = undefined;
-    const content = read_file(io, "/proc/net/dev", &buf) orelse return .{ .rx_bytes = 0, .tx_bytes = 0, .tcp_conns = 0 };
+    const content = readFile(io, "/proc/net/dev", &buf) orelse return .{ .rx_bytes = 0, .tx_bytes = 0, .tcp_conns = 0 };
 
     var total_rx: u64 = 0;
     var total_tx: u64 = 0;
@@ -306,10 +306,10 @@ fn fetch_net(io: std.Io) Stats.Net {
         const colon = std.mem.indexOfScalar(u8, trimmed, ':') orelse continue;
         const iface = std.mem.trim(u8, trimmed[0..colon], " \t");
         var it = std.mem.tokenizeAny(u8, trimmed[colon + 1 ..], " \t");
-        const rx = parse_next_u64(&it);
+        const rx = parseNextU64(&it);
         inline for (0..7) |_|
             _ = it.next();
-        const tx = parse_next_u64(&it);
+        const tx = parseNextU64(&it);
         if (std.mem.eql(u8, iface, "lo")) {
             lo_rx += rx;
             lo_tx += tx;
@@ -322,7 +322,7 @@ fn fetch_net(io: std.Io) Stats.Net {
 
     var tcp: u32 = 0;
     var sock_buf: [512]u8 = undefined;
-    if (read_file(io, "/proc/net/sockstat", &sock_buf)) |sock_content| {
+    if (readFile(io, "/proc/net/sockstat", &sock_buf)) |sock_content| {
         var slines = std.mem.splitScalar(u8, sock_content, '\n');
         sline: while (slines.next()) |sline| {
             const trimmed = std.mem.trim(u8, sline, " \t\r");
@@ -344,9 +344,9 @@ fn fetch_net(io: std.Io) Stats.Net {
     };
 }
 
-fn fetch_load(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
+fn fetchLoad(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
     var buf: [128]u8 = undefined;
-    const content = read_file(io, "/proc/loadavg", &buf) orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
+    const content = readFile(io, "/proc/loadavg", &buf) orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
     var it = std.mem.tokenizeScalar(u8, content, ' ');
     const l1 = it.next() orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
     const l2 = it.next() orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
@@ -368,11 +368,11 @@ fn fetch_load(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
     };
 }
 
-fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTask {
+fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTask {
     var list: std.ArrayList(Stats.ActiveTask) = .empty;
     errdefer {
         for (list.items) |active|
-            active.id.free_duped(gpa);
+            active.id.freeDuped(gpa);
         list.deinit(gpa);
     }
 
@@ -391,9 +391,9 @@ fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveT
         if (duplicate)
             continue;
 
-        if (!(task.is_active(gpa, io) catch false))
+        if (!(task.isActive(gpa, io) catch false))
             continue;
-        const status = task.read_status(gpa, io) catch continue;
+        const status = task.readStatus(gpa, io) catch continue;
         switch (status) {
             .preparing, .running, .serving, .harvesting, .frozen => {},
             .done, .skipped, .failed, .killed, .not_found => continue,
@@ -408,19 +408,19 @@ fn fetch_active_tasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveT
     return try list.toOwnedSlice(gpa);
 }
 
-fn parse_meminfo_kb(line: []const u8) u64 {
+fn parseMeminfoKb(line: []const u8) u64 {
     const sep = std.mem.indexOfScalar(u8, line, ':') orelse return 0;
     var it = std.mem.tokenizeScalar(u8, line[sep + 1 ..], ' ');
     const num = it.next() orelse return 0;
     return std.fmt.parseInt(u64, num, 10) catch 0;
 }
 
-fn parse_next_u64(it: anytype) u64 {
+fn parseNextU64(it: anytype) u64 {
     const s = it.next() orelse return 0;
     return std.fmt.parseInt(u64, s, 10) catch 0;
 }
 
-fn read_file(io: std.Io, path: []const u8, buf: []u8) ?[]const u8 {
+fn readFile(io: std.Io, path: []const u8, buf: []u8) ?[]const u8 {
     const file = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only }) catch return null;
     defer file.close(io);
     const n = file.readPositionalAll(io, buf, 0) catch return null;

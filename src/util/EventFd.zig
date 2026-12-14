@@ -110,7 +110,7 @@ pub fn timer(opts: TimerOpts) !@This() {
     };
 }
 
-pub fn from_fd(fd: std.os.linux.fd_t) @This() {
+pub fn fromFd(fd: std.os.linux.fd_t) @This() {
     return .{
         .fd = fd,
         .kind = .raw,
@@ -129,7 +129,7 @@ pub fn notify(self: @This(), count: u64) !void {
         return error.EventfdWriteFailed;
 }
 
-pub fn read_count(self: @This()) ?u64 {
+pub fn readCount(self: @This()) ?u64 {
     var count: u64 = 0;
     const rc = std.os.linux.read(self.fd, std.mem.asBytes(&count), @sizeOf(u64));
     return if (std.os.linux.errno(rc) != .SUCCESS or rc != @sizeOf(u64))
@@ -138,7 +138,7 @@ pub fn read_count(self: @This()) ?u64 {
         count;
 }
 
-pub fn read_siginfo(self: @This()) ?std.os.linux.signalfd_siginfo {
+pub fn readSiginfo(self: @This()) ?std.os.linux.signalfd_siginfo {
     var info: std.os.linux.signalfd_siginfo = undefined;
     const rc = std.os.linux.read(self.fd, std.mem.asBytes(&info), @sizeOf(std.os.linux.signalfd_siginfo));
     return if (std.os.linux.errno(rc) != .SUCCESS or rc != @sizeOf(std.os.linux.signalfd_siginfo))
@@ -147,14 +147,14 @@ pub fn read_siginfo(self: @This()) ?std.os.linux.signalfd_siginfo {
         info;
 }
 
-pub fn read_signal(self: @This()) ?std.os.linux.SIG {
-    return if (self.read_siginfo()) |info|
+pub fn readSignal(self: @This()) ?std.os.linux.SIG {
+    return if (self.readSiginfo()) |info|
         @fromBackingInt(@intCast(info.signo))
     else
         null;
 }
 
-pub fn set_signals(self: @This(), signals: []const std.os.linux.SIG, block: bool) !void {
+pub fn setSignals(self: @This(), signals: []const std.os.linux.SIG, block: bool) !void {
     var mask = std.os.linux.sigemptyset();
     for (signals) |sig|
         std.os.linux.sigaddset(&mask, sig);
@@ -165,7 +165,7 @@ pub fn set_signals(self: @This(), signals: []const std.os.linux.SIG, block: bool
         return error.SignalfdFailed;
 }
 
-pub fn send_signal(self: @This(), sig: std.os.linux.SIG) !void {
+pub fn sendSignal(self: @This(), sig: std.os.linux.SIG) !void {
     const rc = std.os.linux.pidfd_send_signal(self.fd, sig, null, 0);
     return switch (std.os.linux.errno(rc)) {
         .SUCCESS => {},
@@ -177,8 +177,8 @@ pub fn send_signal(self: @This(), sig: std.os.linux.SIG) !void {
 
 pub fn arm(self: @This(), initial_ns: i64, interval_ns: i64) !void {
     const spec: std.os.linux.itimerspec = .{
-        .it_value = ns_to_timespec(initial_ns),
-        .it_interval = ns_to_timespec(interval_ns),
+        .it_value = nsToTimespec(initial_ns),
+        .it_interval = nsToTimespec(interval_ns),
     };
     const rc = std.os.linux.timerfd_settime(self.fd, .{}, &spec, null);
     if (std.os.linux.errno(rc) != .SUCCESS)
@@ -196,7 +196,7 @@ pub fn remaining(self: @This()) !std.os.linux.itimerspec {
 
 pub fn wait(self: @This(), timeout_ms: ?i32) !bool {
     const res = try poll(1, .{self}, timeout_ms);
-    return res.is_ready(0);
+    return res.isReady(0);
 }
 
 pub fn PollResult(comptime n: usize) type {
@@ -205,7 +205,7 @@ pub fn PollResult(comptime n: usize) type {
         interrupted: bool,
         revents: [n]i16,
 
-        pub fn timed_out(self: @This()) bool {
+        pub fn timedOut(self: @This()) bool {
             return self.ready_count == 0 and !self.interrupted;
         }
 
@@ -213,23 +213,23 @@ pub fn PollResult(comptime n: usize) type {
             return (self.revents[index] & mask) != 0;
         }
 
-        pub fn is_readable(self: @This(), index: usize) bool {
+        pub fn isReadable(self: @This(), index: usize) bool {
             return self.has(index, std.os.linux.POLL.IN);
         }
 
-        pub fn is_writable(self: @This(), index: usize) bool {
+        pub fn isWritable(self: @This(), index: usize) bool {
             return self.has(index, std.os.linux.POLL.OUT);
         }
 
-        pub fn is_hangup(self: @This(), index: usize) bool {
+        pub fn isHangup(self: @This(), index: usize) bool {
             return self.has(index, std.os.linux.POLL.HUP);
         }
 
-        pub fn is_error(self: @This(), index: usize) bool {
+        pub fn isError(self: @This(), index: usize) bool {
             return self.has(index, std.os.linux.POLL.ERR | std.os.linux.POLL.NVAL);
         }
 
-        pub fn is_ready(self: @This(), index: usize) bool {
+        pub fn isReady(self: @This(), index: usize) bool {
             return self.has(index, std.os.linux.POLL.IN | std.os.linux.POLL.HUP | std.os.linux.POLL.ERR);
         }
     };
@@ -239,10 +239,10 @@ pub fn poll(comptime n: usize, fds: [n]@This(), timeout_ms: ?i32) !PollResult(n)
     var items: [n]PollItem = undefined;
     for (fds, 0..) |ev, i|
         items[i] = .{ .ev = ev };
-    return try poll_items(n, items, timeout_ms);
+    return try pollItems(n, items, timeout_ms);
 }
 
-pub fn poll_items(comptime n: usize, items: [n]PollItem, timeout_ms: ?i32) !PollResult(n) {
+pub fn pollItems(comptime n: usize, items: [n]PollItem, timeout_ms: ?i32) !PollResult(n) {
     var pfds: [n]std.os.linux.pollfd = undefined;
     for (items, 0..) |item, i|
         pfds[i] = .{ .fd = item.ev.fd, .events = item.events, .revents = 0 };
@@ -270,7 +270,7 @@ pub fn poll_items(comptime n: usize, items: [n]PollItem, timeout_ms: ?i32) !Poll
     }
 }
 
-fn ns_to_timespec(ns: i64) std.os.linux.timespec {
+fn nsToTimespec(ns: i64) std.os.linux.timespec {
     return if (ns <= 0)
         .{ .sec = 0, .nsec = 0 }
     else .{

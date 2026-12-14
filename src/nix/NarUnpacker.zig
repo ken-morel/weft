@@ -21,7 +21,7 @@ fn expect(reader: *std.Io.Reader, expected: []const u8, buf: []u8) !void {
         return error.UnexpectedToken;
 }
 
-fn check_name(name: []const u8) !void {
+fn checkName(name: []const u8) !void {
     if (name.len == 0 or
         std.mem.findAny(u8, name, &.{ '/', 0 }) != null or
         std.mem.startsWith(u8, name, "..") or std.mem.eql(u8, name, "."))
@@ -120,7 +120,7 @@ pub fn unpack(
 
                 const entry_name = try take(r, path_buf[start_idx..]);
 
-                try check_name(entry_name);
+                try checkName(entry_name);
                 try expect(r, "node", tok_buf);
 
                 path_buf[path_len] = '/';

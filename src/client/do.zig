@@ -33,21 +33,21 @@ pub fn run(
     var deployment = switch (do) {
         .start => |start| blk: {
             const owned_targets = try alloc.dupe(Step, start.targets);
-            const config = try project.get_config_leaky(alloc, io);
+            const config = try project.getConfigLeaky(alloc, io);
             const deployment = try Deployment.init(io, config, owned_targets);
             try deployment.save(io, project);
-            log(.cmd_do, .info, "starting deployment {s}", .{&deployment.id.to_string()});
+            log(.cmd_do, .info, "starting deployment {s}", .{&deployment.id.toString()});
             break :blk deployment;
         },
         .retry => |id| blk: {
-            log(.cmd_do, .info, "resuming deployment {s}", .{&id.to_string()});
-            var deployment = try project.load_deployment_leaky(gpa, alloc, io, id);
-            deployment.config = try project.get_config_leaky(alloc, io);
+            log(.cmd_do, .info, "resuming deployment {s}", .{&id.toString()});
+            var deployment = try project.loadDeploymentLeaky(gpa, alloc, io, id);
+            deployment.config = try project.getConfigLeaky(alloc, io);
             break :blk deployment;
         },
     };
 
-    try src.create_sources(
+    try src.createSources(
         alloc,
         io,
         term,
@@ -56,7 +56,7 @@ pub fn run(
         &deployment,
     );
 
-    try runner.run_deployment(
+    try runner.runDeployment(
         alloc,
         io,
         term,

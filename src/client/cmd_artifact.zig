@@ -32,10 +32,10 @@ pub fn run(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const dep_id = try project.resolve_deployment_id(io, deployment_spec);
+    const dep_id = try project.resolveDeploymentId(io, deployment_spec);
 
-    const config = try project.get_config_leaky(alloc, io);
-    const remotes = try client_remote.resolve_remotes_leaky(gpa, alloc, io, config, inst, project);
+    const config = try project.getConfigLeaky(alloc, io);
+    const remotes = try client_remote.resolveRemotesLeaky(gpa, alloc, io, config, inst, project);
     const remote: *const Remote = for (remotes) |*rem| {
         if (std.mem.eql(u8, rem.name, remote_name))
             break rem;
@@ -44,7 +44,7 @@ pub fn run(
         return error.InvalidRemote;
     };
 
-    const artifact_path = try project.artifact_dir_path(gpa, io, dep_id, name);
+    const artifact_path = try project.artifactDirPath(gpa, io, dep_id, name);
     defer gpa.free(artifact_path);
 
     const task_id: Task.Id = .{
@@ -53,15 +53,15 @@ pub fn run(
         .workspace = config.workspace,
     };
 
-    var depl_buf = dep_id.to_string();
+    var depl_buf = dep_id.toString();
     var view: View = .init(gpa, term, &depl_buf);
     defer view.deinit();
 
     const status: View.TransferItem.Status = if (direction == .pull) .pulling else .pushing;
 
-    try view.set_transfer(io, name, remote_name, null, status, 0.0, null, null, null);
+    try view.setTransfer(io, name, remote_name, null, status, 0.0, null, null, null);
 
-    var managed = clients.connect_blocking(
+    var managed = clients.connectBlocking(
         io,
         remote.address,
     ) catch |err| {
@@ -74,21 +74,21 @@ pub fn run(
     if (direction == .push) {
         std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
             if (err == error.FileNotFound)
-                log(.artifact, .err, "artifact '{s}' not found in deployment {s}", .{ name, &dep_id.to_string() })
+                log(.artifact, .err, "artifact '{s}' not found in deployment {s}", .{ name, &dep_id.toString() })
             else
                 log(.artifact, .err, "artifact '{s}' cannot be read: {any}", .{ name, err });
             return err;
         };
-        try transfer.push_dir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
+        try transfer.pushDir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
     } else {
-        transfer.pull_dir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
+        transfer.pullDir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
             if (err == error.ArtifactNotFound)
                 log(.artifact, .err, "artifact '{s}' not found on remote '{s}'", .{ name, remote_name });
             return err;
         };
     }
 
-    try view.set_transfer(io, name, remote_name, null, .ready, 1.0, null, null, null);
+    try view.setTransfer(io, name, remote_name, null, .ready, 1.0, null, null, null);
 
     term.success("Transferred {s}@{s}", .{ name, remote_name });
 }
@@ -106,28 +106,28 @@ pub fn register(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    if (!Weft.is_valid_artifact_name(name)) {
+    if (!Weft.isValidArtifactName(name)) {
         log(.artifact, .err, "invalid artifact name '{s}'", .{name});
         return error.InvalidArtifactName;
     }
 
-    const dep_id = try project.resolve_deployment_id(io, deployment_spec);
-    const config = try project.get_config_leaky(alloc, io);
+    const dep_id = try project.resolveDeploymentId(io, deployment_spec);
+    const config = try project.getConfigLeaky(alloc, io);
 
-    const remote = config.find_remote(remote_name) orelse {
+    const remote = config.findRemote(remote_name) orelse {
         log(.artifact, .err, "remote '{s}' not found", .{remote_name});
         return error.InvalidRemote;
     };
 
-    var deployment = try project.load_deployment_leaky(gpa, alloc, io, dep_id);
-    try deployment.add_artifact(alloc, .{
+    var deployment = try project.loadDeploymentLeaky(gpa, alloc, io, dep_id);
+    try deployment.addArtifact(alloc, .{
         .remote = remote.name,
-        .pipeline = if (config.get_producer(name)) |producer| producer.name else name,
+        .pipeline = if (config.getProducer(name)) |producer| producer.name else name,
         .name = name,
     });
     try deployment.save(io, project);
 
-    const artifact_path = try project.artifact_dir_path(gpa, io, dep_id, name);
+    const artifact_path = try project.artifactDirPath(gpa, io, dep_id, name);
     defer gpa.free(artifact_path);
 
     if (std.fs.path.dirname(artifact_path)) |parent|
@@ -144,13 +144,13 @@ pub fn path(
     name: []const u8,
     deployment_spec: ?[]const u8,
 ) !void {
-    if (!Weft.is_valid_artifact_name(name)) {
+    if (!Weft.isValidArtifactName(name)) {
         log(.artifact, .err, "invalid artifact name '{s}'", .{name});
         return error.InvalidArtifactName;
     }
 
-    const dep_id = try project.resolve_deployment_id(io, deployment_spec);
-    const artifact_path = try project.artifact_dir_path(gpa, io, dep_id, name);
+    const dep_id = try project.resolveDeploymentId(io, deployment_spec);
+    const artifact_path = try project.artifactDirPath(gpa, io, dep_id, name);
     defer gpa.free(artifact_path);
 
     term.println("{s}", .{artifact_path});

@@ -44,7 +44,7 @@ pub fn deinit(self: *@This()) void {
 pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: World) !@This() {
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer config_arena.deinit();
-    const config = try DaemonInstall.read_config(config_arena.allocator(), io);
+    const config = try DaemonInstall.readConfig(config_arena.allocator(), io);
 
     log(.daemon, .info, "{any}", .{config});
 
@@ -75,7 +75,7 @@ pub fn reload(self: *@This()) !void {
     var new_config_arena: std.heap.ArenaAllocator = .init(self.gpa);
     errdefer new_config_arena.deinit();
 
-    const new_config = try DaemonInstall.read_config(new_config_arena.allocator(), self.io);
+    const new_config = try DaemonInstall.readConfig(new_config_arena.allocator(), self.io);
 
     //BUG: Apply a rwlock on configuraton too
     self.config_arena.deinit();
@@ -87,7 +87,7 @@ pub fn reload(self: *@This()) !void {
     try self.clients.reload(self.io, self.gpa);
 }
 
-pub fn run_client_server(self: *@This()) !void {
+pub fn runClientServer(self: *@This()) !void {
     log(.client_server, .info, "listening on TCP :{d}", .{self.config.port});
 
     var group: std.Io.Group = .init;
@@ -111,9 +111,9 @@ pub fn run_client_server(self: *@This()) !void {
     }
 }
 
-pub fn run_system_server(self: *@This()) !void {
+pub fn runSystemServer(self: *@This()) !void {
     while (true) {
-        self._run_system_server() catch |err| {
+        self._runSystemServer() catch |err| {
             if (err == error.Canceled)
                 return err
             else {
@@ -124,7 +124,7 @@ pub fn run_system_server(self: *@This()) !void {
         };
     }
 }
-pub fn _run_system_server(self: *@This()) !void {
+pub fn _runSystemServer(self: *@This()) !void {
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
 
@@ -191,12 +191,12 @@ pub fn _run_system_server(self: *@This()) !void {
     }
 }
 
-fn handle_signal(sig: std.posix.SIG) callconv(.c) void {
-    log(.handle_signal, .info, "received {s}, shutting down", .{@tagName(sig)});
+fn handleSignal(sig: std.posix.SIG) callconv(.c) void {
+    log(.handleSignal, .info, "received {s}, shutting down", .{@tagName(sig)});
     std.process.exit(0);
 }
 
-fn recover_active_tasks(self: *@This()) !void {
+fn recoverActiveTasks(self: *@This()) !void {
     var tasks = Task.iterate(self.io) catch |err|
         if (err == error.FileNotFound) return else return err;
     defer tasks.deinit(self.io);
@@ -210,36 +210,36 @@ fn recover_active_tasks(self: *@This()) !void {
 
         const id = try alloc.print("{s}/{s}/{d}", task.id.wpd());
 
-        const status = task.read_status(self.gpa, self.io) catch |err| {
+        const status = task.readStatus(self.gpa, self.io) catch |err| {
             log(.respawn_active, .warn, "removing dead active task '{s}' (status unreadable: {any})", .{ id, err });
-            task.delete_active_link(self.gpa, self.io);
+            task.deleteActiveLink(self.gpa, self.io);
             continue;
         };
 
         switch (status) {
             .done, .skipped, .failed, .killed, .not_found => {
                 log(.respawn_active, .info, "removing dead active symlink '{s}' (status: {s})", .{ id, @tagName(status) });
-                task.delete_active_link(self.gpa, self.io);
+                task.deleteActiveLink(self.gpa, self.io);
             },
             .preparing, .running, .serving, .harvesting, .frozen => {
-                const running = task.is_active(self.gpa, self.io) catch false;
+                const running = task.isActive(self.gpa, self.io) catch false;
                 if (running)
                     continue;
 
-                const spec = task.read_spec(self.gpa, alloc, self.io) catch |err| {
+                const spec = task.readSpec(self.gpa, alloc, self.io) catch |err| {
                     log(.respawn_active, .warn, "task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ id, err });
-                    task.write_status(self.gpa, self.io, .killed) catch {};
-                    task.delete_active_link(self.gpa, self.io);
+                    task.writeStatus(self.gpa, self.io, .killed) catch {};
+                    task.deleteActiveLink(self.gpa, self.io);
                     continue;
                 };
-                const world = task.read_world(self.gpa, self.io) catch |err| {
+                const world = task.readWorld(self.gpa, self.io) catch |err| {
                     log(.respawn_active, .warn, "couldn't read world of task {s}: {any}", .{ id, err });
                     continue;
                 };
 
                 if (spec.restartable) {
                     log(.respawn_active, .info, "respawning inactive restartable task {s}", .{id});
-                    supervisor.spawn_supervisor(
+                    supervisor.spawnSupervisor(
                         self.gpa,
                         self.io,
                         task.id,
@@ -249,8 +249,8 @@ fn recover_active_tasks(self: *@This()) !void {
                         log(.respawn_active, .err, "failed to respawn task {s}: {any}", .{ id, err });
                 } else {
                     log(.respawn_active, .info, "task {s} is inactive and not restartable; marking killed and removing symlink", .{id});
-                    task.write_status(self.gpa, self.io, .killed) catch {};
-                    task.delete_active_link(self.gpa, self.io);
+                    task.writeStatus(self.gpa, self.io, .killed) catch {};
+                    task.deleteActiveLink(self.gpa, self.io);
                 }
             },
         }
@@ -258,7 +258,7 @@ fn recover_active_tasks(self: *@This()) !void {
 }
 
 pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
-    try paths.ensure_dirs(io);
+    try paths.ensureDirs(io);
     if (try World.locate(io, gpa)) |world| {
         var daemon: @This() = try .init(gpa, io, try .init(io), world);
         try daemon.run();
@@ -297,31 +297,31 @@ pub fn run(self: *@This()) !void {
     var pid_buf: [16]u8 = undefined;
     const pid_str = std.fmt.bufPrint(&pid_buf, "{d}\n", .{pid}) catch unreachable;
     try cwd.createDirPath(self.io, paths.weft_run);
-    try domain.write_file_atomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
+    try domain.writeFileAtomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
     defer std.Io.Dir.cwd().deleteFile(self.io, paths.weft_pid) catch {};
 
-    DaemonInstall.setup_bin(self.gpa, self.io) catch |err|
+    DaemonInstall.setupBin(self.gpa, self.io) catch |err|
         log(.daemon, .warn, "could not setup bin dir: {any}", .{err});
 
     if (self.config.isolate.cgroups) init_cgroup: {
-        var root_cg = CGroup2.init_absolute_take("/sys/fs/cgroup");
+        var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
         for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-            try root_cg.subtree_control_set(self.gpa, self.io, ctrl);
+            try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
 
         var weft_cg = CGroup2.init(self.gpa, "weft") catch break :init_cgroup;
         defer weft_cg.deinit(self.gpa);
         weft_cg.create(self.io) catch |err|
             log(.daemon, .warn, "could not create /sys/fs/cgroup/weft: {any}", .{err});
         for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-            try weft_cg.subtree_control_set(self.gpa, self.io, ctrl);
+            try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
     }
-    try self.recover_active_tasks();
+    try self.recoverActiveTasks();
 
     var group: std.Io.Group = .init;
 
-    _ = try spawn(self.io, run_client_server, .{self}, .{ .group = &group });
+    _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
     _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
-    _ = try spawn(self.io, run_system_server, .{self}, .{ .group = &group });
+    _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
 
     log(.daemon, .info, "starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
     defer log(.daemon, .info, "stopped", .{});
@@ -361,7 +361,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
         .status = .ok,
         .challenge = challenge,
         .server_temp_pub = temp_dh.public_key,
-        .server_nonce = out_nonce.to_bytes(),
+        .server_nonce = out_nonce.toBytes(),
     };
     try writer.writeAll(std.mem.asBytes(&challenge_msg));
     try writer.flush();
@@ -369,7 +369,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     var auth: Crypt.ClientAuth = undefined;
     try reader.readSliceAll(std.mem.asBytes(&auth));
 
-    const sign_data = Crypt.make_sign_data(&challenge, &temp_dh.public_key);
+    const sign_data = Crypt.makeSignData(&challenge, &temp_dh.public_key);
     Crypt.Identity.verify(hello.client_public, &sign_data, auth.signature) catch
         return error.AuthenticationFailed;
 
@@ -379,7 +379,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     );
 
     var in_nonce_bytes = hello.client_nonce;
-    const in_nonce = try Crypt.Nonce.from_bytes(&in_nonce_bytes);
+    const in_nonce = try Crypt.Nonce.fromBytes(&in_nonce_bytes);
 
     return .{
         .conn = .{

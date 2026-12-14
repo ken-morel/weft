@@ -8,7 +8,7 @@ const Connection = @import("../wire/Connection.zig");
 const transfer = @import("../wire/transfer.zig");
 const View = @import("View.zig");
 
-pub fn pull_dir(
+pub fn pullDir(
     gpa: std.mem.Allocator,
     io: std.Io,
     conn: *Connection,
@@ -22,8 +22,8 @@ pub fn pull_dir(
     const conn_buffer = try gpa.alloc(u8, Connection.max_packet_size);
     defer gpa.free(conn_buffer);
 
-    try conn.send_object(conn_buffer, proto.Request, .artifact_pull);
-    try conn.send_object(
+    try conn.sendObject(conn_buffer, proto.Request, .artifact_pull);
+    try conn.sendObject(
         conn_buffer,
         proto.artifact.pull.Req,
         .{ .id = task_id },
@@ -38,17 +38,17 @@ pub fn pull_dir(
     {
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.set_transfer(io, artifact, remote_name, status.compressed, .pulling, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+            try view.setTransfer(io, artifact, remote_name, status.compressed, .pulling, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
     }
     try group.await(io);
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.artifact.pull.Res));
-    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.artifact.pull.Res));
+    try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
-pub fn push_dir(
+pub fn pushDir(
     gpa: std.mem.Allocator,
     io: std.Io,
     conn: *Connection,
@@ -62,8 +62,8 @@ pub fn push_dir(
     const conn_buffer = try gpa.alloc(u8, Connection.max_packet_size);
     defer gpa.free(conn_buffer);
 
-    try conn.send_object(conn_buffer, proto.Request, .artifact_push);
-    try conn.send_object(conn_buffer, proto.artifact.push.Req, .{ .id = task_id });
+    try conn.sendObject(conn_buffer, proto.Request, .artifact_push);
+    try conn.sendObject(conn_buffer, proto.artifact.push.Req, .{ .id = task_id });
 
     var status: transfer.Status = .init;
 
@@ -73,18 +73,18 @@ pub fn push_dir(
 
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
-            try view.set_transfer(io, artifact, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+            try view.setTransfer(io, artifact, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
 
         try group.await(io);
     }
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.artifact.push.Res));
-    try view.set_transfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.artifact.push.Res));
+    try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
-pub fn pull_cache(
+pub fn pullCache(
     gpa: std.mem.Allocator,
     io: std.Io,
     conn: *Connection,
@@ -98,8 +98,8 @@ pub fn pull_cache(
     const conn_buffer = try gpa.alloc(u8, Connection.max_packet_size);
     defer gpa.free(conn_buffer);
 
-    try conn.send_object(conn_buffer, proto.Request, .cache_pull);
-    try conn.send_object(
+    try conn.sendObject(conn_buffer, proto.Request, .cache_pull);
+    try conn.sendObject(
         conn_buffer,
         proto.cache.pull.Req,
         .{ .id = cache_id },
@@ -114,7 +114,7 @@ pub fn pull_cache(
         errdefer group.cancel(io);
 
         while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
-            try view.set_transfer(
+            try view.setTransfer(
                 io,
                 cache_name,
                 remote_name,
@@ -130,11 +130,11 @@ pub fn pull_cache(
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.cache.pull.Res));
-    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.cache.pull.Res));
+    try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
-pub fn push_cache(
+pub fn pushCache(
     gpa: std.mem.Allocator,
     io: std.Io,
     conn: *Connection,
@@ -148,8 +148,8 @@ pub fn push_cache(
     const conn_buffer = try gpa.alloc(u8, Connection.max_packet_size);
     defer gpa.free(conn_buffer);
 
-    try conn.send_object(conn_buffer, proto.Request, .cache_push);
-    try conn.send_object(conn_buffer, proto.cache.push.Req, .{ .id = cache_id });
+    try conn.sendObject(conn_buffer, proto.Request, .cache_push);
+    try conn.sendObject(conn_buffer, proto.cache.push.Req, .{ .id = cache_id });
 
     var status: transfer.Status = .init;
     var group: std.Io.Group = .init;
@@ -158,14 +158,14 @@ pub fn push_cache(
     {
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.set_transfer(io, cache_name, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+            try view.setTransfer(io, cache_name, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
     }
     try group.await(io);
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recv_object_buf(conn_buffer, proto.R(proto.cache.push.Res));
-    try view.set_transfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.cache.push.Res));
+    try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
 fn progress(status: *const transfer.Status) f32 {

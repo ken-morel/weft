@@ -2,7 +2,7 @@ const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
 
-pub fn do_spawn(
+pub fn doSpawn(
     gpa: std.mem.Allocator,
     io: std.Io,
     uid: u32,

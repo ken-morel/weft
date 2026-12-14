@@ -11,7 +11,7 @@ pub const ArgzParseError = error{
     DuplicatePositional,
 };
 
-fn flag_matches(a: []const u8, b: []const u8) bool {
+fn flagMatches(a: []const u8, b: []const u8) bool {
     return if (a.len != b.len)
         false
     else for (a, b) |ca, cb| {
@@ -49,12 +49,12 @@ pub const Args = struct {
                 positional_only = true;
                 continue;
             }
-            if (!positional_only and is_flag(raw)) {
-                if (is_neg_flag(raw) or i + 1 >= raw_args.len or is_flag(raw_args[i + 1]))
-                    try args.append(gpa, .{ .toggle = .{ flag_name(raw) orelse unreachable, !is_neg_flag(raw) } })
+            if (!positional_only and isFlag(raw)) {
+                if (isNegFlag(raw) or i + 1 >= raw_args.len or isFlag(raw_args[i + 1]))
+                    try args.append(gpa, .{ .toggle = .{ flagName(raw) orelse unreachable, !isNegFlag(raw) } })
                 else if (i + 1 <= raw_args.len) {
                     try args.append(gpa, .{
-                        .key_value = .{ flag_name(raw_args[i]) orelse unreachable, raw_args[i + 1] },
+                        .key_value = .{ flagName(raw_args[i]) orelse unreachable, raw_args[i + 1] },
                     });
                     skip = true;
                 } else return ArgzParseError.ExpectedArgument;
@@ -64,7 +64,7 @@ pub const Args = struct {
             .items = try args.toOwnedSlice(gpa),
         };
     }
-    pub fn take_positional(self: *@This()) ?[]const u8 {
+    pub fn takePositional(self: *@This()) ?[]const u8 {
         return for (self.items) |*arg| {
             if (arg.*) |val|
                 switch (val) {
@@ -76,15 +76,15 @@ pub const Args = struct {
                 };
         } else null;
     }
-    pub fn take_flag(self: *@This(), key: []const u8) ?[]const u8 {
+    pub fn takeFlag(self: *@This(), key: []const u8) ?[]const u8 {
         return for (self.items) |*arg| {
             if (arg.*) |a|
                 switch (a) {
-                    .key_value => |kv| if (flag_matches(kv.@"0", key)) {
+                    .key_value => |kv| if (flagMatches(kv.@"0", key)) {
                         arg.* = null;
                         break kv.@"1";
                     },
-                    .toggle => |kv| if (flag_matches(kv.@"0", key)) {
+                    .toggle => |kv| if (flagMatches(kv.@"0", key)) {
                         arg.* = null;
                         break if (kv.@"1")
                             "true"
@@ -96,30 +96,30 @@ pub const Args = struct {
         } else null;
     }
     pub inline fn take(self: *@This(), key: []const u8) ?[]const u8 {
-        return self.take_flag(key) orelse self.take_positional();
+        return self.takeFlag(key) orelse self.takePositional();
     }
 
     pub fn deinit(self: @This(), alloc: std.mem.Allocator) void {
         alloc.free(self.items);
     }
-    fn is_flag(str: []const u8) bool {
+    fn isFlag(str: []const u8) bool {
         if (str.len == 0 or str[0] != '-')
             return false;
         const name = std.mem.trimStart(u8, str, "-");
         return name.len > 0 and std.ascii.isAlphabetic(name[0]);
     }
-    fn is_neg_flag(str: []const u8) bool {
-        return is_flag(str) and std.mem.startsWith(
+    fn isNegFlag(str: []const u8) bool {
+        return isFlag(str) and std.mem.startsWith(
             u8,
             std.mem.trimStart(u8, str, "-"),
             "no-",
         );
     }
-    fn flag_name(str: []const u8) ?[]const u8 {
+    fn flagName(str: []const u8) ?[]const u8 {
         const name = std.mem.trimStart(u8, str, "-");
-        return if (is_neg_flag(str))
+        return if (isNegFlag(str))
             name[3..]
-        else if (is_flag(str))
+        else if (isFlag(str))
             name
         else
             null;
@@ -136,7 +136,7 @@ pub fn Help(comptime name: []const u8, comptime T: anytype) type {
         command: []const []const u8 = &.{},
 
         pub inline fn help(self: @This()) []const u8 {
-            return doc_path(
+            return docPath(
                 name,
                 root,
                 self.command,
@@ -183,7 +183,7 @@ fn subcmd(comptime C: type, alloc: std.mem.Allocator, io: ?std.Io, args: []const
 
     return switch (a) {
         inline .@"union" => |U| inline for (U.field_names, U.field_types) |field_name, field_type| {
-            if (flag_matches(field_name, args[0]))
+            if (flagMatches(field_name, args[0]))
                 break @unionInit(
                     C,
                     field_name,
@@ -221,7 +221,7 @@ fn cmdargs(comptime A: type, ara: std.mem.Allocator, io: ?std.Io, raw_args: []co
                         continue :fields;
                     var idx: usize = 0;
                     while (args.take(field_name)) |val| {
-                        arr[idx] = try parse_value(Ar.child, ara, io, val);
+                        arr[idx] = try parseValue(Ar.child, ara, io, val);
                         idx += 1;
                         if (idx >= Ar.len)
                             break :value arr;
@@ -242,7 +242,7 @@ fn cmdargs(comptime A: type, ara: std.mem.Allocator, io: ?std.Io, raw_args: []co
                         while (args.take(field_name)) |val| {
                             try list.append(
                                 ara,
-                                try parse_value(Ptr.child, ara, io, val),
+                                try parseValue(Ptr.child, ara, io, val),
                             );
                         }
                         break :value try list.toOwnedSlice(ara);
@@ -251,7 +251,7 @@ fn cmdargs(comptime A: type, ara: std.mem.Allocator, io: ?std.Io, raw_args: []co
                 },
 
                 inline else => break :value if (args.take(field_name)) |val|
-                    try parse_value(
+                    try parseValue(
                         field_type,
                         ara,
                         io,
@@ -265,17 +265,17 @@ fn cmdargs(comptime A: type, ara: std.mem.Allocator, io: ?std.Io, raw_args: []co
     return obj;
 }
 
-pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val: []const u8) anyerror!T {
+pub fn parseValue(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val: []const u8) anyerror!T {
     const a = @typeInfo(T);
 
     if (T == []const u8)
         return val;
 
     switch (a) {
-        inline .@"struct", .@"enum", .@"union", .@"opaque" => if (@hasDecl(T, "argz_parse")) {
+        inline .@"struct", .@"enum", .@"union", .@"opaque" => if (@hasDecl(T, "argzParse")) {
             const func = @as(
                 fn (std.mem.Allocator, ?std.Io, []const u8) anyerror!T,
-                @field(T, "argz_parse"),
+                @field(T, "argzParse"),
             );
             return try func(alloc, io, val);
         },
@@ -283,7 +283,7 @@ pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val:
     }
 
     return a: switch (a) {
-        inline .optional => |Opt| return try parse_value(Opt.child, alloc, io, val),
+        inline .optional => |Opt| return try parseValue(Opt.child, alloc, io, val),
         inline .bool => if (std.mem.eql(u8, val, "true"))
             true
         else if (std.mem.eql(u8, val, "false"))
@@ -295,7 +295,7 @@ pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val:
         inline .float => std.fmt.parseFloat(T, val) catch
             ArgzParseError.InvalidArgument,
         inline .@"enum" => |E| inline for (E.field_names, E.field_values) |field_name, field_value| {
-            if (flag_matches(field_name, val))
+            if (flagMatches(field_name, val))
                 break :a @fromBackingInt(@intCast(field_value));
         } else ArgzParseError.InvalidArgument,
         inline .@"union" => |U| inline for (U.field_names, U.field_types) |field_name, field_type| {
@@ -303,14 +303,14 @@ pub fn parse_value(comptime T: type, alloc: std.mem.Allocator, io: ?std.Io, val:
                 break :a @unionInit(
                     T,
                     field_name,
-                    try parse_value(field_type, alloc, io, val[field_name.len + 1 ..]),
+                    try parseValue(field_type, alloc, io, val[field_name.len + 1 ..]),
                 );
         } else ArgzParseError.InvalidArgument,
         else => @compileError("Unsupported type: " ++ @typeName(T)),
     };
 }
 
-pub fn is_hidden(comptime P: type, comptime name: []const u8, comptime T: type) bool {
+pub fn isHidden(comptime P: type, comptime name: []const u8, comptime T: type) bool {
     return if (@hasDecl(P, "hidden_" ++ name))
         @field(P, "hidden_" ++ name)
     else
@@ -342,11 +342,11 @@ pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
             for (U.field_names, U.field_types) |field_name, field_type| {
                 if (std.mem.eql(u8, field_name, "else"))
                     continue;
-                if (is_hidden(T, field_name, field_type))
+                if (isHidden(T, field_name, field_type))
                     continue;
 
-                const desc = docs.docstring_arg(T, field_name) orelse (docs.docstring(field_type) orelse "");
-                out = out ++ "  " ++ docs.pad_right(field_name, 18);
+                const desc = docs.docstringArg(T, field_name) orelse (docs.docstring(field_type) orelse "");
+                out = out ++ "  " ++ docs.padRight(field_name, 18);
                 if (desc.len > 0)
                     out = out ++ desc;
                 out = out ++ "\n";
@@ -356,7 +356,7 @@ pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
         },
 
         .@"struct" => blk: {
-            if (@hasDecl(T, "argz_parse"))
+            if (@hasDecl(T, "argzParse"))
                 break :blk "";
 
             var out: []const u8 = "";
@@ -385,18 +385,18 @@ pub fn doc(comptime name: []const u8, comptime T: type) []const u8 {
     };
 }
 const docs = struct {
-    fn pad_right(comptime str: []const u8, comptime width: usize) []const u8 {
+    fn padRight(comptime str: []const u8, comptime width: usize) []const u8 {
         if (str.len >= width) return str ++ "  ";
         comptime var spaces: [width]u8 = undefined;
         @memset(&spaces, ' ');
         return str ++ spaces[0 .. width - str.len];
     }
 
-    fn format_default(comptime T: type, comptime val: T) []const u8 {
+    fn formatDefault(comptime T: type, comptime val: T) []const u8 {
         return switch (@typeInfo(T)) {
             .bool => if (val) "true" else "false",
             .int, .comptime_int, .float, .comptime_float => std.fmt.comptimePrint("{d}", .{val}),
-            .optional => if (val) |v| format_default(@TypeOf(v), v) else "null",
+            .optional => if (val) |v| formatDefault(@TypeOf(v), v) else "null",
             .@"enum" => "." ++ @tagName(val),
             .pointer => |p| if (p.size == .slice)
                 if (p.child == u8)
@@ -426,16 +426,16 @@ const docs = struct {
         var out: []const u8 = "";
 
         for (S.field_names, S.field_types, S.field_attrs) |field_name, field_type, field_attrs| {
-            if (is_hidden(T, field_name, field_type))
+            if (isHidden(T, field_name, field_type))
                 continue;
 
             var arg_line: []const u8 = field_name;
             if (field_attrs.defaultValue(field_type)) |def|
-                arg_line = arg_line ++ " [" ++ format_default(field_type, def) ++ "]";
+                arg_line = arg_line ++ " [" ++ formatDefault(field_type, def) ++ "]";
 
-            out = out ++ "  " ++ pad_right(arg_line, 22);
+            out = out ++ "  " ++ padRight(arg_line, 22);
 
-            if (docstring_arg(T, field_name)) |description| {
+            if (docstringArg(T, field_name)) |description| {
                 out = out ++ description;
             }
 
@@ -455,7 +455,7 @@ const docs = struct {
         };
     }
 
-    pub fn docstring_arg(
+    pub fn docstringArg(
         comptime T: type,
         comptime name: []const u8,
     ) ?[]const u8 {
@@ -468,30 +468,30 @@ const docs = struct {
         };
     }
 
-    fn type_name(comptime T: type) []const u8 {
+    fn typeName(comptime T: type) []const u8 {
         return comptime switch (@typeInfo(T)) {
             .pointer => |P| switch (P.size) {
-                .slice => "[]" ++ type_name(P.child),
-                else => "*" ++ type_name(P.child),
+                .slice => "[]" ++ typeName(P.child),
+                else => "*" ++ typeName(P.child),
             },
             .array => |A| std.fmt.comptimePrint("[{}]{s}", .{
                 A.len,
-                type_name(A.child),
+                typeName(A.child),
             }),
-            .optional => |O| "?" ++ type_name(O.child),
+            .optional => |O| "?" ++ typeName(O.child),
             else => @typeName(T),
         };
     }
 };
 
-pub fn doc_path(comptime prog_name: []const u8, comptime T: type, path: []const []const u8) []const u8 {
+pub fn docPath(comptime prog_name: []const u8, comptime T: type, path: []const []const u8) []const u8 {
     if (path.len == 0)
         return doc(prog_name, T);
     switch (@typeInfo(T)) {
         .@"union" => |U| {
             inline for (U.field_names, U.field_types) |field_name, field_type|
-                if (flag_matches(field_name, path[0]))
-                    return doc_path(
+                if (flagMatches(field_name, path[0]))
+                    return docPath(
                         if (prog_name.len > 0) prog_name ++ " " ++ field_name else field_name,
                         field_type,
                         path[1..],
@@ -507,7 +507,7 @@ pub const SocketAddr = struct {
     host: []const u8,
     port: ?u16 = null,
 
-    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, str: []const u8) anyerror!@This() {
+    pub fn argzParse(_: std.mem.Allocator, _: ?std.Io, str: []const u8) anyerror!@This() {
         if (str.len > 0 and str[0] == '[') {
             if (std.mem.indexOfScalar(u8, str, ']')) |close_bracket| {
                 const host = str[1..close_bracket];
@@ -534,14 +534,14 @@ pub const SocketAddr = struct {
             .port = null,
         };
     }
-    pub fn ip_address(self: @This()) !std.Io.net.IpAddress {
+    pub fn ipAddress(self: @This()) !std.Io.net.IpAddress {
         return try .parse(self.host, self.port orelse 0);
     }
 };
 
 pub const ExistingPath = struct {
     value: []const u8,
-    pub fn argz_parse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
+    pub fn argzParse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
         if (io) |i|
             std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound
         else
@@ -556,11 +556,11 @@ pub const ExistingPath = struct {
 pub const Duration = struct {
     ns: i96,
 
-    pub fn from_ms(ms: i96) @This() {
+    pub fn fromMs(ms: i96) @This() {
         return .{ .ns = ms * std.time.ns_per_ms };
     }
 
-    pub fn to_io(self: @This()) std.Io.Duration {
+    pub fn toIo(self: @This()) std.Io.Duration {
         return .{ .nanoseconds = self.ns };
     }
 
@@ -621,7 +621,7 @@ pub const Duration = struct {
         return .{ .ns = if (neg) -total else total };
     }
 
-    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, val: []const u8) !@This() {
+    pub fn argzParse(_: std.mem.Allocator, _: ?std.Io, val: []const u8) !@This() {
         return try .parse(val);
     }
 };
@@ -632,7 +632,7 @@ pub const Timestamp = union(enum) {
     relative: Duration,
     absolute: std.Io.Timestamp,
 
-    pub fn argz_parse(_: std.mem.Allocator, _: ?std.Io, raw: []const u8) !@This() {
+    pub fn argzParse(_: std.mem.Allocator, _: ?std.Io, raw: []const u8) !@This() {
         if (std.mem.eql(u8, raw, "earliest") or std.mem.eql(u8, raw, "epoch"))
             return .epoch;
         if (std.mem.eql(u8, raw, "now"))

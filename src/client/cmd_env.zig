@@ -13,7 +13,7 @@ const Project = @import("Project.zig");
 const Remote = @import("Remote.zig");
 const View = @import("View.zig");
 
-fn ensure_packages(
+fn ensurePackages(
     gpa: std.mem.Allocator,
     io: std.Io,
     term: *Term,
@@ -41,9 +41,9 @@ fn ensure_packages(
     if (!missing)
         return;
 
-    const remotes = try Remote.resolve_remotes_leaky(gpa, alloc, io, config, inst, project);
+    const remotes = try Remote.resolveRemotesLeaky(gpa, alloc, io, config, inst, project);
     const local_remote = Remote.find(remotes, "local") orelse blk: {
-        const inst_remotes = try Remote.resolve_remotes_leaky(gpa, alloc, io, null, inst, project);
+        const inst_remotes = try Remote.resolveRemotesLeaky(gpa, alloc, io, null, inst, project);
         break :blk Remote.find(inst_remotes, "local") orelse {
             log(.env, .err, "local remote not configured", .{});
             return error.InvalidRemote;
@@ -62,7 +62,7 @@ fn ensure_packages(
     clients.inst = inst;
     clients.project = project;
 
-    const managed = clients.connect_blocking(
+    const managed = clients.connectBlocking(
         io,
         local_remote.address,
     ) catch |err| {
@@ -81,39 +81,39 @@ fn ensure_packages(
         .tune = .{},
     };
 
-    var depl_buf = dep_id.to_string();
+    var depl_buf = dep_id.toString();
     var view: View = .init(gpa, term, &depl_buf);
     defer view.deinit();
 
-    try view.set_task(io, "local", name, mode, .{ .status = .preparing });
+    try view.setTask(io, "local", name, mode, .{ .status = .preparing });
 
-    try client.conn.send_object(buffer, proto.Request, .task_spawn);
-    try client.conn.send_object(buffer, proto.task.spawn.Req, .{
+    try client.conn.sendObject(buffer, proto.Request, .task_spawn);
+    try client.conn.sendObject(buffer, proto.task.spawn.Req, .{
         .spec = spec,
     });
-    _ = try try client.conn.recv_object_buf(buffer, proto.R(proto.task.spawn.Res));
+    _ = try try client.conn.recvObjectBuf(buffer, proto.R(proto.task.spawn.Res));
 
     var req_arena: std.heap.ArenaAllocator = .init(gpa);
     defer req_arena.deinit();
     const req_alloc = req_arena.allocator();
 
     var offset: u64 = 0;
-    try client.conn.send_object(buffer, proto.Request, .task_poll);
+    try client.conn.sendObject(buffer, proto.Request, .task_poll);
 
     const final_status: ?Task.Status = while (true) : (_ = req_arena.reset(.retain_capacity)) {
-        try client.conn.send_object(buffer, proto.task.poll.Req, .{
+        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = task_id,
             .logs_offset = offset,
         });
 
-        const res = try client.conn.recv_object(req_alloc, proto.R(proto.task.poll.Res));
+        const res = try client.conn.recvObject(req_alloc, proto.R(proto.task.poll.Res));
         const item = try res orelse break null;
 
         const more = if (item.logs) |logs| logs: {
             if (logs.data.len > 0)
-                try view.print_logs(name, logs.data);
+                try view.printLogs(name, logs.data);
             offset = logs.end_offset;
-            try view.set_task(io, "local", name, mode, .{ .log_offset = logs.end_offset });
+            try view.setTask(io, "local", name, mode, .{ .log_offset = logs.end_offset });
             break :logs logs.more;
         } else 0;
 
@@ -121,7 +121,7 @@ fn ensure_packages(
             continue;
 
         if (item.status) |s| {
-            try view.set_task(io, "local", name, mode, .{ .status = s });
+            try view.setTask(io, "local", name, mode, .{ .status = s });
             switch (s) {
                 .done, .skipped, .failed, .killed, .frozen => break s,
                 else => {},
@@ -131,8 +131,8 @@ fn ensure_packages(
         try std.Io.sleep(io, .fromMilliseconds(200), .awake);
     };
 
-    try client.conn.send_object(buffer, proto.task.poll.Req, null);
-    if (client.conn.recv_object_buf(buffer, proto.R(proto.task.poll.Res))) |res| {
+    try client.conn.sendObject(buffer, proto.task.poll.Req, null);
+    if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res| {
         _ = res catch {};
     } else |_| {}
 
@@ -144,7 +144,7 @@ fn ensure_packages(
             return error.EnvSetupFailed;
 }
 
-fn resolve_envs_leaky(
+fn resolveEnvsLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     io: std.Io,
@@ -166,16 +166,16 @@ fn resolve_envs_leaky(
             return error.InvalidArgument;
         }
 
-        const target_env: Weft.Env = if (config.get_pipeline(env_name)) |pipeline|
+        const target_env: Weft.Env = if (config.getPipeline(env_name)) |pipeline|
             pipeline.environ()
-        else if (config.get_environment(env_name)) |env_cfg|
+        else if (config.getEnvironment(env_name)) |env_cfg|
             env_cfg.*
         else {
             log(.env, .err, "pipeline or environment '{s}' not found in weft/weft.zon", .{env_name});
             return error.EnvironNotFound;
         };
 
-        const resolved = try Task.Spec.resolve_env_leaky(
+        const resolved = try Task.Spec.resolveEnvLeaky(
             gpa,
             ara,
             io,
@@ -233,13 +233,13 @@ pub fn run(
         return error.InvalidArgument;
     }
 
-    const config = try project.get_config_leaky(alloc, io);
-    if (!config.has_mode(mode)) {
+    const config = try project.getConfigLeaky(alloc, io);
+    if (!config.hasMode(mode)) {
         log(.env, .err, "mode '{s}' not found in weft/weft.zon", .{mode});
         return error.InvalidMode;
     }
 
-    const resolved = try resolve_envs_leaky(
+    const resolved = try resolveEnvsLeaky(
         gpa,
         alloc,
         io,
@@ -249,7 +249,7 @@ pub fn run(
         names_spec,
     );
 
-    try ensure_packages(
+    try ensurePackages(
         gpa,
         io,
         term,

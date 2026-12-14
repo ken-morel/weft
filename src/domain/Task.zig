@@ -59,7 +59,7 @@ pub const Id = struct {
             .pipeline = pipeline,
         };
     }
-    pub fn free_duped(self: @This(), alloc: std.mem.Allocator) void {
+    pub fn freeDuped(self: @This(), alloc: std.mem.Allocator) void {
         alloc.free(self.workspace);
         alloc.free(self.pipeline);
     }
@@ -78,10 +78,10 @@ pub const Id = struct {
     pub inline fn wpd_(self: @This(), a: anytype) struct { []const u8, []const u8, Deployment.Id, @TypeOf(a) } {
         return .{ self.workspace, self.pipeline, self.deployment, a };
     }
-    pub inline fn w_d(self: @This(), a: anytype) struct { []const u8, @TypeOf(a), Deployment.Id } {
+    pub inline fn wD(self: @This(), a: anytype) struct { []const u8, @TypeOf(a), Deployment.Id } {
         return .{ self.workspace, a, self.deployment };
     }
-    pub fn from_task_dir(path: []const u8) ?@This() {
+    pub fn fromTaskDir(path: []const u8) ?@This() {
         var p = path;
         while (p.len > 0 and p[p.len - 1] == '/')
             p = p[0 .. p.len - 1];
@@ -101,7 +101,7 @@ pub const Id = struct {
             .deployment = deployment,
         };
     }
-    pub fn from_cgroup_name(name: []const u8) ?@This() {
+    pub fn fromCgroupName(name: []const u8) ?@This() {
         var s = name;
         if (std.mem.startsWith(u8, s, "weft/"))
             s = s["weft/".len..];
@@ -124,13 +124,13 @@ pub const Id = struct {
     }
 };
 
-pub fn get_workspace(self: @This()) Workspace {
+pub fn getWorkspace(self: @This()) Workspace {
     return .{
         .name = self.id.workspace,
     };
 }
 
-pub fn write_spec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) !void {
+pub fn writeSpec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) !void {
     const cwd: std.Io.Dir = .cwd();
 
     const spec_path = try gpa.print(paths.task_spec, self.id.wpd());
@@ -155,7 +155,7 @@ pub fn write_spec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec)
     try writer.flush();
     try atomic.replace(io);
 }
-pub fn read_spec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io) !Spec {
+pub fn readSpec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io) !Spec {
     const spec_path = try gpa.print(paths.task_spec, self.id.wpd());
     defer gpa.free(spec_path);
     log(.task_io, .debug, "reading spec from {s}", .{spec_path});
@@ -163,15 +163,15 @@ pub fn read_spec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, 
     return try zoto.deserialize(ara, &txt, Task.Spec, .{ .header = true });
 }
 
-pub fn write_status(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
+pub fn writeStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
     log(.task_io, .debug, "status -> {s}", .{@tagName(status)});
-    const str = try zoto.serialize_alloc(gpa, Status, status, .{ .header = true });
+    const str = try zoto.serializeAlloc(gpa, Status, status, .{ .header = true });
     defer gpa.free(str);
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
-    try domain.write_file_atomic(io, .cwd(), status_path, str, .{ .replace = true });
+    try domain.writeFileAtomic(io, .cwd(), status_path, str, .{ .replace = true });
 }
-pub fn read_status(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
+pub fn readStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
     const content = try std.Io.Dir.cwd().readFileAlloc(io, status_path, gpa, .unlimited);
@@ -180,13 +180,13 @@ pub fn read_status(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     return zoto.deserialize(null, &slice, Status, .{ .header = true });
 }
 
-pub fn write_world(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUIDv7) !void {
+pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUIDv7) !void {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
-    try domain.write_file_atomic(io, .cwd(), path, &world.to_string(), .{});
+    try domain.writeFileAtomic(io, .cwd(), path, &world.toString(), .{});
 }
-pub fn read_world(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
+pub fn readWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
@@ -195,7 +195,7 @@ pub fn read_world(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
     return try UUIDv7.parse(content);
 }
 
-fn read_supervisor_pid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {
+fn readSupervisorPid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {
     const pid_path = try gpa.print(paths.task_run_pid, self.id.wpd());
     defer gpa.free(pid_path);
 
@@ -211,7 +211,7 @@ fn read_supervisor_pid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 
 
 pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     log(.task_io, .debug, "killing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
-    const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
+    const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TERM);
     switch (std.os.linux.errno(rc)) {
         .SUCCESS => {},
@@ -223,7 +223,7 @@ pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 
 pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     log(.task_io, .debug, "freezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
-    const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
+    const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TSTP);
     switch (std.os.linux.errno(rc)) {
         .SUCCESS => {},
@@ -235,7 +235,7 @@ pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 
 pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     log(.task_io, .debug, "unfreezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
-    const pid = try self.read_supervisor_pid(gpa, io) orelse return error.ProcessNotFound;
+    const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .CONT);
     switch (std.os.linux.errno(rc)) {
         .SUCCESS => {},
@@ -245,12 +245,12 @@ pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     }
 }
 
-pub fn is_active(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
-    const pid = try self.read_supervisor_pid(gpa, io) orelse return false;
+pub fn isActive(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+    const pid = try self.readSupervisorPid(gpa, io) orelse return false;
     const rc = std.os.linux.syscall2(.kill, @as(u32, @bitCast(pid)), 0);
     return std.os.linux.errno(rc) != .SRCH;
 }
-pub fn send_input(self: @This(), gpa: std.mem.Allocator, io: std.Io, data: []const u8) !bool {
+pub fn sendInput(self: @This(), gpa: std.mem.Allocator, io: std.Io, data: []const u8) !bool {
     const in_path = try gpa.print(paths.task_run_in, self.id.wpd());
     defer gpa.free(in_path);
     const f = std.Io.Dir.cwd().openFile(io, in_path, .{
@@ -267,20 +267,20 @@ pub fn send_input(self: @This(), gpa: std.mem.Allocator, io: std.Io, data: []con
     f.writeStreamingAll(io, data);
 }
 
-pub fn cgroup_name(self: @This(), gpa: std.mem.Allocator) ![]const u8 {
+pub fn cgroupName(self: @This(), gpa: std.mem.Allocator) ![]const u8 {
     return try gpa.print("weft/{s}-{s}-{s}", .{
         self.id.workspace,
         self.id.pipeline,
-        &self.id.deployment.to_string(),
+        &self.id.deployment.toString(),
     });
 }
 pub fn cgroup(self: @This(), gpa: std.mem.Allocator) !CGroup2 {
-    const name = try self.cgroup_name(gpa);
+    const name = try self.cgroupName(gpa);
     defer gpa.free(name);
     return try .init(gpa, name);
 }
 
-pub inline fn is_sibling(a: @This(), b: @This()) bool {
+pub inline fn isSibling(a: @This(), b: @This()) bool {
     return std.mem.eql(u8, a.id.workspace, b.id.workspace) and
         std.mem.eql(u8, a.id.pipeline, b.id.pipeline) and
         a.id.deployment != b.id.deployment;
@@ -296,8 +296,8 @@ pub fn dupe(self: @This(), alloc: std.mem.Allocator) !@This() {
         .id = try self.id.dupe(alloc),
     };
 }
-pub fn free_duped(self: @This(), alloc: std.mem.Allocator) void {
-    self.id.free_duped(alloc);
+pub fn freeDuped(self: @This(), alloc: std.mem.Allocator) void {
+    self.id.freeDuped(alloc);
 }
 
 pub const Usage = struct {
@@ -328,7 +328,7 @@ pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) ?Limits {
     from_cgroup: {
         const cg = self.cgroup(gpa) catch break :from_cgroup;
         defer cg.deinit(gpa);
-        const lim = cg.limits_get(gpa, io) catch break :from_cgroup;
+        const lim = cg.limitsGet(gpa, io) catch break :from_cgroup;
         return .{
             .cpu_quota = lim.cpu_max.quota,
             .cpu_period = lim.cpu_max.period,
@@ -341,7 +341,7 @@ pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) ?Limits {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const spec = self.read_spec(gpa, arena.allocator(), io) catch return null;
+    const spec = self.readSpec(gpa, arena.allocator(), io) catch return null;
     return .{
         .cpu_quota = spec.tune.cpu.quota,
         .cpu_period = spec.tune.cpu.max orelse 100000,
@@ -358,7 +358,7 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
     from_cgroup: {
         const cg = self.cgroup(gpa) catch break :from_cgroup;
         defer cg.deinit(gpa);
-        const m = cg.metrics_get(gpa, io) catch |err|
+        const m = cg.metricsGet(gpa, io) catch |err|
             if (err == error.Canceled)
                 return err
             else
@@ -381,7 +381,7 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
         };
     }
 
-    const root_pid = (try self.read_supervisor_pid(gpa, io)) orelse return null;
+    const root_pid = (try self.readSupervisorPid(gpa, io)) orelse return null;
     const kill_rc = std.os.linux.syscall2(.kill, @as(u32, @bitCast(root_pid)), 0);
     if (std.os.linux.errno(kill_rc) == .SRCH)
         return null;
@@ -535,11 +535,11 @@ pub const Spec = struct {
         }
     };
 
-    pub fn resolve_env_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env) !Env {
-        return _resolve_env_leaky(gpa, ara, io, mode, envs, dotenv, env, 0);
+    pub fn resolveEnvLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env) !Env {
+        return _resolveEnvLeaky(gpa, ara, io, mode, envs, dotenv, env, 0);
     }
 
-    pub fn _resolve_env_leaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env, level: u8) !Env {
+    pub fn _resolveEnvLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env, level: u8) !Env {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -550,10 +550,10 @@ pub const Spec = struct {
 
         var parents: std.ArrayList(Env) = try .initCapacity(alloc, env.uses.len);
         for (env.uses) |use_spec| {
-            if (Weft.strip_mode(mode, use_spec)) |use_name| {
+            if (Weft.stripMode(mode, use_spec)) |use_name| {
                 const use: Env = for (envs) |envs_entry| {
                     if (std.mem.eql(u8, envs_entry.name, use_name))
-                        break try _resolve_env_leaky(
+                        break try _resolveEnvLeaky(
                             gpa,
                             alloc,
                             io,
@@ -572,11 +572,11 @@ pub const Spec = struct {
         }
         var pkgs: std.ArrayList([]const u8) = try .initCapacity(ara, env.pkgs.len);
         for (env.pkgs) |pkg|
-            if (Weft.strip_mode(mode, pkg)) |p|
+            if (Weft.stripMode(mode, pkg)) |p|
                 pkgs.appendAssumeCapacity(try ara.dupe(u8, p));
         for (parents.items) |parent|
             for (parent.pkgs) |pkg|
-                if (Weft.strip_mode(mode, pkg)) |p|
+                if (Weft.stripMode(mode, pkg)) |p|
                     for (pkgs.items) |item| {
                         if (std.mem.eql(u8, item, p))
                             break;
@@ -584,7 +584,7 @@ pub const Spec = struct {
 
         var env_vars: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (env.vars.items) |env_var|
-            if (Weft.strip_mode(mode, env_var.@"0")) |name| {
+            if (Weft.stripMode(mode, env_var.@"0")) |name| {
                 if (env_var.@"1" orelse dotenv.get(env.name, name)) |val|
                     try env_vars.put(alloc, name, val)
                 else parent: for (parents.items) |parent| {
@@ -612,7 +612,7 @@ pub const Spec = struct {
         };
     }
 
-    pub fn resolve_leaky(
+    pub fn resolveLeaky(
         gpa: std.mem.Allocator,
         ara: std.mem.Allocator,
         io: std.Io,
@@ -628,7 +628,7 @@ pub const Spec = struct {
                 log(.task_resolve, .err, "Large scripts/binaries should be imported as source artifacts", .{});
                 return error.ScriptTooLarge;
             };
-        const env = try resolve_env_leaky(gpa, ara, io, mode, config.environments.items, dotenv, pipeline.environ());
+        const env = try resolveEnvLeaky(gpa, ara, io, mode, config.environments.items, dotenv, pipeline.environ());
         const outputs: []const []const u8 = if (pipeline.out) |o|
             o
         else
@@ -636,7 +636,7 @@ pub const Spec = struct {
 
         var keep: std.ArrayList(Weft.Keep) = try .initCapacity(ara, pipeline.keep.items.len);
         for (pipeline.keep.items) |k|
-            if (Weft.strip_mode(mode, k.@"0")) |name|
+            if (Weft.stripMode(mode, k.@"0")) |name|
                 keep.appendAssumeCapacity(.{ try ara.dupe(u8, name), try ara.dupe(u8, k.@"1") });
 
         return .{
@@ -661,7 +661,7 @@ pub const Spec = struct {
     }
 };
 
-pub fn create_active_link(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
+pub fn createActiveLink(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const task_dir_path = try gpa.print(paths.task, self.id.wpd());
     defer gpa.free(task_dir_path);
     const active_link_path = try gpa.printSentinel(paths.weft_active_link, self.id.wpd(), 0);
@@ -669,7 +669,7 @@ pub fn create_active_link(self: @This(), gpa: std.mem.Allocator, io: std.Io) !vo
     try std.Io.Dir.cwd().symLinkAtomic(io, task_dir_path, active_link_path, .{ .is_directory = true });
 }
 
-pub fn delete_active_link(self: @This(), gpa: std.mem.Allocator, io: std.Io) void {
+pub fn deleteActiveLink(self: @This(), gpa: std.mem.Allocator, io: std.Io) void {
     const active_link_path = gpa.print(paths.weft_active_link, self.id.wpd()) catch return;
     defer gpa.free(active_link_path);
     std.Io.Dir.cwd().deleteFile(io, active_link_path) catch {};
@@ -701,7 +701,7 @@ pub const ActiveIterator = struct {
         else
             return null;
 
-        return .{ .id = Id.from_task_dir(path) orelse return error.InvalidTaskDir };
+        return .{ .id = Id.fromTaskDir(path) orelse return error.InvalidTaskDir };
     }
 };
 

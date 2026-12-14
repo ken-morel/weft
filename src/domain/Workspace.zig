@@ -7,7 +7,7 @@ const Compermit = @import("../util/compermit.zig").Compermit;
 
 name: []const u8,
 
-pub fn validate_pattern(pattern: []const u8) !void {
+pub fn validatePattern(pattern: []const u8) !void {
     if (pattern.len == 0 or (pattern[0] == '@' and pattern.len == 1))
         return error.EmptyPattern;
     if (std.mem.eql(u8, pattern, "."))
@@ -25,7 +25,7 @@ pub fn validate_pattern(pattern: []const u8) !void {
                     return error.InvalidPatternChar;
     }
 }
-pub fn validate_workspace_name(name: []const u8) !void {
+pub fn validateWorkspaceName(name: []const u8) !void {
     if (name.len == 0 or (name[0] == '@' and name.len == 1))
         return error.EmptyName;
     var nam = name;
@@ -43,20 +43,20 @@ pub fn validate_workspace_name(name: []const u8) !void {
     }
 }
 pub inline fn matches(self: @This(), pattern: []const u8) bool {
-    return pattern_matches(self.name, pattern);
+    return patternMatches(self.name, pattern);
 }
-pub fn pattern_matches(name: []const u8, pattern: []const u8) bool {
-    validate_pattern(pattern) catch return false;
-    validate_workspace_name(name) catch return false;
+pub fn patternMatches(name: []const u8, pattern: []const u8) bool {
+    validatePattern(pattern) catch return false;
+    validateWorkspaceName(name) catch return false;
 
-    if (is_system_workspace_name(name) != is_system_workspace_name(pattern))
+    if (isSystemWorkspaceName(name) != isSystemWorkspaceName(pattern))
         return false;
 
     if (std.mem.eql(u8, name, pattern))
         return true;
 
-    const name_body = if (is_system_workspace_name(name)) name[1..] else name;
-    const pat_body = if (is_system_workspace_name(pattern)) pattern[1..] else pattern;
+    const name_body = if (isSystemWorkspaceName(name)) name[1..] else name;
+    const pat_body = if (isSystemWorkspaceName(pattern)) pattern[1..] else pattern;
 
     var name_it = std.mem.splitScalar(u8, name_body, '.');
     var pattern_it = std.mem.splitScalar(u8, pat_body, '.');
@@ -73,7 +73,7 @@ pub fn pattern_matches(name: []const u8, pattern: []const u8) bool {
     return name_it.next() == null;
 }
 
-pub inline fn is_system_workspace_name(name: []const u8) bool {
+pub inline fn isSystemWorkspaceName(name: []const u8) bool {
     return name.len > 0 and name[0] == '@';
 }
 
@@ -132,7 +132,7 @@ pub fn uid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
         const local_uid_txt = try gpa.print("{d}\n", .{next_uid});
         defer gpa.free(local_uid_txt);
 
-        try domain.write_file_atomic(io, cwd, uid_path, local_uid_txt, .{});
+        try domain.writeFileAtomic(io, cwd, uid_path, local_uid_txt, .{});
         return next_uid;
     } else return e;
 }

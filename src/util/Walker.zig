@@ -31,7 +31,7 @@ pub fn init(
         .walker = try dir.walkSelectively(arena.allocator()),
         .root = dir,
     };
-    try self.add_ignores(arena.allocator(), io, self.root, ".");
+    try self.addIgnores(arena.allocator(), io, self.root, ".");
     return self;
 }
 pub fn deinit(self: *@This(), io: std.Io, arena: *std.heap.ArenaAllocator) void {
@@ -44,7 +44,7 @@ const Entry = union(enum) {
     dir: []const u8,
 };
 
-fn add_ignores(
+fn addIgnores(
     self: *@This(),
     alloc: std.mem.Allocator,
     io: std.Io,
@@ -79,9 +79,9 @@ pub fn next(self: *@This(), arena: *std.heap.ArenaAllocator, io: std.Io) !?Entry
     func: while (try self.walker.next(io)) |entry| {
         switch (entry.kind) {
             .directory => {
-                if (self.is_ignored(entry.path, true))
+                if (self.isIgnored(entry.path, true))
                     continue :func;
-                try self.add_ignores(
+                try self.addIgnores(
                     alloc,
                     io,
                     self.root,
@@ -90,7 +90,7 @@ pub fn next(self: *@This(), arena: *std.heap.ArenaAllocator, io: std.Io) !?Entry
                 try self.walker.enter(io, entry);
                 return .{ .dir = entry.path };
             },
-            .file => if (self.is_ignored(entry.path, false))
+            .file => if (self.isIgnored(entry.path, false))
                 continue :func
             else
                 return .{ .file = entry.path },
@@ -100,7 +100,7 @@ pub fn next(self: *@This(), arena: *std.heap.ArenaAllocator, io: std.Io) !?Entry
     }
     return null;
 }
-pub fn is_ignored(self: @This(), path: []const u8, is_dir: bool) bool {
+pub fn isIgnored(self: @This(), path: []const u8, is_dir: bool) bool {
     var ignored = false;
     for (default_ignore) |glob|
         if (glob.match(path, is_dir)) {

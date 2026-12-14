@@ -8,7 +8,7 @@ const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const Step = @import("Step.zig");
 
-fn is_valid_workspace_name(str: []const u8) bool {
+fn isValidWorkspaceName(str: []const u8) bool {
     return str.len > 0 and
         std.ascii.isAlphabetic(str[0]) and
         for (str[1..]) |c| {
@@ -17,7 +17,7 @@ fn is_valid_workspace_name(str: []const u8) bool {
         } else true;
 }
 
-fn is_valid_mount_path(path: []const u8) bool {
+fn isValidMountPath(path: []const u8) bool {
     if (path.len == 0)
         return false;
     if (path[0] == '/' or path[0] == '.')
@@ -30,7 +30,7 @@ fn is_valid_mount_path(path: []const u8) bool {
     return true;
 }
 
-fn is_valid_relative_path(path: []const u8) bool {
+fn isValidRelativePath(path: []const u8) bool {
     if (path.len == 0)
         return false;
     if (path[0] == '/')
@@ -47,17 +47,17 @@ fn is_valid_relative_path(path: []const u8) bool {
     return true;
 }
 
-fn check_mode_prefix(config: Weft, raw: []const u8, owner: []const u8, kind: []const u8, warnings: *usize) void {
+fn checkModePrefix(config: Weft, raw: []const u8, owner: []const u8, kind: []const u8, warnings: *usize) void {
     if (std.mem.findScalar(u8, raw, ':')) |sep| {
         const mode = raw[0..sep];
-        if (!config.has_mode(mode)) {
+        if (!config.hasMode(mode)) {
             log(.check, .warn, "{s}: {s} '{s}' references unknown mode '{s}'", .{ owner, kind, raw, mode });
             warnings.* += 1;
         }
     }
 }
 
-fn check_cycle(
+fn checkCycle(
     alloc: std.mem.Allocator,
     config: Weft,
     pipeline: Weft.Pipeline,
@@ -75,12 +75,12 @@ fn check_cycle(
     defer _ = stack.pop();
 
     for (pipeline.in) |raw_input| {
-        const input = Weft.strip_mode(null, raw_input) orelse raw_input;
-        if (Weft.is_source_artifact(input))
+        const input = Weft.stripMode(null, raw_input) orelse raw_input;
+        if (Weft.isSourceArtifact(input))
             continue
         else for (config.pipelines.items) |other|
             if (other.produces(input))
-                if (check_cycle(alloc, config, other, stack))
+                if (checkCycle(alloc, config, other, stack))
                     return true;
     }
 
@@ -97,7 +97,7 @@ pub fn run(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const config = project.get_config_leaky(alloc, io) catch |err| {
+    const config = project.getConfigLeaky(alloc, io) catch |err| {
         log(.check, .err, "failed to parse weft/weft.zon: {s}", .{@errorName(err)});
         return error.InvalidConfig;
     };
@@ -105,12 +105,12 @@ pub fn run(
     var errors: usize = 0;
     var warnings: usize = 0;
 
-    if (!is_valid_workspace_name(config.workspace)) {
+    if (!isValidWorkspaceName(config.workspace)) {
         log(.check, .err, "workspace name '{s}' is invalid (must start with a letter and contain only letters, numbers, '_', and '.')", .{config.workspace});
         errors += 1;
     }
 
-    const sources = config.get_sources();
+    const sources = config.getSources();
     for (sources, 0..) |s1, idx|
         for (sources[idx + 1 ..]) |s2|
             if (std.mem.eql(u8, s1.@"0", s2.@"0")) {
@@ -121,7 +121,7 @@ pub fn run(
     for (sources) |src_entry| {
         const nl = std.mem.findScalar(u8, src_entry.@"1", '\n');
         const root = std.mem.trim(u8, if (nl) |i| src_entry.@"1"[0..i] else src_entry.@"1", " \t\r");
-        if (!is_valid_relative_path(root)) {
+        if (!isValidRelativePath(root)) {
             log(.check, .err, "source '{s}' path '{s}' must be relative (cannot start with '..' or '/')", .{ src_entry.@"0", root });
             errors += 1;
         }
@@ -140,8 +140,8 @@ pub fn run(
 
     for (config.environments.items) |env| {
         for (env.uses) |raw_use| {
-            check_mode_prefix(config, raw_use, env.name, ".uses", &warnings);
-            const use_name = Weft.strip_mode(null, raw_use) orelse raw_use;
+            checkModePrefix(config, raw_use, env.name, ".uses", &warnings);
+            const use_name = Weft.stripMode(null, raw_use) orelse raw_use;
             for (config.environments.items) |e| {
                 if (std.mem.eql(u8, e.name, use_name))
                     break;
@@ -160,7 +160,7 @@ pub fn run(
             };
 
     const client_cfg = if (inst) |i|
-        i.read_config_leaky(gpa, alloc, io) catch null
+        i.readConfigLeaky(gpa, alloc, io) catch null
     else
         null;
 
@@ -181,11 +181,11 @@ pub fn run(
                 var iter = std.mem.tokenizeScalar(u8, cmd_str, ' ');
                 if (iter.next()) |script_name| {
                     const located = if (inst) |i|
-                        (try i.locate_script(alloc, io, script_name)) != null
+                        (try i.locateScript(alloc, io, script_name)) != null
                     else
                         false;
                     if (!located) {
-                        if (try project.locate_script(alloc, io, script_name)) |sp| {
+                        if (try project.locateScript(alloc, io, script_name)) |sp| {
                             alloc.free(sp);
                         } else if (project.dir.access(io, script_name, .{})) |_| {} else |_| {
                             log(.check, .err, "remote '{s}': connection script '{s}' not found in client config, weft/, or project directory", .{ r.name, script_name });
@@ -225,15 +225,15 @@ pub fn run(
     defer cycle_stack.deinit(alloc);
 
     for (config.pipelines.items) |pipeline| {
-        if (!Step.is_valid_name(pipeline.name)) {
+        if (!Step.isValidName(pipeline.name)) {
             log(.check, .err, "pipeline name '{s}' is invalid (must start with a letter and contain only letters, numbers, and '_')", .{pipeline.name});
             errors += 1;
         }
 
         for (pipeline.in) |raw_input| {
-            check_mode_prefix(config, raw_input, pipeline.name, ".in", &warnings);
-            const input = Weft.strip_mode(null, raw_input) orelse raw_input;
-            if (Weft.is_source_artifact(input)) {
+            checkModePrefix(config, raw_input, pipeline.name, ".in", &warnings);
+            const input = Weft.stripMode(null, raw_input) orelse raw_input;
+            if (Weft.isSourceArtifact(input)) {
                 const req_src = input[1..];
                 for (sources) |src_entry| {
                     if (std.mem.eql(u8, src_entry.@"0", req_src))
@@ -250,7 +250,7 @@ pub fn run(
                 const produced = produced: for (config.pipelines.items) |*other| {
                     const outs = other.out orelse &.{other.name};
                     for (outs) |raw_out| {
-                        const out = Weft.strip_mode(null, raw_out) orelse raw_out;
+                        const out = Weft.stripMode(null, raw_out) orelse raw_out;
                         if (std.mem.eql(u8, out, input))
                             break :produced true;
                     }
@@ -267,7 +267,7 @@ pub fn run(
         }
 
         cycle_stack.clearRetainingCapacity();
-        if (check_cycle(alloc, config, pipeline, &cycle_stack)) {
+        if (checkCycle(alloc, config, pipeline, &cycle_stack)) {
             log(.check, .err, "pipeline '{s}': cyclic dependency detected", .{pipeline.name});
             errors += 1;
         }
@@ -275,7 +275,7 @@ pub fn run(
         if (pipeline.on) |on_list| {
             for (on_list) |target| {
                 const found = for (config.remotes.items) |r| {
-                    if (Weft.remote_has_group(r, target))
+                    if (Weft.remoteHasGroup(r, target))
                         break true;
                 } else false;
 
@@ -287,8 +287,8 @@ pub fn run(
         }
 
         for (pipeline.env.uses) |raw_use| {
-            check_mode_prefix(config, raw_use, pipeline.name, ".env.uses", &warnings);
-            const env_name = Weft.strip_mode(null, raw_use) orelse raw_use;
+            checkModePrefix(config, raw_use, pipeline.name, ".env.uses", &warnings);
+            const env_name = Weft.stripMode(null, raw_use) orelse raw_use;
             for (config.environments.items) |e| {
                 if (std.mem.eql(u8, e.name, env_name))
                     break;
@@ -299,8 +299,8 @@ pub fn run(
         }
 
         for (pipeline.keep.items) |k| {
-            check_mode_prefix(config, k.@"0", pipeline.name, ".keep", &warnings);
-            if (!is_valid_relative_path(k.@"1")) {
+            checkModePrefix(config, k.@"0", pipeline.name, ".keep", &warnings);
+            if (!isValidRelativePath(k.@"1")) {
                 log(.check, .err, "pipeline '{s}': .keep path '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, k.@"1" });
                 errors += 1;
             }
@@ -333,11 +333,11 @@ pub fn run(
 
         for (pipeline.tune.io.mount) |m| {
             const target, const mode, const source = m;
-            if (!is_valid_mount_path(target)) {
+            if (!isValidMountPath(target)) {
                 log(.check, .err, "pipeline '{s}': .mount target '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, target });
                 errors += 1;
             }
-            if (mode != .tmpfs and !is_valid_mount_path(source)) {
+            if (mode != .tmpfs and !isValidMountPath(source)) {
                 log(.check, .err, "pipeline '{s}': .mount source '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, source });
                 errors += 1;
             }
@@ -358,7 +358,7 @@ pub fn run(
                 },
                 .nothing => {},
                 .file => |custom| {
-                    if (try project.locate_script(alloc, io, custom)) |sp| {
+                    if (try project.locateScript(alloc, io, custom)) |sp| {
                         defer alloc.free(sp);
                         var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
                             log(.check, .err, "pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
@@ -380,7 +380,7 @@ pub fn run(
                 },
             }
         else {
-            if (try project.locate_script(alloc, io, pipeline.name)) |sp| {
+            if (try project.locateScript(alloc, io, pipeline.name)) |sp| {
                 defer alloc.free(sp);
                 var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
                     log(.check, .err, "pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
@@ -403,7 +403,7 @@ pub fn run(
         for (config.pipelines.items) |*pipeline| {
             var p_arena: std.heap.ArenaAllocator = .init(gpa);
             defer p_arena.deinit();
-            _ = Task.Spec.resolve_leaky(
+            _ = Task.Spec.resolveLeaky(
                 gpa,
                 p_arena.allocator(),
                 io,

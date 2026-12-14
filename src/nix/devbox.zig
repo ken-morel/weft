@@ -54,7 +54,7 @@ pub const Package = struct {
                 }
             };
 
-            pub fn default_output(self: Platform) ?Output {
+            pub fn defaultOutput(self: Platform) ?Output {
                 const outs = self.outputs orelse return null;
                 for (outs) |out|
                     if (out.default or std.mem.eql(u8, out.name, "out"))
@@ -63,44 +63,44 @@ pub const Package = struct {
             }
         };
 
-        pub fn find_platform(self: Release, system: []const u8) ?Platform {
+        pub fn findPlatform(self: Release, system: []const u8) ?Platform {
             for (self.platforms) |p|
                 if (std.mem.eql(u8, p.system, system))
                     return p;
             return null;
         }
 
-        pub fn store_path(self: Release, system: []const u8) ?[]const u8 {
-            const plat = self.find_platform(system) orelse return null;
-            const out = plat.default_output() orelse return null;
+        pub fn storePath(self: Release, system: []const u8) ?[]const u8 {
+            const plat = self.findPlatform(system) orelse return null;
+            const out = plat.defaultOutput() orelse return null;
             return out.path;
         }
     };
 
-    pub fn latest_release(self: Package) ?Release {
+    pub fn latestRelease(self: Package) ?Release {
         return if (self.releases.len > 0)
             self.releases[0]
         else
             null;
     }
 
-    pub fn find_release(self: Package, version: []const u8) ?Release {
+    pub fn findRelease(self: Package, version: []const u8) ?Release {
         return for (self.releases) |rel| {
             if (std.mem.eql(u8, rel.version, version))
                 break rel;
         } else null;
     }
 
-    pub fn store_path(self: Package, maybe_version: ?[]const u8, system: []const u8) ?[]const u8 {
+    pub fn storePath(self: Package, maybe_version: ?[]const u8, system: []const u8) ?[]const u8 {
         const rel = if (maybe_version) |ver|
-            self.find_release(ver) orelse return null
+            self.findRelease(ver) orelse return null
         else
-            self.latest_release() orelse return null;
-        return rel.store_path(system);
+            self.latestRelease() orelse return null;
+        return rel.storePath(system);
     }
 };
 
-pub fn query_package(
+pub fn queryPackage(
     gpa: std.mem.Allocator,
     client: *std.http.Client,
     name: []const u8,

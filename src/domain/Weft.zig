@@ -112,10 +112,10 @@ pub const Pipeline = struct {
         else
             std.mem.eql(u8, self.name, artifact);
     }
-    pub fn matches_remote(self: @This(), remote: anytype) bool {
+    pub fn matchesRemote(self: @This(), remote: anytype) bool {
         return if (self.on) |on_list|
             for (on_list) |target| {
-                if (remote_has_group(remote, target))
+                if (remoteHasGroup(remote, target))
                     break true;
             } else false
         else
@@ -128,7 +128,7 @@ pub const Remote = struct {
     groups: []const u8 = "",
 };
 
-pub fn remote_has_group(remote: anytype, group: []const u8) bool {
+pub fn remoteHasGroup(remote: anytype, group: []const u8) bool {
     var iter = std.mem.splitScalar(u8, remote.groups, ' ');
     return while (iter.next()) |item| {
         if (item.len > 0 and std.mem.eql(u8, item, group))
@@ -146,41 +146,41 @@ remotes: zoton.NamedMap(.name, Remote) = .{
     .items = &.{.{ .name = "local", .groups = "local" }},
 },
 
-pub fn get_pipeline(self: @This(), name: []const u8) ?*const Pipeline {
+pub fn getPipeline(self: @This(), name: []const u8) ?*const Pipeline {
     return self.pipelines.get(name);
 }
 
-pub fn find_remote(self: @This(), name: []const u8) ?Remote {
+pub fn findRemote(self: @This(), name: []const u8) ?Remote {
     return if (self.remotes.get(name)) |r|
         r.*
     else
         null;
 }
 
-pub fn select_remote_for(self: @This(), pipeline: *const Pipeline, group: []const u8) ?Remote {
+pub fn selectRemoteFor(self: @This(), pipeline: *const Pipeline, group: []const u8) ?Remote {
     for (self.remotes.items) |remote|
-        if (remote_has_group(remote, group))
-            if (pipeline.matches_remote(remote))
+        if (remoteHasGroup(remote, group))
+            if (pipeline.matchesRemote(remote))
                 return remote;
     return null;
 }
 
-pub fn get_producer(self: @This(), output: []const u8) ?*const Pipeline {
+pub fn getProducer(self: @This(), output: []const u8) ?*const Pipeline {
     return pipeline: for (self.pipelines.items) |*pipeline| {
         for (pipeline.out orelse &.{pipeline.name}) |out|
             if (std.mem.eql(u8, out, output))
                 break :pipeline pipeline;
     } else null;
 }
-pub inline fn get_sources(self: @This()) []const struct { []const u8, []const u8 } {
+pub inline fn getSources(self: @This()) []const struct { []const u8, []const u8 } {
     return self.sources.items;
 }
 
-pub inline fn is_source_artifact(p: []const u8) bool {
+pub inline fn isSourceArtifact(p: []const u8) bool {
     return p.len > 0 and p[0] == '@';
 }
 
-pub fn get_environment(self: @This(), name: []const u8) ?*const Env {
+pub fn getEnvironment(self: @This(), name: []const u8) ?*const Env {
     return self.environments.get(name);
 }
 
@@ -190,14 +190,14 @@ pub const Env = struct {
     vars: zoton.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
 };
-pub fn has_mode(self: @This(), mode: []const u8) bool {
+pub fn hasMode(self: @This(), mode: []const u8) bool {
     return for (self.modes) |m| {
         if (std.mem.eql(u8, m, mode))
             break true;
     } else false;
 }
 
-pub fn strip_mode(mode: ?[]const u8, name: []const u8) ?[]const u8 {
+pub fn stripMode(mode: ?[]const u8, name: []const u8) ?[]const u8 {
     return if (std.mem.findScalar(u8, name, ':')) |sep|
         if (mode != null and !std.mem.eql(u8, mode orelse unreachable, name[0..sep]))
             null
@@ -209,7 +209,7 @@ pub fn strip_mode(mode: ?[]const u8, name: []const u8) ?[]const u8 {
         name;
 }
 
-pub fn is_valid_artifact_name(name: []const u8) bool {
+pub fn isValidArtifactName(name: []const u8) bool {
     return name.len > 0 and
         (std.ascii.isAlphanumeric(name[0]) or name[0] == '@') and
         for (name[1..]) |c| {

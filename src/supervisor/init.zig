@@ -8,7 +8,7 @@ const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const mount = @import("mount.zig");
 
-fn bring_up_loopback() !void {
+fn bringUpLoopback() !void {
     const linux = std.os.linux;
     const sock_rc = linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(sock_rc) != .SUCCESS)
@@ -29,7 +29,7 @@ fn bring_up_loopback() !void {
         return error.LoopbackSetFlagsFailed;
 }
 
-pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
+pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
     const empty_mask = std.os.linux.sigemptyset();
     _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &empty_mask, null);
     _ = std.os.linux.syscall3(.setpriority, 0, 0, comptime @bitCast(@as(isize, -10)));
@@ -42,9 +42,9 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
     defer barena.deinit();
     const balloc = barena.allocator();
 
-    const spec = try task.read_spec(gpa, alloc, io);
+    const spec = try task.readSpec(gpa, alloc, io);
     log(.supervisor_init, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
-    const workspace = task.get_workspace();
+    const workspace = task.getWorkspace();
     const uid = try workspace.uid(alloc, io);
     const username = try alloc.print("weft-{s}", .{workspace.name});
 
@@ -72,11 +72,11 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         if (std.os.linux.errno(std.os.linux.unshare(flags)) != .SUCCESS)
             return error.UnshareFailed;
         if (isolate.net and spec.tune.net.private)
-            try bring_up_loopback();
+            try bringUpLoopback();
         log(.supervisor_init, .debug, "unshared namespaces", .{});
 
         try mount.isolate();
-        try mount.mount_fs("tmpfs", rootfs_path, "tmpfs", "size=16m,mode=0755", true);
+        try mount.mountFs("tmpfs", rootfs_path, "tmpfs", "size=16m,mode=0755", true);
         if (std.os.linux.errno(std.os.linux.chdir(rootfs_path.ptr)) != .SUCCESS)
             return error.ChdirFailed;
 
@@ -219,9 +219,9 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "run/weft/supervisor.sock" });
             try mount.bind(host_sock, "run/weft/supervisor.sock", .{ .read_only = false });
 
-            try mount.mount_fs("proc", "proc", "proc", null, false);
-            try mount.mount_fs("tmpfs", "tmp", "tmpfs", "mode=1777", true);
-            try mount.mount_fs("tmpfs", "dev/shm", "tmpfs", "mode=1777", false);
+            try mount.mountFs("proc", "proc", "proc", null, false);
+            try mount.mountFs("tmpfs", "tmp", "tmpfs", "mode=1777", true);
+            try mount.mountFs("tmpfs", "dev/shm", "tmpfs", "mode=1777", false);
 
             inline for (.{ "null", "zero", "full", "random", "urandom" }) |dev| {
                 try rootfs_dir.writeFile(
@@ -245,7 +245,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                 try rootfs_dir.createDirPath(io, target_in);
                 const host_in = try balloc.printSentinel(
                     paths.artifact,
-                    task.id.w_d(inp),
+                    task.id.wD(inp),
                     0,
                 );
                 try mount.bind(
@@ -274,7 +274,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             for (spec.keep) |k| {
                 defer _ = barena.reset(.retain_capacity);
                 const target_keep = try std.fs.path.joinZ(balloc, &.{ "work", k.@"1" });
-                try domain.create_dir_path_owned(io, rootfs_dir, target_keep, uid);
+                try domain.createDirPathOwned(io, rootfs_dir, target_keep, uid);
                 const host_keep = try balloc.printSentinel(
                     paths.keep,
                     task.id.w_(k.@"0"),
@@ -312,7 +312,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
                     },
                     .tmpfs => {
                         rootfs_dir.createDirPath(io, target) catch {};
-                        try mount.mount_fs(
+                        try mount.mountFs(
                             "tmpfs",
                             target_nul,
                             "tmpfs",
@@ -325,8 +325,8 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         }
 
         log(.supervisor_init, .debug, "sandbox filesystem ready", .{});
-        try mount.lock_read_only(".");
-        try mount.pivot_root(".");
+        try mount.lockReadOnly(".");
+        try mount.pivotRoot(".");
         if (std.os.linux.errno(std.os.linux.chdir("/work")) != .SUCCESS)
             return error.ChdirFailed;
     } else {
@@ -335,7 +335,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         if (isolate.net and spec.tune.net.private) {
             if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWNET)) != .SUCCESS)
                 return error.UnshareFailed;
-            try bring_up_loopback();
+            try bringUpLoopback();
         }
 
         try cwd.createDirPath(io, "/nix");
@@ -362,7 +362,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         try rootfs_dir.createDirPath(io, "in");
         for (spec.inputs) |inp| {
             defer _ = barena.reset(.retain_capacity);
-            const host_in = try balloc.printSentinel(paths.artifact, task.id.w_d(inp), 0);
+            const host_in = try balloc.printSentinel(paths.artifact, task.id.wD(inp), 0);
             const target_in = try balloc.printSentinel("in/{s}", .{inp}, 0);
             const err = std.os.linux.errno(std.os.linux.symlinkat(host_in.ptr, rootfs_dir.handle, target_in.ptr));
             if (err != .SUCCESS and err != .EXIST)
@@ -386,7 +386,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
             const host_keep = try balloc.printSentinel(paths.keep, task.id.w_(k.@"0"), 0);
             const target_keep = try balloc.printSentinel("{s}", .{k.@"1"}, 0);
             if (std.fs.path.dirname(k.@"1")) |p|
-                try domain.create_dir_path_owned(io, cwd_dir, p, uid);
+                try domain.createDirPathOwned(io, cwd_dir, p, uid);
             const err = std.os.linux.errno(std.os.linux.symlinkat(host_keep.ptr, cwd_dir.handle, target_keep.ptr));
             if (err != .SUCCESS and err != .EXIST)
                 return error.SymlinkFailed;
@@ -440,7 +440,7 @@ pub fn do_init(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIn
         try env_map.put("IN", if (isolate.mount) "/in" else try alloc.print("{s}in", .{rootfs_path}));
         try env_map.put("OUT", if (isolate.mount) "/out" else try alloc.print("{s}out", .{rootfs_path}));
         try env_map.put("WEFT_PIPELINE", spec.id.pipeline);
-        try env_map.put("WEFT_DEPLOYMENT", try alloc.dupe(u8, &spec.id.deployment.to_string()));
+        try env_map.put("WEFT_DEPLOYMENT", try alloc.dupe(u8, &spec.id.deployment.toString()));
         try env_map.put("WEFT_SUPERVISOR_SOCK", if (isolate.mount) "/run/weft/supervisor.sock" else host_sock);
 
         const base_path = if (isolate.mount)

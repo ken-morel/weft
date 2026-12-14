@@ -7,7 +7,7 @@ remote: []const u8,
 pipeline: []const u8,
 barrier: bool = false,
 
-pub fn is_valid_name(str: []const u8) bool {
+pub fn isValidName(str: []const u8) bool {
     return str.len > 0 and
         std.ascii.isAlphabetic(str[0]) and
         for (str[1..]) |c| {
@@ -23,7 +23,7 @@ pub fn eq(a: @This(), b: @This()) bool {
         return std.mem.eql(u8, a.remote, b.remote);
 }
 
-pub fn parse_target(name: []const u8, mode: []const u8) !@This() {
+pub fn parseTarget(name: []const u8, mode: []const u8) !@This() {
     var m = mode;
     const mode_sep = std.mem.findScalar(u8, name, ':');
     if (mode_sep) |sep|
@@ -42,7 +42,7 @@ pub fn parse_target(name: []const u8, mode: []const u8) !@This() {
         slice[sep + 1 ..]
     else
         slice;
-    if (!is_valid_name(m) or !is_valid_name(remote) or !is_valid_name(pipeline))
+    if (!isValidName(m) or !isValidName(remote) or !isValidName(pipeline))
         return error.InvalidStep;
     return .{
         .mode = m,

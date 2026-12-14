@@ -10,27 +10,27 @@ const Deployment = @import("Deployment.zig");
 dir: std.Io.Dir,
 env: DotEnv,
 
-pub fn open_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
+pub fn openLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
     return .{
         .dir = dir,
-        .env = try .load_leaky(ara, io, dir),
+        .env = try .loadLeaky(ara, io, dir),
     };
 }
 
-pub fn resolve_deployment_id(self: @This(), io: std.Io, spec: ?[]const u8) !Deployment.Id {
+pub fn resolveDeploymentId(self: @This(), io: std.Io, spec: ?[]const u8) !Deployment.Id {
     return if (spec) |dep_str|
-        self.find_deployment_id(io, dep_str) catch |err| {
+        self.findDeploymentId(io, dep_str) catch |err| {
             log(.resolve_deployment, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
-        try self.latest_deployment_id(io) orelse {
+        try self.latestDeploymentId(io) orelse {
             log(.resolve_deployment, .err, "no deployments found", .{});
             return error.NoDeployments;
         };
 }
 
-pub fn get_config_leaky(self: @This(), ara: std.mem.Allocator, io: std.Io) !Weft {
+pub fn getConfigLeaky(self: @This(), ara: std.mem.Allocator, io: std.Io) !Weft {
     const content = self.dir.readFileAllocOptions(
         io,
         "weft/weft.zon",
@@ -43,17 +43,17 @@ pub fn get_config_leaky(self: @This(), ara: std.mem.Allocator, io: std.Io) !Weft
             return error.ConfigNotFound
         else
             return err;
-    return try zoton.deserialize_leaky(ara, ara, content, Weft);
+    return try zoton.deserializeLeaky(ara, ara, content, Weft);
 }
 
-pub inline fn open_deployments_dir(self: @This(), io: std.Io) !std.Io.Dir {
+pub inline fn openDeploymentsDir(self: @This(), io: std.Io) !std.Io.Dir {
     return self.dir.createDirPathOpen(io, "weft/do", .{ .open_options = .{ .iterate = true } });
 }
-pub fn open_deployment_dir(self: @This(), io: std.Io, deployment: Deployment.Id) !std.Io.Dir {
-    const deployments_dir = try self.open_deployments_dir(io);
+pub fn openDeploymentDir(self: @This(), io: std.Io, deployment: Deployment.Id) !std.Io.Dir {
+    const deployments_dir = try self.openDeploymentsDir(io);
     defer deployments_dir.close(io);
 
-    const deployment_name = deployment.to_string();
+    const deployment_name = deployment.toString();
 
     return try deployments_dir.createDirPathOpen(
         io,
@@ -62,8 +62,8 @@ pub fn open_deployment_dir(self: @This(), io: std.Io, deployment: Deployment.Id)
     );
 }
 
-pub fn artifact_dir_path(self: @This(), gpa: std.mem.Allocator, io: std.Io, deployment_id: Deployment.Id, pipeline: []const u8) ![]const u8 {
-    const deployment_dir = try self.open_deployment_dir(io, deployment_id);
+pub fn artifactDirPath(self: @This(), gpa: std.mem.Allocator, io: std.Io, deployment_id: Deployment.Id, pipeline: []const u8) ![]const u8 {
+    const deployment_dir = try self.openDeploymentDir(io, deployment_id);
     defer deployment_dir.close(io);
 
     const deployment_dir_path = try deployment_dir.realPathFileAlloc(io, ".", gpa);
@@ -74,7 +74,7 @@ pub fn artifact_dir_path(self: @This(), gpa: std.mem.Allocator, io: std.Io, depl
         &.{ deployment_dir_path, pipeline },
     );
 }
-pub fn cache_dir_path(self: @This(), gpa: std.mem.Allocator, io: std.Io, remote: []const u8, cache: ?[]const u8) ![:0]const u8 {
+pub fn cacheDirPath(self: @This(), gpa: std.mem.Allocator, io: std.Io, remote: []const u8, cache: ?[]const u8) ![:0]const u8 {
     const project_path = try self.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(project_path);
 
@@ -92,8 +92,8 @@ pub fn cache_dir_path(self: @This(), gpa: std.mem.Allocator, io: std.Io, remote:
     });
 }
 
-pub fn latest_deployment_id(self: @This(), io: std.Io) !?Deployment.Id {
-    var deployments_dir = self.open_deployments_dir(io) catch |err|
+pub fn latestDeploymentId(self: @This(), io: std.Io) !?Deployment.Id {
+    var deployments_dir = self.openDeploymentsDir(io) catch |err|
         if (err == error.FileNotFound)
             return null
         else
@@ -114,7 +114,7 @@ pub fn latest_deployment_id(self: @This(), io: std.Io) !?Deployment.Id {
     return latest;
 }
 
-pub fn find_deployment_id(self: @This(), io: std.Io, query: []const u8) !Deployment.Id {
+pub fn findDeploymentId(self: @This(), io: std.Io, query: []const u8) !Deployment.Id {
     if (Deployment.Id.parse(query)) |id|
         return id
     else |_| {}
@@ -122,7 +122,7 @@ pub fn find_deployment_id(self: @This(), io: std.Io, query: []const u8) !Deploym
     if (query.len < 2)
         return error.QueryTooShort;
 
-    var deployments_dir = try self.open_deployments_dir(io);
+    var deployments_dir = try self.openDeploymentsDir(io);
     defer deployments_dir.close(io);
 
     var iter = deployments_dir.iterate();
@@ -146,11 +146,11 @@ pub fn find_deployment_id(self: @This(), io: std.Io, query: []const u8) !Deploym
 
     return match orelse unreachable;
 }
-pub fn unique_deployment_id_chars(self: @This(), io: std.Io, dep: Deployment.Id) u8 {
-    var deployments_dir = try self.open_deployments_dir(io);
+pub fn uniqueDeploymentIdChars(self: @This(), io: std.Io, dep: Deployment.Id) u8 {
+    var deployments_dir = try self.openDeploymentsDir(io);
     defer deployments_dir.close(io);
 
-    const dep_str = dep.to_string();
+    const dep_str = dep.toString();
     var pos = 6;
 
     var iter = deployments_dir.iterate();
@@ -165,8 +165,8 @@ pub fn unique_deployment_id_chars(self: @This(), io: std.Io, dep: Deployment.Id)
     return dep_str.len - pos;
 }
 
-pub fn load_deployment_leaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, id: Deployment.Id) !Deployment {
-    var dep_dir = try self.open_deployment_dir(io, id);
+pub fn loadDeploymentLeaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, id: Deployment.Id) !Deployment {
+    var dep_dir = try self.openDeploymentDir(io, id);
     defer dep_dir.close(io);
 
     const content = dep_dir.readFileAllocOptions(io, "deployment.zon", ara, .unlimited, .of(u8), 0) catch |err| {
@@ -176,10 +176,10 @@ pub fn load_deployment_leaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem
             return err;
     };
 
-    return try zoton.deserialize_leaky(gpa, ara, content, Deployment);
+    return try zoton.deserializeLeaky(gpa, ara, content, Deployment);
 }
 
-pub fn locate_script_in_dir(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, name: []const u8) !?[:0]const u8 {
+pub fn locateScriptInDir(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, name: []const u8) !?[:0]const u8 {
     const iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
     defer iter_dir.close(io);
     const script_with_dot = try std.mem.join(gpa, "", &.{ name, "." });
@@ -194,7 +194,7 @@ pub fn locate_script_in_dir(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator,
     } else return null;
 }
 
-pub fn locate_script(self: @This(), gpa: std.mem.Allocator, io: std.Io, name: []const u8) !?[:0]const u8 {
+pub fn locateScript(self: @This(), gpa: std.mem.Allocator, io: std.Io, name: []const u8) !?[:0]const u8 {
     var script_dir = self.dir.openDir(
         io,
         "weft",
@@ -205,5 +205,5 @@ pub fn locate_script(self: @This(), gpa: std.mem.Allocator, io: std.Io, name: []
         else
             err;
     defer script_dir.close(io);
-    return locate_script_in_dir(io, script_dir, gpa, name);
+    return locateScriptInDir(io, script_dir, gpa, name);
 }

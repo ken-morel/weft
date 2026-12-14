@@ -8,12 +8,12 @@ uuid: UUIDv7,
 
 const World = @This();
 
-pub fn argz_parse(gpa: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
+pub fn argzParse(gpa: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
     _ = gpa;
     _ = io;
     return try .parse(str);
 }
-pub fn from_exe_path(path: []const u8) !?@This() {
+pub fn fromExePath(path: []const u8) !?@This() {
     return if (std.mem.startsWith(u8, path, paths.weft_world_exe_prefix))
         .{
             .uuid = try .parse(path[paths.weft_world_exe_prefix.len..]),
@@ -31,11 +31,11 @@ pub fn parse(name: []const u8) !@This() {
 pub fn locate(io: std.Io, gpa: std.mem.Allocator) !?@This() {
     const exe_path = try std.process.executablePathAlloc(io, gpa);
     defer gpa.free(exe_path);
-    return try from_exe_path(exe_path);
+    return try fromExePath(exe_path);
 }
 
 pub inline fn binary(self: @This(), gpa: std.mem.Allocator) ![:0]const u8 {
-    return try gpa.printSentinel(paths.weft_world_exe, .{&self.uuid.to_string()}, 0);
+    return try gpa.printSentinel(paths.weft_world_exe, .{&self.uuid.toString()}, 0);
 }
 
 pub inline fn lock(io: std.Io) !std.Io.File {
@@ -51,7 +51,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
-            const world_id = try task.read_world(gpa, io);
+            const world_id = try task.readWorld(gpa, io);
             if (world.uuid.eql(world_id))
                 break;
         } else {
@@ -72,7 +72,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
     const exe_path = try std.process.executablePathAlloc(io, gpa);
     defer gpa.free(exe_path);
 
-    const bin = try gpa.print(paths.weft_world_exe, .{&world_id.to_string()});
+    const bin = try gpa.print(paths.weft_world_exe, .{&world_id.toString()});
     defer gpa.free(bin);
 
     log(.world_snapshot, .info, "Snapshoting current executable {s} into world {s}", .{ exe_path, bin });
@@ -85,7 +85,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
         .{ .follow_symlinks = true },
     ) catch |err| {
         log(.world_snapshot, .warn, "Could not hard link {s} to {s}({any}). Falling back to a copy...", .{ exe_path, bin, err });
-        try cwd.copyFile( //TODO: Use copyFileAbsolute
+        try cwd.copyFile(
             exe_path,
             .cwd(),
             bin,

@@ -5,7 +5,7 @@ const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const argz = @import("../util/argz.zig");
-const format_bytes = @import("../util/sizes.zig").format_bytes;
+const formatBytes = @import("../util/sizes.zig").formatBytes;
 const wgraph = @import("../util/wgraph.zig");
 const zoto = @import("../util/zoto.zig");
 const Connection = @import("../wire/Connection.zig");
@@ -23,7 +23,7 @@ pub const ResolvedTarget = struct {
     key: []const u8,
 };
 
-pub fn resolve_target_leaky(
+pub fn resolveTargetLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     io: std.Io,
@@ -43,16 +43,16 @@ pub fn resolve_target_leaky(
             null;
 
         const dep_id: Deployment.Id = parsed_dep orelse
-            try proj.resolve_deployment_id(io, deployment_spec);
+            try proj.resolveDeploymentId(io, deployment_spec);
 
-        const maybe_dep: ?Deployment = proj.load_deployment_leaky(gpa, ara, io, dep_id) catch |err|
+        const maybe_dep: ?Deployment = proj.loadDeploymentLeaky(gpa, ara, io, dep_id) catch |err|
             if (err == error.DeploymentNotFound)
                 null
             else
                 return err;
 
         if (maybe_dep) |deployment| {
-            const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, deployment.config, inst, proj);
+            const remotes = try Remote.resolveRemotesLeaky(gpa, ara, io, deployment.config, inst, proj);
 
             const remote_name = if (std.mem.eql(u8, step.remote, "_"))
                 run_entry: for (deployment.running) |run_entry| {
@@ -61,8 +61,8 @@ pub fn resolve_target_leaky(
                 } else art: for (deployment.artifacts) |art| {
                     if (std.mem.eql(u8, art.pipeline, step.pipeline))
                         break :art art.remote;
-                } else if (deployment.config.get_pipeline(step.pipeline)) |pl|
-                    if (deployment.config.select_remote_for(pl, "local")) |r|
+                } else if (deployment.config.getPipeline(step.pipeline)) |pl|
+                    if (deployment.config.selectRemoteFor(pl, "local")) |r|
                         r.name
                     else
                         "local"
@@ -72,7 +72,7 @@ pub fn resolve_target_leaky(
                 step.remote;
 
             const remote: Remote = remote: {
-                if (Step.is_valid_name(remote_name)) {
+                if (Step.isValidName(remote_name)) {
                     for (remotes) |rem|
                         if (std.mem.eql(u8, rem.name, remote_name))
                             break :remote rem;
@@ -81,7 +81,7 @@ pub fn resolve_target_leaky(
                 }
                 break :remote .{
                     .name = remote_name,
-                    .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, proj),
+                    .address = try .resolveLeaky(gpa, ara, io, remote_name, inst, proj),
                     .groups = "",
                 };
             };
@@ -98,15 +98,15 @@ pub fn resolve_target_leaky(
             };
         }
 
-        if (proj.get_config_leaky(ara, io)) |config| {
-            const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, config, inst, proj);
+        if (proj.getConfigLeaky(ara, io)) |config| {
+            const remotes = try Remote.resolveRemotesLeaky(gpa, ara, io, config, inst, proj);
             const remote_name = if (std.mem.eql(u8, step.remote, "_"))
                 "local"
             else
                 step.remote;
 
             const remote: Remote = remote: {
-                if (Step.is_valid_name(remote_name)) {
+                if (Step.isValidName(remote_name)) {
                     for (remotes) |rem|
                         if (std.mem.eql(u8, rem.name, remote_name))
                             break :remote rem;
@@ -115,7 +115,7 @@ pub fn resolve_target_leaky(
                 }
                 break :remote .{
                     .name = remote_name,
-                    .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, proj),
+                    .address = try .resolveLeaky(gpa, ara, io, remote_name, inst, proj),
                     .groups = "",
                 };
             };
@@ -147,8 +147,8 @@ pub fn resolve_target_leaky(
     const remote_name = if (std.mem.eql(u8, step.remote, "_")) "local" else step.remote;
 
     const remote: Remote = remote: {
-        if (Step.is_valid_name(remote_name)) {
-            const remotes = try Remote.resolve_remotes_leaky(gpa, ara, io, null, inst, null);
+        if (Step.isValidName(remote_name)) {
+            const remotes = try Remote.resolveRemotesLeaky(gpa, ara, io, null, inst, null);
             for (remotes) |rem|
                 if (std.mem.eql(u8, rem.name, remote_name))
                     break :remote rem;
@@ -157,7 +157,7 @@ pub fn resolve_target_leaky(
         }
         break :remote .{
             .name = remote_name,
-            .address = try .resolve_leaky(gpa, ara, io, remote_name, inst, null),
+            .address = try .resolveLeaky(gpa, ara, io, remote_name, inst, null),
             .groups = "",
         };
     };
@@ -188,23 +188,23 @@ pub fn spawn(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const config = try project.get_config_leaky(alloc, io);
+    const config = try project.getConfigLeaky(alloc, io);
 
     const dep_id = if (deployment_spec) |dep_str|
-        project.find_deployment_id(io, dep_str) catch |err| {
+        project.findDeploymentId(io, dep_str) catch |err| {
             log(.spawn, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
-        try project.latest_deployment_id(io) orelse {
+        try project.latestDeploymentId(io) orelse {
             log(.spawn, .err, "no deployments found in weft/do", .{});
             return error.NoDeployments;
         };
 
-    var deployment = try project.load_deployment_leaky(gpa, alloc, io, dep_id);
+    var deployment = try project.loadDeploymentLeaky(gpa, alloc, io, dep_id);
     deployment.config = config;
 
-    return try runner.run_task(alloc, io, term, project, inst, &deployment, step, follow, env);
+    return try runner.runTask(alloc, io, term, project, inst, &deployment, step, follow, env);
 }
 
 const TaskMonitorRow = struct {
@@ -267,12 +267,12 @@ pub fn monitor(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const target = try resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+    const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
 
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    var managed = clients.connect_blocking(io, target.remote.address) catch |err| {
+    var managed = clients.connectBlocking(io, target.remote.address) catch |err| {
         log(.task_monitor, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
         return err;
     };
@@ -284,14 +284,14 @@ pub fn monitor(
 
     var footer_lines: u16 = 0;
     defer if (!raw) {
-        term.clear_above(footer_lines);
+        term.clearAbove(footer_lines);
         term.flush() catch {};
     };
 
-    try client.conn.send_object(buffer, proto.Request, .task_poll);
+    try client.conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
-        client.conn.send_object(buffer, proto.task.poll.Req, null) catch {};
-        if (client.conn.recv_object_buf(buffer, proto.R(proto.task.poll.Res))) |res|
+        client.conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
+        if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
             _ = res catch {}
         else |_| {}
     }
@@ -308,13 +308,13 @@ pub fn monitor(
     while (true) {
         defer _ = frame_arena.reset(.retain_capacity);
 
-        try client.conn.send_object(buffer, proto.task.poll.Req, .{
+        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = target.task_id,
             .logs_offset = null,
             .include_limits = samples_count == 0,
         });
 
-        const res = try client.conn.recv_object(frame_arena.allocator(), proto.R(proto.task.poll.Res));
+        const res = try client.conn.recvObject(frame_arena.allocator(), proto.R(proto.task.poll.Res));
         const maybe_item = try res;
         const item = maybe_item orelse return;
 
@@ -341,7 +341,7 @@ pub fn monitor(
             continue;
         }
 
-        term.clear_above(footer_lines);
+        term.clearAbove(footer_lines);
         footer_lines = 0;
 
         const cpu_limit_pct: u16 = if (cached_limits.cpu_quota) |q|
@@ -354,13 +354,13 @@ pub fn monitor(
 
         if (samples_count == 1) banner: {
             if (term.is_tty)
-                term.clear_line();
+                term.clearLine();
             term.styled(.bold, "task: ", .{});
-            term.styled(Term.task_color(target.key), "{s}", .{target.key});
+            term.styled(Term.taskColor(target.key), "{s}", .{target.key});
             term.styled(.dim, "   workspace: ", .{});
             term.print("{s}", .{target.task_id.workspace});
             term.styled(.dim, "   deployment: ", .{});
-            term.println("{s}", .{&target.task_id.deployment.to_string()});
+            term.println("{s}", .{&target.task_id.deployment.toString()});
             break :banner;
         }
 
@@ -402,16 +402,16 @@ pub fn monitor(
             .col_sep = " ",
         };
 
-        if (samples_count == 1 or lines_since_header >= term.header_interval(footer_lines)) {
+        if (samples_count == 1 or lines_since_header >= term.headerInterval(footer_lines)) {
             if (term.is_tty)
-                term.clear_line();
+                term.clearLine();
             try graph.header(io, graph_opts);
             lines_since_header = 0;
         }
 
         if (term.is_tty)
-            term.clear_line();
-        try graph.draw_row(io, graph_opts);
+            term.clearLine();
+        try graph.drawRow(io, graph_opts);
         lines_since_header += 1;
 
         if (term.is_tty) footer: {
@@ -419,7 +419,7 @@ pub fn monitor(
             term.rule(wgraph.Graph(TaskMonitorRow).width(graph_opts));
             lines += 1;
 
-            term.clear_line();
+            term.clearLine();
             term.styled(.dim, "status: ", .{});
             term.print("{s}", .{status_str});
             term.styled(.dim, "   cpu total: ", .{});
@@ -437,11 +437,11 @@ pub fn monitor(
             var mem_max_buf: [32]u8 = undefined;
             var mem_high_buf: [32]u8 = undefined;
             var swp_max_buf: [32]u8 = undefined;
-            const mem_max_str = if (cached_limits.memory_max) |m| format_bytes(&mem_max_buf, m) catch "..." else "max";
-            const mem_high_str = if (cached_limits.memory_high) |m| format_bytes(&mem_high_buf, m) catch "..." else "max";
-            const swp_max_str = if (cached_limits.swap_max) |m| format_bytes(&swp_max_buf, m) catch "..." else "max";
+            const mem_max_str = if (cached_limits.memory_max) |m| formatBytes(&mem_max_buf, m) catch "..." else "max";
+            const mem_high_str = if (cached_limits.memory_high) |m| formatBytes(&mem_high_buf, m) catch "..." else "max";
+            const swp_max_str = if (cached_limits.swap_max) |m| formatBytes(&swp_max_buf, m) catch "..." else "max";
 
-            term.clear_line();
+            term.clearLine();
             term.styled(.dim, "limits: ", .{});
             if (cached_limits.cpu_quota != null)
                 term.print("cpu {d}%", .{cpu_limit_pct})
@@ -459,7 +459,7 @@ pub fn monitor(
             lines += 1;
 
             footer_lines = lines;
-            term.clear_to_end();
+            term.clearToEnd();
             break :footer;
         }
 
@@ -492,26 +492,26 @@ pub fn kill(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const target = try resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+    const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
 
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    const managed = clients.connect_blocking(io, target.remote.address) catch |err| {
+    const managed = clients.connectBlocking(io, target.remote.address) catch |err| {
         log(.kill, .err, "could not reach remote '{s}': {any}", .{ target.remote.name, err });
         return err;
     };
     defer managed.release(io);
 
     var send_buf: [256]u8 = undefined;
-    try managed.inner.conn.send_object(&send_buf, proto.Request, .task_kill);
-    try managed.inner.conn.send_object(&send_buf, proto.task.kill.Req, .{
+    try managed.inner.conn.sendObject(&send_buf, proto.Request, .task_kill);
+    try managed.inner.conn.sendObject(&send_buf, proto.task.kill.Req, .{
         .workspace = target.task_id.workspace,
         .deployment = target.task_id.deployment,
         .pipeline = target.task_id.pipeline,
     });
 
-    const res = managed.inner.conn.recv_object(alloc, proto.R(proto.task.kill.Res)) catch |err| {
+    const res = managed.inner.conn.recvObject(alloc, proto.R(proto.task.kill.Res)) catch |err| {
         log(.kill, .err, "remote failed to kill task: {any}", .{err});
         return err;
     };
@@ -533,7 +533,7 @@ pub fn logs(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const target = try resolve_target_leaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+    const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
 
     var offset: u64 = from;
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
@@ -541,7 +541,7 @@ pub fn logs(
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    var managed = clients.connect_blocking(io, target.remote.address) catch |e| {
+    var managed = clients.connectBlocking(io, target.remote.address) catch |e| {
         log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
         return e;
     };
@@ -557,21 +557,21 @@ pub fn logs(
 
     try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", target.key }));
 
-    try client.conn.send_object(buffer, proto.Request, .task_poll);
+    try client.conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
-        client.conn.send_object(buffer, proto.task.poll.Req, null) catch {};
-        if (client.conn.recv_object_buf(buffer, proto.R(proto.task.poll.Res))) |res|
+        client.conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
+        if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
             _ = res catch {}
         else |_| {}
     }
 
     while (true) : (_ = req_arena.reset(.retain_capacity)) {
-        try client.conn.send_object(buffer, proto.task.poll.Req, .{
+        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = target.task_id,
             .logs_offset = offset,
         });
 
-        const res = client.conn.recv_object(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
+        const res = client.conn.recvObject(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
             log(.follow, .err, "failed to receive poll reply: {any}", .{e});
             return e;
         };

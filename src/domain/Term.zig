@@ -48,14 +48,14 @@ pub fn terminal(self: *@This()) std.Io.Terminal {
     return .{ .writer = self.writer(), .mode = self.mode };
 }
 
-fn color_unlocked(self: *@This(), color: Color) void {
+fn colorUnlocked(self: *@This(), color: Color) void {
     const t = self.terminal();
     if (self.mode == .windows_api)
         t.writer.flush() catch {};
     t.setColor(color) catch {};
 }
 
-fn escape_unlocked(self: *@This(), comptime fmt: []const u8, args: anytype) void {
+fn escapeUnlocked(self: *@This(), comptime fmt: []const u8, args: anytype) void {
     if (self.is_tty)
         self.writer().print(fmt, args) catch {};
 }
@@ -65,51 +65,51 @@ fn escape(self: *@This(), comptime fmt: []const u8, args: anytype) void {
         return;
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    self.escape_unlocked(fmt, args);
+    self.escapeUnlocked(fmt, args);
 }
 
-pub fn set_color(self: *@This(), color: Color) void {
+pub fn setColor(self: *@This(), color: Color) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    self.color_unlocked(color);
+    self.colorUnlocked(color);
 }
 
-pub fn set_reverse(self: *@This(), enable: bool) void {
+pub fn setReverse(self: *@This(), enable: bool) void {
     if (enable)
         self.escape("\x1b[7m", .{})
     else
         self.escape("\x1b[27m", .{});
 }
 
-pub fn clear_line(self: *@This()) void {
+pub fn clearLine(self: *@This()) void {
     self.escape("\x1b[2K\r", .{});
 }
 
-pub fn clear_to_end(self: *@This()) void {
+pub fn clearToEnd(self: *@This()) void {
     self.escape("\x1b[J", .{});
 }
 
-pub fn move_up(self: *@This(), n: u16) void {
+pub fn moveUp(self: *@This(), n: u16) void {
     if (n > 0)
         self.escape("\x1b[{d}A", .{n});
 }
 
-pub fn clear_above(self: *@This(), lines: u16) void {
+pub fn clearAbove(self: *@This(), lines: u16) void {
     if (!self.is_tty or lines == 0)
         return;
-    self.move_up(lines);
-    self.clear_to_end();
+    self.moveUp(lines);
+    self.clearToEnd();
 }
 
-pub fn header_interval(self: *@This(), footer_lines: u16) usize {
-    const rows: usize = self.get_size().rows;
+pub fn headerInterval(self: *@This(), footer_lines: u16) usize {
+    const rows: usize = self.getSize().rows;
     const h = if (rows > 0) rows else 24;
     const eff = if (h > footer_lines + 4) h - footer_lines else h;
     return @max(5, (eff * 2) / 3);
 }
 
 pub fn rule(self: *@This(), max_width: usize) void {
-    const width: usize = @max(@min(@as(usize, self.get_size().cols), max_width), 10);
+    const width: usize = @max(@min(@as(usize, self.getSize().cols), max_width), 10);
     var buf: [512]u8 = undefined;
     const glyph = "─";
     var pos: usize = 0;
@@ -118,8 +118,8 @@ pub fn rule(self: *@This(), max_width: usize) void {
             @memcpy(buf[pos .. pos + glyph.len], glyph);
             pos += glyph.len;
         };
-    self.clear_line();
-    self.styled_ln(.dim, "{s}", .{buf[0..pos]});
+    self.clearLine();
+    self.styledLn(.dim, "{s}", .{buf[0..pos]});
 }
 
 pub fn print(self: *@This(), comptime fmt: []const u8, args: anytype) void {
@@ -136,32 +136,32 @@ pub fn println(self: *@This(), comptime fmt: []const u8, args: anytype) void {
 pub fn styled(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    self.color_unlocked(color);
+    self.colorUnlocked(color);
     self.writer().print(fmt, args) catch {};
-    self.color_unlocked(.reset);
+    self.colorUnlocked(.reset);
     self.flush() catch {};
 }
 
-pub fn styled_ln(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
+pub fn styledLn(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    self.color_unlocked(color);
+    self.colorUnlocked(color);
     self.writer().print(fmt, args) catch {};
-    self.color_unlocked(.reset);
+    self.colorUnlocked(.reset);
     self.writer().writeByte('\n') catch {};
     self.flush() catch {};
 }
 
-pub fn get_size(self: *@This()) Size {
+pub fn getSize(self: *@This()) Size {
     return if (!(self.file.isTty(self.io) catch false))
         default_size
     else if (builtin.os.tag == .windows)
-        windows_size(self.io, self.file)
+        windowsSize(self.io, self.file)
     else
-        posix_size(self.io, self.file);
+        posixSize(self.io, self.file);
 }
 
-fn windows_size(io: std.Io, file: std.Io.File) Size {
+fn windowsSize(io: std.Io, file: std.Io.File) Size {
     var info = std.os.windows.CONSOLE.USER_IO.GET_SCREEN_BUFFER_INFO;
     const status = info.operate(io, file) catch return default_size;
     const window = info.Data.dwWindowSize;
@@ -171,7 +171,7 @@ fn windows_size(io: std.Io, file: std.Io.File) Size {
         default_size;
 }
 
-fn posix_size(io: std.Io, file: std.Io.File) Size {
+fn posixSize(io: std.Io, file: std.Io.File) Size {
     var ws: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
     const res = io.operate(.{ .device_io_control = .{
         .file = file,
@@ -184,13 +184,13 @@ fn posix_size(io: std.Io, file: std.Io.File) Size {
         default_size;
 }
 
-fn timestamp_unlocked(self: *@This()) void {
+fn timestampUnlocked(self: *@This()) void {
     const ts = std.Io.Clock.now(.real, self.io);
     const es: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(0, ts.toSeconds())) };
     const day = es.getDaySeconds();
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
-    self.color_unlocked(.dim);
+    self.colorUnlocked(.dim);
     self.writer().print("{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} ", .{
         yd.year,
         @backingInt(md.month),
@@ -199,7 +199,7 @@ fn timestamp_unlocked(self: *@This()) void {
         day.getMinutesIntoHour(),
         day.getSecondsIntoMinute(),
     }) catch {};
-    self.color_unlocked(.reset);
+    self.colorUnlocked(.reset);
 }
 
 fn tagged(
@@ -212,17 +212,17 @@ fn tagged(
 ) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    self.escape_unlocked("\x1b[2K\r", .{});
+    self.escapeUnlocked("\x1b[2K\r", .{});
     if (timestamp)
-        self.timestamp_unlocked();
-    self.color_unlocked(tag_color);
+        self.timestampUnlocked();
+    self.colorUnlocked(tag_color);
     self.writer().writeAll(tag_text) catch {};
-    self.color_unlocked(.reset);
+    self.colorUnlocked(.reset);
     self.writer().print(fmt ++ "\n", args) catch {};
     self.flush() catch {};
 }
 
-pub fn write_event(self: *@This(), tag_color: Color, tag_text: []const u8, comptime fmt: []const u8, args: anytype) void {
+pub fn writeEvent(self: *@This(), tag_color: Color, tag_text: []const u8, comptime fmt: []const u8, args: anytype) void {
     self.tagged(false, tag_color, tag_text, fmt, args);
 }
 
@@ -242,24 +242,24 @@ const task_palette = [_]Color{
     .bright_green,
 };
 
-pub fn task_color(name: []const u8) Color {
+pub fn taskColor(name: []const u8) Color {
     var idx: u8 = 0x55;
     for (name) |c|
         idx *%= c;
     return task_palette[idx % task_palette.len];
 }
 
-fn task_log_unlocked(self: *@This(), color: Color, prefix: []const u8, line: []const u8, width: usize) !void {
+fn taskLogUnlocked(self: *@This(), color: Color, prefix: []const u8, line: []const u8, width: usize) !void {
     const w = self.writer();
     const separator = " │ ";
     const gutter = prefix.len + 3;
     const line_width = if (width > gutter + 10) width - gutter else 10;
 
-    self.escape_unlocked("\x1b[2K\r", .{});
-    self.color_unlocked(color);
+    self.escapeUnlocked("\x1b[2K\r", .{});
+    self.colorUnlocked(color);
     try w.writeAll(prefix);
     try w.writeAll(separator);
-    self.color_unlocked(.reset);
+    self.colorUnlocked(.reset);
 
     var rest = line;
     while (true) {
@@ -274,15 +274,15 @@ fn task_log_unlocked(self: *@This(), color: Color, prefix: []const u8, line: []c
     }
 }
 
-pub fn print_logs(self: *@This(), task: []const u8, content: []const u8) !void {
-    const color = task_color(task);
-    const width = self.get_size().cols;
+pub fn printLogs(self: *@This(), task: []const u8, content: []const u8) !void {
+    const color = taskColor(task);
+    const width = self.getSize().cols;
 
     try self.mutex.lock(self.io);
     defer self.mutex.unlock(self.io);
 
     var lines = std.mem.splitScalar(u8, std.mem.trim(u8, content, "\r\n"), '\n');
     while (lines.next()) |line|
-        try self.task_log_unlocked(color, task, std.mem.trimEnd(u8, line, "\r"), width);
+        try self.taskLogUnlocked(color, task, std.mem.trimEnd(u8, line, "\r"), width);
     try self.flush();
 }

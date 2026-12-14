@@ -17,7 +17,7 @@ const World = @import("../daemon/World.zig");
 const default_max_pids = 256;
 const max_freeze_depth = 64;
 
-fn handle_siblings(
+fn handleSiblings(
     gpa: std.mem.Allocator,
     io: std.Io,
     task: *const Task,
@@ -32,8 +32,8 @@ fn handle_siblings(
 
     var waited: u32 = 0;
     while (waited < do_sibling.wait) : (waited += do_sibling.poll) {
-        const sibling = try first_active_sibling(gpa, io, task) orelse break;
-        const sibling_cgroup_name = try sibling.cgroup_name(gpa);
+        const sibling = try firstActiveSibling(gpa, io, task) orelse break;
+        const sibling_cgroup_name = try sibling.cgroupName(gpa);
         defer gpa.free(sibling_cgroup_name);
         log(.supervisor_supervise, .warn, "waiting {d}s for active sibling {s}...", .{ do_sibling.wait - waited, sibling_cgroup_name });
         try std.Io.sleep(io, .fromSeconds(do_sibling.poll), .awake);
@@ -49,18 +49,18 @@ fn handle_siblings(
             var tasks = try Task.iterate(io);
             defer tasks.deinit(io);
             while (try tasks.next(io)) |sibling|
-                if (task.is_sibling(sibling) and try sibling.is_active(gpa, io)) {
-                    const name = try sibling.cgroup_name(gpa);
+                if (task.isSibling(sibling) and try sibling.isActive(gpa, io)) {
+                    const name = try sibling.cgroupName(gpa);
                     defer gpa.free(name);
                     log(.supervisor_supervise, .info, "killing active sibling {s}", .{name});
                     try sibling.kill(gpa, io);
                 };
         },
-        .fail => if (try first_active_sibling(gpa, io, task)) |_| {
+        .fail => if (try firstActiveSibling(gpa, io, task)) |_| {
             log(.supervisor_supervise, .err, "sibling is still active after timeout; failing task", .{});
             return error.SiblingRunning;
         },
-        .skip => if (try first_active_sibling(gpa, io, task)) |_| {
+        .skip => if (try firstActiveSibling(gpa, io, task)) |_| {
             log(.supervisor_supervise, .info, "sibling is active; skipping task", .{});
             return true;
         },
@@ -68,15 +68,15 @@ fn handle_siblings(
     return false;
 }
 
-fn first_active_sibling(gpa: std.mem.Allocator, io: std.Io, task: *const Task) !?Task {
+fn firstActiveSibling(gpa: std.mem.Allocator, io: std.Io, task: *const Task) !?Task {
     var tasks = try Task.iterate(io);
     defer tasks.deinit(io);
     return while (try tasks.next(io)) |sibling| {
-        if (task.is_sibling(sibling) and try sibling.is_active(gpa, io))
+        if (task.isSibling(sibling) and try sibling.isActive(gpa, io))
             break sibling;
     } else null;
 }
-fn freeze_dir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
+fn freezeDir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
     if (depth > max_freeze_depth) {
         log(.supervisor_freeze_dir, .err, "Artifact directory too nested to freeze. Limit={d}", .{max_freeze_depth});
         return error.FreezeTooDeep;
@@ -94,7 +94,7 @@ fn freeze_dir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
         if (entry.kind == .directory) {
             var sub = try dir.openDir(io, entry.name, .{ .iterate = true });
             defer sub.close(io);
-            try freeze_dir(io, sub, depth + 1);
+            try freezeDir(io, sub, depth + 1);
         } else if (entry.kind == .file) {
             var f = try dir.openFile(io, entry.name, .{});
             defer f.close(io);
@@ -104,7 +104,7 @@ fn freeze_dir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
     }
 }
 
-fn harvest_outputs(
+fn harvestOutputs(
     gpa: std.mem.Allocator,
     io: std.Io,
     cwd: std.Io.Dir,
@@ -124,10 +124,10 @@ fn harvest_outputs(
         {
             var staged = try cwd.openDir(io, out_sub, .{ .iterate = true });
             defer staged.close(io);
-            try freeze_dir(io, staged, 0);
+            try freezeDir(io, staged, 0);
         }
 
-        const artifact_path = try balloc.print(paths.artifact, task.id.w_d(output));
+        const artifact_path = try balloc.print(paths.artifact, task.id.wD(output));
 
         cwd.deleteTree(
             io,
@@ -143,7 +143,7 @@ fn harvest_outputs(
     }
 }
 
-pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
+pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 10);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -154,7 +154,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     const balloc = barena.allocator();
 
     const cwd: std.Io.Dir = .cwd();
-    errdefer task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
+    errdefer task.writeStatus(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
 
     const run_dir_path = try alloc.print(paths.task_run, task.id.wpd());
     const run_root_path = try alloc.print(paths.task_run_root, task.id.wpd());
@@ -184,32 +184,32 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
 
     const world: World = try World.locate(io, gpa) orelse return error.InWhilchWorldAmI;
 
-    const cgroup_name = try task.cgroup_name(gpa);
+    const cgroup_name = try task.cgroupName(gpa);
     defer gpa.free(cgroup_name);
     log(.supervisor_supervise, .info, "supervising task {s} in world {d}", .{ cgroup_name, world.uuid });
 
     const sig_fd: EventFd = try .signal(&.{ .TERM, .TSTP, .CONT }, .{});
     defer sig_fd.deinit();
 
-    const spec = try task.read_spec(gpa, alloc, io);
-    try task.write_status(gpa, io, .preparing);
-    try task.write_world(gpa, io, world.uuid);
+    const spec = try task.readSpec(gpa, alloc, io);
+    try task.writeStatus(gpa, io, .preparing);
+    try task.writeWorld(gpa, io, world.uuid);
 
     ensure_dirs: {
         try cwd.createDirPath(io, run_root_path);
         try cwd.createDirPath(io, run_dir_path);
         try cwd.createDirPath(io, scratch_path);
-        try task.create_active_link(gpa, io);
+        try task.createActiveLink(gpa, io);
         break :ensure_dirs;
     }
     defer {
         cwd.deleteTree(io, run_dir_path) catch {};
         cwd.deleteTree(io, scratch_path) catch {};
-        task.delete_active_link(gpa, io);
+        task.deleteActiveLink(gpa, io);
     }
     write_pid: {
         defer _ = barena.reset(.free_all);
-        try domain.write_file_atomic(
+        try domain.writeFileAtomic(
             io,
             cwd,
             try balloc.print(paths.task_run_pid, task.id.wpd()),
@@ -240,7 +240,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), sem: *std.Io.Semaphore) !void {
                     defer ev.notify(1) catch {};
                     log(.supervisor_supervise, .debug, "installing nix package {s}", .{p});
-                    nix.install_package(
+                    nix.installPackage(
                         g,
                         i,
                         c,
@@ -263,16 +263,16 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         var done: u64 = 0;
         while (done < spec.pkgs.len) {
             const ready = try EventFd.poll(2, .{ done_ev, sig_fd }, null);
-            if (ready.is_readable(1))
-                while (sig_fd.read_signal()) |sig|
+            if (ready.isReadable(1))
+                while (sig_fd.readSignal()) |sig|
                     if (sig == .TERM) {
                         log(.supervisor_supervise, .warn, "task killed while fetching nix packages", .{});
                         group.cancel(io);
-                        try task.write_status(gpa, io, .killed);
+                        try task.writeStatus(gpa, io, .killed);
                         return;
                     };
-            if (ready.is_readable(0))
-                done += done_ev.read_count() orelse 0;
+            if (ready.isReadable(0))
+                done += done_ev.readCount() orelse 0;
         }
 
         try group.await(io);
@@ -287,7 +287,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         for (spec.outputs) |output| {
             defer _ = barena.reset(.free_all);
 
-            const artifact_path = try balloc.print(paths.artifact, task.id.w_d(output));
+            const artifact_path = try balloc.print(paths.artifact, task.id.wD(output));
 
             cwd.deleteTree(
                 io,
@@ -297,13 +297,13 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                     return e;
             try cwd.createDirPath(io, artifact_path);
         }
-        try task.write_status(gpa, io, .done);
+        try task.writeStatus(gpa, io, .done);
         return;
     }
 
     log(.supervisor_supervise, .debug, "task directories and active link ready", .{});
 
-    const workspace = task.get_workspace();
+    const workspace = task.getWorkspace();
     const uid = try workspace.uid(gpa, io);
 
     prepare_files: {
@@ -332,15 +332,15 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
     log(.supervisor_supervise, .debug, "prepared home/cwd/outputs/keep directories", .{});
 
     const skip = if (spec.service == null or (spec.service orelse unreachable).siblings == .start)
-        try handle_siblings(gpa, io, &task, spec.sibling)
+        try handleSiblings(gpa, io, &task, spec.sibling)
     else
         false;
     var harvested = false;
 
-    while (sig_fd.read_signal()) |sig|
+    while (sig_fd.readSignal()) |sig|
         if (sig == .TERM) {
             log(.supervisor_supervise, .info, "task killed before spawn", .{});
-            try task.write_status(gpa, io, .killed);
+            try task.writeStatus(gpa, io, .killed);
             return;
         };
 
@@ -361,16 +361,16 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
 
             const tune = &spec.tune;
             if ((tune.cpu.quota orelse tune.cpu.max) != null)
-                try cgroup.cpu_max_set(gpa, io, tune.cpu.quota, tune.cpu.max);
+                try cgroup.cpuMaxSet(gpa, io, tune.cpu.quota, tune.cpu.max);
             if (tune.io.io_weight) |w|
-                try cgroup.io_weight_set(gpa, io, w);
+                try cgroup.ioWeightSet(gpa, io, w);
             if (tune.mem.max) |r|
-                try cgroup.memory_max_set(gpa, io, r);
+                try cgroup.memoryMaxSet(gpa, io, r);
             if (tune.mem.high) |r|
-                try cgroup.memory_high_set(gpa, io, r);
+                try cgroup.memoryHighSet(gpa, io, r);
             if (tune.mem.swap.max) |s|
-                try cgroup.memory_swap_max_set(gpa, io, s);
-            try cgroup.pids_max_set(gpa, io, tune.io.pids_max orelse default_max_pids);
+                try cgroup.memorySwapMaxSet(gpa, io, s);
+            try cgroup.pidsMaxSet(gpa, io, tune.io.pids_max orelse default_max_pids);
             log(.supervisor_supervise, .debug, "cgroup configured", .{});
             break :cg cgroup;
         } else null;
@@ -393,7 +393,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
         _ = std.os.linux.fchmodat(std.os.linux.AT.FDCWD, sock_path.ptr, 0o600);
 
         const isolate_arg = try alloc.print("{d}", .{@backingInt(isolate)});
-        var depl_buf = task.id.deployment.to_string();
+        var depl_buf = task.id.deployment.toString();
         const child = try std.process.spawn(io, .{
             .argv = &.{
                 "/proc/self/exe",
@@ -414,11 +414,11 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
 
         const pid_fd: EventFd = try .pid(child_pid, .{});
         defer pid_fd.deinit();
-        const sock_ev: EventFd = .from_fd(sock_srv.socket.handle);
+        const sock_ev: EventFd = .fromFd(sock_srv.socket.handle);
 
         log(.supervisor_supervise, .debug, "task running in sandbox (pid {d})", .{child_pid});
 
-        try task.write_status(gpa, io, .running);
+        try task.writeStatus(gpa, io, .running);
 
         const deadline_ns: ?i96 = if (spec.timeout) |secs|
             std.Io.Clock.now(.awake, io).nanoseconds + @as(i96, secs) * std.time.ns_per_s
@@ -460,7 +460,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                     continue;
 
                 var enter_serving = false;
-                if (ready.timed_out()) {
+                if (ready.timedOut()) {
                     const poll_now = std.Io.Clock.now(.awake, io).nanoseconds;
                     if (deadline_ns != null and !timed_out and poll_now >= (deadline_ns orelse unreachable)) {
                         log(.supervisor_supervise, .err, "task timed out after {d}s, terminating", .{spec.timeout orelse 0});
@@ -492,8 +492,8 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                     }
                 }
 
-                if (ready.is_readable(1))
-                    while (sig_fd.read_signal()) |sig| switch (sig) {
+                if (ready.isReadable(1))
+                    while (sig_fd.readSignal()) |sig| switch (sig) {
                         .TERM => {
                             log(.supervisor_supervise, .info, "received kill signal, terminating task", .{});
                             killed = true;
@@ -508,32 +508,32 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         .TSTP => {
                             log(.supervisor_supervise, .info, "received freeze signal, freezing task", .{});
                             if (cgroup_mut) |*cgroup|
-                                cgroup.frozen_set(gpa, io, true) catch |err|
+                                cgroup.frozenSet(gpa, io, true) catch |err|
                                     log(.supervisor_supervise, .warn, "failed to freeze cgroup: {s}", .{@errorName(err)})
                             else {
                                 _ = std.os.linux.kill(-child_pid, .STOP);
                                 _ = std.os.linux.kill(child_pid, .STOP);
                             }
-                            task.write_status(gpa, io, .frozen) catch |err|
+                            task.writeStatus(gpa, io, .frozen) catch |err|
                                 log(.supervisor_supervise, .warn, "failed to write frozen status: {s}", .{@errorName(err)});
                         },
                         .CONT => {
                             log(.supervisor_supervise, .info, "received unfreeze signal, unfreezing task", .{});
                             if (cgroup_mut) |*cgroup|
-                                cgroup.frozen_set(gpa, io, false) catch |err|
+                                cgroup.frozenSet(gpa, io, false) catch |err|
                                     log(.supervisor_supervise, .warn, "failed to unfreeze cgroup: {s}", .{@errorName(err)})
                             else {
                                 _ = std.os.linux.kill(-child_pid, .CONT);
                                 _ = std.os.linux.kill(child_pid, .CONT);
                             }
                             const resume_status: Task.Status = if (serving) .serving else .running;
-                            task.write_status(gpa, io, resume_status) catch |err|
+                            task.writeStatus(gpa, io, resume_status) catch |err|
                                 log(.supervisor_supervise, .warn, "failed to write resumed status: {s}", .{@errorName(err)});
                         },
                         else => {},
                     };
 
-                if (ready.is_readable(2)) {
+                if (ready.isReadable(2)) {
                     if (sock_srv.accept(io)) |accepted| {
                         var conn = accepted;
                         defer conn.close(io);
@@ -561,7 +561,7 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                 if (enter_serving and !serving and !killed and !timed_out) {
                     const svc = spec.service orelse unreachable;
                     if (svc.siblings == .ready) {
-                        const do_skip = handle_siblings(gpa, io, &task, spec.sibling) catch |err| {
+                        const do_skip = handleSiblings(gpa, io, &task, spec.sibling) catch |err| {
                             if (cgroup_mut) |*cgroup|
                                 cgroup.kill(gpa, io) catch {}
                             else {
@@ -582,17 +582,17 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
                         }
                     }
                     if (!harvested) {
-                        harvest_outputs(gpa, io, cwd, task, spec.outputs) catch |err|
+                        harvestOutputs(gpa, io, cwd, task, spec.outputs) catch |err|
                             log(.supervisor_supervise, .warn, "failed to harvest service outputs: {s}", .{@errorName(err)});
                         harvested = true;
                     }
                     serving = true;
                     log(.supervisor_supervise, .info, "service ready, transitioning to serving", .{});
-                    task.write_status(gpa, io, .serving) catch |err|
+                    task.writeStatus(gpa, io, .serving) catch |err|
                         log(.supervisor_supervise, .warn, "failed to write serving status: {s}", .{@errorName(err)});
                 }
 
-                if (ready.is_ready(0)) {
+                if (ready.isReady(0)) {
                     const res = std.os.linux.waitpid(child_pid, @ptrCast(&child_status), 0);
                     if (std.os.linux.errno(res) == .INTR)
                         continue;
@@ -623,34 +623,34 @@ pub fn do_supervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Dae
             };
             if (skipped_at_ready) {
                 log(.supervisor_supervise, .info, "task skipped", .{});
-                try task.write_status(gpa, io, .skipped);
+                try task.writeStatus(gpa, io, .skipped);
             } else if (killed) {
                 log(.supervisor_supervise, .info, "task killed", .{});
-                try task.write_status(gpa, io, .killed);
+                try task.writeStatus(gpa, io, .killed);
             } else if (timed_out) {
-                try task.write_status(gpa, io, .{
+                try task.writeStatus(gpa, io, .{
                     .failed = error.TaskTimedOut,
                 });
             } else switch (term) {
                 .exited => |code| if (code != 0)
-                    try task.write_status(gpa, io, .{ .failed = code })
+                    try task.writeStatus(gpa, io, .{ .failed = code })
                 else
                     break :handle_killed,
-                .signal => |sig| try task.write_status(gpa, io, .{ .failed = 128 + @as(u16, @truncate(@backingInt(sig))) }),
-                .stopped, .unknown => try task.write_status(gpa, io, .{ .failed = error.TaskSpawnFailed }),
+                .signal => |sig| try task.writeStatus(gpa, io, .{ .failed = 128 + @as(u16, @truncate(@backingInt(sig))) }),
+                .stopped, .unknown => try task.writeStatus(gpa, io, .{ .failed = error.TaskSpawnFailed }),
             }
             return;
         }
     }
     if (!harvested) {
-        try task.write_status(gpa, io, .harvesting);
-        try harvest_outputs(gpa, io, cwd, task, spec.outputs);
+        try task.writeStatus(gpa, io, .harvesting);
+        try harvestOutputs(gpa, io, cwd, task, spec.outputs);
     }
 
     if (skip)
-        try task.write_status(gpa, io, .skipped)
+        try task.writeStatus(gpa, io, .skipped)
     else
-        try task.write_status(gpa, io, .done);
+        try task.writeStatus(gpa, io, .done);
 
     log(.supervisor_supervise, .info, "task completed and outputs harvested", .{});
 }

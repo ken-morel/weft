@@ -28,11 +28,11 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
 
     const io = daemon.io;
 
-    while (try conn.recv_object(balloc, proto.task.poll.Req)) |req| {
+    while (try conn.recvObject(balloc, proto.task.poll.Req)) |req| {
         defer _ = barena.reset(.free_all);
 
         const id = req.task;
-        if (!domain.is_valid_name(id.workspace, true) or !domain.is_valid_name(id.pipeline, false))
+        if (!domain.isValidName(id.workspace, true) or !domain.isValidName(id.pipeline, false))
             return error.InvalidName;
 
         const perms = perms: {
@@ -52,9 +52,9 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
 
         const task: Task = .{ .id = id };
 
-        const status = task.read_status(gpa, io) catch |err|
+        const status = task.readStatus(gpa, io) catch |err|
             if (err == error.FileNotFound) {
-                try conn.send_object(
+                try conn.sendObject(
                     response_buf,
                     proto.R(proto.task.poll.Res),
                     .{
@@ -104,7 +104,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
         const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
 
-        try conn.send_object(response_buf, proto.R(proto.task.poll.Res), .{
+        try conn.sendObject(response_buf, proto.R(proto.task.poll.Res), .{
             .task = req.task,
             .logs = logs,
             .status = status,
@@ -121,8 +121,8 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const req = try conn.recv_object(alloc, proto.task.kill.Req);
-    if (!domain.is_valid_name(req.workspace, true) or !domain.is_valid_name(req.pipeline, false))
+    const req = try conn.recvObject(alloc, proto.task.kill.Req);
+    if (!domain.isValidName(req.workspace, true) or !domain.isValidName(req.pipeline, false))
         return error.InvalidName;
     const can_kill = can: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
@@ -142,11 +142,11 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     return .{};
 }
 
-fn _cmp_deployment_gt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
+fn _cmpDeploymentGt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
     return a.gt(b);
 }
 
-fn collect_active_deployments(
+fn collectActiveDeployments(
     gpa: std.mem.Allocator,
     alloc: std.mem.Allocator,
     io: std.Io,
@@ -161,14 +161,14 @@ fn collect_active_deployments(
     while (tasks.next(io) catch null) |t| {
         if (!std.mem.eql(u8, t.id.workspace, workspace))
             continue;
-        if (!(t.is_active(gpa, io) catch false))
+        if (!(t.isActive(gpa, io) catch false))
             continue;
         active_deps.append(alloc, t.id.deployment) catch continue;
     }
     return active_deps.items;
 }
 
-fn prune_artifact(
+fn pruneArtifact(
     gpa: std.mem.Allocator,
     alloc: std.mem.Allocator,
     io: std.Io,
@@ -201,7 +201,7 @@ fn prune_artifact(
         try ids.append(alloc, dep_id);
     }
 
-    std.mem.sort(Deployment.Id, ids.items, {}, _cmp_deployment_gt);
+    std.mem.sort(Deployment.Id, ids.items, {}, _cmpDeploymentGt);
 
     if (ids.items.len > keep_artifacts)
         for (ids.items[keep_artifacts..]) |old_id| {
@@ -212,14 +212,14 @@ fn prune_artifact(
             if (is_active)
                 continue;
 
-            const name = old_id.to_string();
+            const name = old_id.toString();
             log(.task_retention, .debug, "pruning old artifact dir {s}{s}", .{ parent_path, &name });
             parent_dir.deleteTree(io, &name) catch |err|
                 log(.task_retention, .warn, "failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
         };
 }
 
-fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention: DaemonInstall.Retention) !void {
+fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention: DaemonInstall.Retention) !void {
     const cwd: std.Io.Dir = .cwd();
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -258,7 +258,7 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retentio
             try ids.append(alloc, dep_id);
         }
 
-        std.mem.sort(Deployment.Id, ids.items, {}, _cmp_deployment_gt);
+        std.mem.sort(Deployment.Id, ids.items, {}, _cmpDeploymentGt);
 
         if (ids.items.len > keep_count)
             for (ids.items[keep_count..]) |old_id| {
@@ -267,25 +267,25 @@ fn apply_retention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retentio
                     .pipeline = spec.id.pipeline,
                     .deployment = old_id,
                 } };
-                if (try old_task.is_active(gpa, io))
+                if (try old_task.isActive(gpa, io))
                     continue;
 
-                const name = old_id.to_string();
+                const name = old_id.toString();
                 log(.task_retention, .debug, "pruning old task dir {s}{s}", .{ task_dir_path, &name });
                 parent_dir.deleteTree(io, &name) catch |err|
                     log(.task_retention, .warn, "failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
-                old_task.delete_active_link(gpa, io);
+                old_task.deleteActiveLink(gpa, io);
             };
     }
 
     const keep_artifacts: usize = retention.artifacts -| 1;
-    const active_deps = collect_active_deployments(gpa, alloc, io, cwd, spec.id.workspace);
+    const active_deps = collectActiveDeployments(gpa, alloc, io, cwd, spec.id.workspace);
 
     for (spec.outputs) |output|
-        try prune_artifact(gpa, alloc, io, cwd, spec.id.workspace, output, spec.id.deployment, keep_artifacts, active_deps);
+        try pruneArtifact(gpa, alloc, io, cwd, spec.id.workspace, output, spec.id.deployment, keep_artifacts, active_deps);
 
     for (spec.inputs) |input|
-        try prune_artifact(gpa, alloc, io, cwd, spec.id.workspace, input, spec.id.deployment, keep_artifacts, active_deps);
+        try pruneArtifact(gpa, alloc, io, cwd, spec.id.workspace, input, spec.id.deployment, keep_artifacts, active_deps);
 }
 
 pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {
@@ -294,9 +294,9 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const spec = (try conn.recv_object(alloc, proto.task.spawn.Req)).spec;
+    const spec = (try conn.recvObject(alloc, proto.task.spawn.Req)).spec;
 
-    Workspace.validate_workspace_name(spec.id.workspace) catch return error.InvalidName;
+    Workspace.validateWorkspaceName(spec.id.workspace) catch return error.InvalidName;
     const auth = auth: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
         defer daemon.clients.release(daemon.io);
@@ -313,30 +313,30 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
         return error.Unauthorized;
     if (spec.restartable and !auth.perms.has(.task_restart))
         return error.Unauthorized;
-    if (!domain.is_valid_name(spec.id.pipeline, false))
+    if (!domain.isValidName(spec.id.pipeline, false))
         return error.InvalidName;
     for (spec.inputs) |inp|
-        if (!domain.is_valid_name(inp, true))
+        if (!domain.isValidName(inp, true))
             return error.InvalidName;
     for (spec.outputs) |out|
-        if (!domain.is_valid_name(out, false))
+        if (!domain.isValidName(out, false))
             return error.InvalidName;
     for (spec.keep) |k| {
-        if (!domain.is_valid_name(k.@"0", false))
+        if (!domain.isValidName(k.@"0", false))
             return error.InvalidName;
-        if (!domain.is_safe_rel_path(k.@"1"))
+        if (!domain.isSafeRelPath(k.@"1"))
             return error.InvalidPath;
     }
     for (spec.tune.io.mount) |m| {
-        if (!domain.is_safe_rel_path(m.@"0"))
+        if (!domain.isSafeRelPath(m.@"0"))
             return error.InvalidPath;
         if (m.@"1" != .tmpfs) {
             if (std.fs.path.isAbsolute(m.@"2")) {
-                if (!domain.is_safe_abs_path(m.@"2"))
+                if (!domain.isSafeAbsPath(m.@"2"))
                     return error.InvalidPath;
                 if (!auth.host_mount)
                     return error.Unauthorized;
-            } else if (!domain.is_safe_rel_path(m.@"2"))
+            } else if (!domain.isSafeRelPath(m.@"2"))
                 return error.InvalidPath;
         }
     }
@@ -345,7 +345,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     log(.handle_task_spawn, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
 
-    try apply_retention(gpa, daemon.io, spec, daemon.config.retention);
+    try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
 
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);
@@ -360,13 +360,13 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     defer gpa.free(log_path);
     std.Io.Dir.cwd().deleteFile(daemon.io, log_path) catch {};
 
-    try task.write_spec(gpa, daemon.io, spec);
+    try task.writeSpec(gpa, daemon.io, spec);
 
-    try supervisor.spawn_supervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.world);
+    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.world);
 
     var timeout: i16 = 60;
     return while (timeout >= 0) : (timeout -= 1)
-        if (task.read_status(gpa, daemon.io)) |_|
+        if (task.readStatus(gpa, daemon.io)) |_|
             break .{}
         else |e| if (e == error.Canceled)
             break e

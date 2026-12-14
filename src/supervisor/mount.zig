@@ -58,7 +58,7 @@ pub fn isolate() !void {
         return error.MountFailed;
 }
 
-pub fn mount_fs(src: [:0]const u8, target: [:0]const u8, fstype: [:0]const u8, options: ?[:0]const u8, allow_exec: bool) !void {
+pub fn mountFs(src: [:0]const u8, target: [:0]const u8, fstype: [:0]const u8, options: ?[:0]const u8, allow_exec: bool) !void {
     const rc = linux.mount(
         src.ptr,
         target.ptr,
@@ -122,7 +122,7 @@ pub fn bind(source: [:0]const u8, target: [:0]const u8, opts: BindOpts) !void {
         return error.MoveMountFailed;
 }
 
-pub fn lock_read_only(target_mount_path: [:0]const u8) !void {
+pub fn lockReadOnly(target_mount_path: [:0]const u8) !void {
     var attr: MountAttr = .{
         .attr_set = .{
             .read_only = true,
@@ -143,7 +143,7 @@ pub fn lock_read_only(target_mount_path: [:0]const u8) !void {
         return error.LockReadOnlyFailed;
 }
 
-pub fn pivot_root(new_root: [:0]const u8) !void {
+pub fn pivotRoot(new_root: [:0]const u8) !void {
     if (linux.errno(linux.chdir(new_root.ptr)) != .SUCCESS)
         return error.ChdirFailed;
 

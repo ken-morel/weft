@@ -12,7 +12,7 @@ root: std.Io.Dir,
 walker: ?std.Io.Dir.Walker = null,
 handle: ?std.Io.File = null,
 
-pub fn packer_take(gpa: std.mem.Allocator, dir: std.Io.Dir) !@This() {
+pub fn packerTake(gpa: std.mem.Allocator, dir: std.Io.Dir) !@This() {
     return .{
         .root = dir,
         .walker = try dir.walk(gpa),

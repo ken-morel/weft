@@ -14,7 +14,7 @@ const paths = @import("../domain/paths.zig");
 seed: [seed_length]u8,
 key_pair: Ed25519.KeyPair,
 
-pub fn from_seed(seed: [seed_length]u8) !@This() {
+pub fn fromSeed(seed: [seed_length]u8) !@This() {
     const key_pair = try Ed25519.KeyPair.generateDeterministic(seed);
     return .{
         .seed = seed,
@@ -24,13 +24,13 @@ pub fn from_seed(seed: [seed_length]u8) !@This() {
 pub fn generate(io: std.Io) !@This() {
     var seed: [seed_length]u8 = undefined;
     try io.randomSecure(&seed);
-    return from_seed(seed);
+    return fromSeed(seed);
 }
 
-pub fn public_key(self: @This()) [public_length]u8 {
+pub fn publicKey(self: @This()) [public_length]u8 {
     return self.key_pair.public_key.toBytes();
 }
-pub fn private_key(self: @This()) [private_length]u8 {
+pub fn privateKey(self: @This()) [private_length]u8 {
     return self.key_pair.secret_key.toBytes();
 }
 
@@ -57,7 +57,7 @@ pub fn read(io: std.Io, dir: std.Io.Dir, filename: []const u8, allow_insecure: b
 
     var seed: [seed_length]u8 = undefined;
     _ = try file.readPositionalAll(io, &seed, 0);
-    return from_seed(seed);
+    return fromSeed(seed);
 }
 
 pub fn create(io: std.Io, dir: std.Io.Dir, filename: []const u8) !@This() {

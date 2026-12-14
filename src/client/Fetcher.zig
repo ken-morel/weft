@@ -50,8 +50,8 @@ pub fn deinit(self: *@This(), io: std.Io) void {
     self.pulling.deinit(self.gpa);
 }
 
-pub fn has_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !bool {
-    const managed_client = try self.clients.connect_blocking(io, remote.address);
+pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !bool {
+    const managed_client = try self.clients.connectBlocking(io, remote.address);
     defer managed_client.release(io);
     const client = managed_client.inner;
 
@@ -64,14 +64,14 @@ pub fn has_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact:
     const buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
     defer self.gpa.free(buffer);
 
-    try client.conn.send_object(buffer, proto.Request, .artifact_has);
-    try client.conn.send_object(buffer, proto.artifact.has.Req, .{ .id = task_id });
+    try client.conn.sendObject(buffer, proto.Request, .artifact_has);
+    try client.conn.sendObject(buffer, proto.artifact.has.Req, .{ .id = task_id });
 
-    const reply = try try client.conn.recv_object(self.gpa, proto.R(proto.artifact.has.Res));
+    const reply = try try client.conn.recvObject(self.gpa, proto.R(proto.artifact.has.Res));
     return reply.has;
 }
 
-fn get_mutex(self: *@This(), io: std.Io, map: *std.StringHashMapUnmanaged(*std.Io.Mutex), key_str: []const u8) !*std.Io.Mutex {
+fn getMutex(self: *@This(), io: std.Io, map: *std.StringHashMapUnmanaged(*std.Io.Mutex), key_str: []const u8) !*std.Io.Mutex {
     self.map_mutex.lockUncancelable(io);
     defer self.map_mutex.unlock(io);
 
@@ -88,8 +88,8 @@ fn get_mutex(self: *@This(), io: std.Io, map: *std.StringHashMapUnmanaged(*std.I
 }
 
 pub fn fetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
-    if (Weft.is_source_artifact(artifact)) {
-        const artifact_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
+    if (Weft.isSourceArtifact(artifact)) {
+        const artifact_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
         defer self.gpa.free(artifact_path);
         return std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
             if (err == error.FileNotFound) {
@@ -99,24 +99,24 @@ pub fn fetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
         };
     }
 
-    const m = try self.get_mutex(io, &self.pulling, artifact);
+    const m = try self.getMutex(io, &self.pulling, artifact);
     try m.lock(io);
     defer m.unlock(io);
 
-    const artifact_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
+    const artifact_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_path);
 
     std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
         if (err == error.FileNotFound)
-            try self.pull_artifact(io, artifact)
+            try self.pullArtifact(io, artifact)
         else
             return err;
     };
 }
 
 pub fn upload(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
-    if (try self.has_artifact(io, remote, artifact)) {
-        try self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null);
+    if (try self.hasArtifact(io, remote, artifact)) {
+        try self.view.setTransfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null);
         return;
     }
 
@@ -125,24 +125,24 @@ pub fn upload(self: *@This(), io: std.Io, remote: *const Remote, artifact: []con
     const push_id = try std.mem.join(self.gpa, ".", &.{ remote.name, artifact });
     defer self.gpa.free(push_id);
 
-    const m = try self.get_mutex(io, &self.pushing, push_id);
+    const m = try self.getMutex(io, &self.pushing, push_id);
     try m.lock(io);
     defer m.unlock(io);
 
-    if (try self.has_artifact(io, remote, artifact))
+    if (try self.hasArtifact(io, remote, artifact))
         return;
-    try self.push_artifact(io, remote, artifact);
+    try self.pushArtifact(io, remote, artifact);
 }
 
-pub fn push_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
+pub fn pushArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
     log(.artifact_push, .debug, "pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
-    try self.view.set_transfer(io, artifact, remote.name, null, .pushing, 0.0, null, null, null);
-    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
+    try self.view.setTransfer(io, artifact, remote.name, null, .pushing, 0.0, null, null, null);
+    defer self.view.setTransfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
-    const artifact_dir_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
+    const artifact_dir_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_dir_path);
 
-    const managed = try self.clients.connect_blocking(io, remote.address);
+    const managed = try self.clients.connectBlocking(io, remote.address);
     defer managed.release(io);
     const client = managed.inner;
 
@@ -152,7 +152,7 @@ pub fn push_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact
         .workspace = self.dep.config.workspace,
     };
 
-    try transfer.push_dir(
+    try transfer.pushDir(
         self.gpa,
         io,
         &client.conn,
@@ -166,7 +166,7 @@ pub fn push_artifact(self: *@This(), io: std.Io, remote: *const Remote, artifact
     log(.artifact_push, .debug, "finished pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
 }
 
-pub fn pull_artifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
+pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     const remote: *const Remote = remote: {
         try self.depl.lock(io);
         defer self.depl.unlock(io);
@@ -179,13 +179,13 @@ pub fn pull_artifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     };
 
     log(.artifact_pull, .debug, "pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
-    try self.view.set_transfer(io, artifact, remote.name, null, .pulling, 0.0, null, null, null);
-    defer self.view.set_transfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
+    try self.view.setTransfer(io, artifact, remote.name, null, .pulling, 0.0, null, null, null);
+    defer self.view.setTransfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
-    const artifact_path = try self.project.artifact_dir_path(self.gpa, io, self.dep.id, artifact);
+    const artifact_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_path);
 
-    const managed = try self.clients.connect_blocking(io, remote.address);
+    const managed = try self.clients.connectBlocking(io, remote.address);
     defer managed.release(io);
     const client = managed.inner;
 
@@ -195,7 +195,7 @@ pub fn pull_artifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
         .workspace = self.dep.config.workspace,
     };
 
-    try transfer.pull_dir(
+    try transfer.pullDir(
         self.gpa,
         io,
         &client.conn,
@@ -209,14 +209,14 @@ pub fn pull_artifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     log(.artifact_pull, .debug, "finished pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
 }
 
-pub fn spawn_fetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
+pub fn spawnFetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
     const key = try self.gpa.dupe(u8, artifact);
     errdefer self.gpa.free(key);
 
-    _ = try spawn(io, fetch_wrapper, .{ self, io, key }, .{ .group = &self.group });
+    _ = try spawn(io, fetchWrapper, .{ self, io, key }, .{ .group = &self.group });
 }
 
-fn fetch_wrapper(self: *@This(), io: std.Io, key: []const u8) !void {
+fn fetchWrapper(self: *@This(), io: std.Io, key: []const u8) !void {
     defer self.gpa.free(key);
 
     for (0..3) |attempt| {
@@ -235,10 +235,10 @@ fn fetch_wrapper(self: *@This(), io: std.Io, key: []const u8) !void {
     }
 }
 
-pub fn is_idle(self: *@This(), io: std.Io) bool {
-    return self.view.is_transfers_idle(io);
+pub fn isIdle(self: *@This(), io: std.Io) bool {
+    return self.view.isTransfersIdle(io);
 }
 
-pub fn await_all(self: *@This(), io: std.Io) !void {
+pub fn awaitAll(self: *@This(), io: std.Io) !void {
     try self.group.await(io);
 }

@@ -24,7 +24,7 @@ pub const Id = bitpack struct(u40) {
         return @fromBackingInt((ticks << 10) | salt_u10);
     }
 
-    pub fn to_string(self: @This()) [8]u8 {
+    pub fn toString(self: @This()) [8]u8 {
         return crockford32.encode(u40, @backingInt(self));
     }
 
@@ -33,7 +33,7 @@ pub const Id = bitpack struct(u40) {
     }
 
     pub fn format(self: @This(), writer: *std.Io.Writer) !void {
-        try writer.writeAll(&self.to_string());
+        try writer.writeAll(&self.toString());
     }
 
     pub fn formatNumber(self: @This(), writer: *std.Io.Writer, num: std.fmt.Number) !void {
@@ -42,11 +42,11 @@ pub const Id = bitpack struct(u40) {
     }
 
     pub const Zoto = [8]u8;
-    pub inline fn zoto_from(z: Zoto) !@This() {
+    pub inline fn zotoFrom(z: Zoto) !@This() {
         return parse(&z);
     }
-    pub inline fn zoto_to(s: @This()) Zoto {
-        return s.to_string();
+    pub inline fn zotoTo(s: @This()) Zoto {
+        return s.toString();
     }
 
     pub inline fn gt(a: @This(), b: @This()) bool {
@@ -83,55 +83,55 @@ pub const Failed = struct {
     status: StatusError!u16,
 };
 
-pub fn get_artifact(self: @This(), output: []const u8) ?Artifact {
+pub fn getArtifact(self: @This(), output: []const u8) ?Artifact {
     return for (self.artifacts) |art| {
         if (std.mem.eql(u8, output, art.name))
             break art;
     } else null;
 }
 
-pub fn is_done(self: @This(), pipeline: []const u8) bool {
+pub fn isDone(self: @This(), pipeline: []const u8) bool {
     return for (self.done) |name| {
         if (std.mem.eql(u8, name, pipeline))
             break true;
     } else false;
 }
 
-pub fn add_done(self: *@This(), gpa: std.mem.Allocator, pipeline: []const u8) !void {
-    if (self.is_done(pipeline))
+pub fn addDone(self: *@This(), gpa: std.mem.Allocator, pipeline: []const u8) !void {
+    if (self.isDone(pipeline))
         return;
     self.done = try gpa.realloc(self.done, self.done.len + 1);
     self.done[self.done.len - 1] = try gpa.dupe(u8, pipeline);
 }
 
-pub fn next_target(self: @This()) ?Step {
+pub fn nextTarget(self: @This()) ?Step {
     return for (self.targets) |target| {
-        if (self.is_done(target.pipeline))
+        if (self.isDone(target.pipeline))
             continue
         else
             break target;
     } else null;
 }
 
-pub fn next_step(self: @This(), term: *Term) !?Step {
+pub fn nextStep(self: @This(), term: *Term) !?Step {
     var prev_done = true;
     return target: for (self.targets) |*target| {
         if (target.barrier and !prev_done)
             break :target null;
-        if (self.is_done(target.pipeline))
+        if (self.isDone(target.pipeline))
             continue :target;
 
         prev_done = false;
-        break switch (try self.resolve_step(term, target.pipeline, 0)) {
+        break switch (try self.resolveStep(term, target.pipeline, 0)) {
             .waits, .running => continue :target,
             .needs => |n| blk: {
-                const needed = self.config.get_pipeline(n) orelse return error.InvalidPipeline;
-                const r = self.config.find_remote(target.remote) orelse {
-                    log(.next_step, .err, "remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
+                const needed = self.config.getPipeline(n) orelse return error.InvalidPipeline;
+                const r = self.config.findRemote(target.remote) orelse {
+                    log(.nextStep, .err, "remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
                     return error.InvalidRemote;
                 };
-                if (!needed.matches_remote(r)) {
-                    log(.next_step, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
+                if (!needed.matchesRemote(r)) {
+                    log(.nextStep, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
                     return error.InvalidRemote;
                 }
 
@@ -165,16 +165,16 @@ pub const StepStatus = union(enum) {
 
 const resolve_pipeline_max_depth: u16 = 100;
 
-pub fn resolve_step(self: @This(), term: *Term, pipeline_name: []const u8, depth: u16) !StepStatus {
+pub fn resolveStep(self: @This(), term: *Term, pipeline_name: []const u8, depth: u16) !StepStatus {
     if (depth >= resolve_pipeline_max_depth)
         return error.CyclicPipeline;
-    const pipeline = self.config.get_pipeline(pipeline_name) orelse return error.InvalidPipeline;
-    if (self.is_done(pipeline.name))
+    const pipeline = self.config.getPipeline(pipeline_name) orelse return error.InvalidPipeline;
+    if (self.isDone(pipeline.name))
         return .done;
-    if (self.get_running(pipeline.name)) |_|
+    if (self.getRunning(pipeline.name)) |_|
         return .running;
 
-    if (self.get_failed(pipeline.name)) |f|
+    if (self.getFailed(pipeline.name)) |f|
         return if (f.retries_left > 0)
             .runnable
         else
@@ -185,14 +185,14 @@ pub fn resolve_step(self: @This(), term: *Term, pipeline_name: []const u8, depth
     var failed: ?[]const u8 = null;
 
     input: for (pipeline.in) |in| {
-        if (Weft.is_source_artifact(in))
+        if (Weft.isSourceArtifact(in))
             continue :input;
-        const producer = self.config.get_producer(in) orelse {
+        const producer = self.config.getProducer(in) orelse {
             log(.pipeline_resolve, .err, "Pipeline {s} has input {s} not provided by any other pipeline", .{ pipeline_name, in });
 
             return error.InvalidInput;
         };
-        switch (try self.resolve_step(
+        switch (try self.resolveStep(
             term,
             producer.name,
             depth + 1,
@@ -216,20 +216,20 @@ pub fn resolve_step(self: @This(), term: *Term, pipeline_name: []const u8, depth
     else
         .runnable;
 }
-pub fn get_running(self: @This(), pipeline: []const u8) ?*const Step {
+pub fn getRunning(self: @This(), pipeline: []const u8) ?*const Step {
     return for (self.running) |*running| {
         if (std.mem.eql(u8, running.pipeline, pipeline))
             break running;
     } else null;
 }
-pub fn get_failed(self: @This(), pipeline: []const u8) ?*const Failed {
+pub fn getFailed(self: @This(), pipeline: []const u8) ?*const Failed {
     return for (self.failed) |*failed| {
         if (std.mem.eql(u8, failed.pipeline, pipeline))
             break failed;
     } else null;
 }
 pub fn completed(self: @This()) bool {
-    return self.next_target() == null;
+    return self.nextTarget() == null;
 }
 
 pub fn init(io: std.Io, config: Weft, targets: []Step) !@This() {
@@ -243,7 +243,7 @@ pub fn init(io: std.Io, config: Weft, targets: []Step) !@This() {
     };
 }
 
-pub fn add_running(self: *@This(), alloc: std.mem.Allocator, step: Step) !void {
+pub fn addRunning(self: *@This(), alloc: std.mem.Allocator, step: Step) !void {
     for (self.running) |s|
         if (std.mem.eql(u8, s.remote, step.remote) and std.mem.eql(u8, s.pipeline, step.pipeline))
             return;
@@ -251,7 +251,7 @@ pub fn add_running(self: *@This(), alloc: std.mem.Allocator, step: Step) !void {
     self.running[self.running.len - 1] = step;
 }
 
-pub fn remove_running(self: *@This(), gpa: std.mem.Allocator, remote: []const u8, pipeline: []const u8) void {
+pub fn removeRunning(self: *@This(), gpa: std.mem.Allocator, remote: []const u8, pipeline: []const u8) void {
     var idx: usize = 0;
     while (idx < self.running.len) {
         const s = self.running[idx];
@@ -262,16 +262,16 @@ pub fn remove_running(self: *@This(), gpa: std.mem.Allocator, remote: []const u8
     }
 }
 
-pub fn add_artifact(self: *@This(), gpa: std.mem.Allocator, art: Artifact) !void {
+pub fn addArtifact(self: *@This(), gpa: std.mem.Allocator, art: Artifact) !void {
     self.artifacts = try gpa.realloc(self.artifacts, self.artifacts.len + 1);
     self.artifacts[self.artifacts.len - 1] = art;
 }
 
-pub fn add_source(self: *@This(), gpa: std.mem.Allocator, src: []const u8) !void {
+pub fn addSource(self: *@This(), gpa: std.mem.Allocator, src: []const u8) !void {
     self.sources = try gpa.realloc(self.sources, self.sources.len + 1);
     self.sources[self.sources.len - 1] = try gpa.dupe(u8, src);
 }
-pub fn add_failed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void {
+pub fn addFailed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void {
     for (self.failed) |*f| {
         if (std.mem.eql(u8, f.pipeline, failed.pipeline)) {
             f.retries_left -|= 1;
@@ -286,7 +286,7 @@ pub fn add_failed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void 
 pub fn save(self: @This(), io: std.Io, proj: Project) !void {
     var buffer: [1 << 5]u8 = undefined;
 
-    const deployments_dir = try proj.open_deployment_dir(io, self.id);
+    const deployments_dir = try proj.openDeploymentDir(io, self.id);
     defer deployments_dir.close(io);
     var atomic = try deployments_dir.createFileAtomic(io, "deployment.zon", .{
         .make_path = true,

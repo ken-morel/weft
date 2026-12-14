@@ -21,7 +21,7 @@ pub const TaskItem = struct {
     started: std.Io.Timestamp,
     log_offset: u64 = 0,
 
-    pub fn is_active(self: @This()) bool {
+    pub fn isActive(self: @This()) bool {
         return switch (self.status) {
             .preparing, .running, .serving, .harvesting, .frozen => true,
             .done, .skipped, .failed, .killed, .not_found => false,
@@ -97,28 +97,28 @@ pub fn deinit(self: *@This()) void {
     self.transfers.deinit(self.gpa);
 }
 
-fn find_task(self: *@This(), remote: []const u8, pipeline: []const u8) ?*TaskItem {
+fn findTask(self: *@This(), remote: []const u8, pipeline: []const u8) ?*TaskItem {
     return for (self.tasks.items) |*t| {
         if (std.mem.eql(u8, t.remote, remote) and std.mem.eql(u8, t.pipeline, pipeline))
             break t;
     } else null;
 }
 
-pub fn get_task(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const u8) ?TaskItem {
+pub fn getTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const u8) ?TaskItem {
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
-    return if (self.find_task(remote, pipeline)) |t|
+    return if (self.findTask(remote, pipeline)) |t|
         t.*
     else
         null;
 }
 
-pub fn set_task(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const u8, mode: []const u8, patch: TaskPatch) !void {
+pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const u8, mode: []const u8, patch: TaskPatch) !void {
     {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
-        var task = self.find_task(remote, pipeline);
+        var task = self.findTask(remote, pipeline);
         if (task == null) {
             try self.tasks.append(self.gpa, .{
                 .remote = try self.gpa.dupe(u8, remote),
@@ -179,10 +179,10 @@ pub fn set_task(self: *@This(), io: std.Io, remote: []const u8, pipeline: []cons
 
     self.dirty.store(true, .release);
     if (self.auto_update)
-        try self.try_update(io);
+        try self.tryUpdate(io);
 }
 
-pub fn has_error(self: *@This(), io: std.Io) bool {
+pub fn hasError(self: *@This(), io: std.Io) bool {
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
     return for (self.tasks.items) |t| {
@@ -191,7 +191,7 @@ pub fn has_error(self: *@This(), io: std.Io) bool {
     } else false;
 }
 
-pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []const u8, compress: ?bool, status: TransferItem.Status, percent: f32, total: ?u64, wire_total: ?u64, speed: ?u64) !void {
+pub fn setTransfer(self: *@This(), io: std.Io, name: []const u8, remote: []const u8, compress: ?bool, status: TransferItem.Status, percent: f32, total: ?u64, wire_total: ?u64, speed: ?u64) !void {
     {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -227,10 +227,10 @@ pub fn set_transfer(self: *@This(), io: std.Io, name: []const u8, remote: []cons
 
     self.dirty.store(true, .release);
     if (self.auto_update)
-        try self.try_update(io);
+        try self.tryUpdate(io);
 }
 
-pub fn is_transfers_idle(self: *@This(), io: std.Io) bool {
+pub fn isTransfersIdle(self: *@This(), io: std.Io) bool {
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
     return for (self.transfers.items) |a| {
@@ -239,26 +239,26 @@ pub fn is_transfers_idle(self: *@This(), io: std.Io) bool {
     } else true;
 }
 
-pub fn print_logs(self: *@This(), prefix: []const u8, content: []const u8) !void {
+pub fn printLogs(self: *@This(), prefix: []const u8, content: []const u8) !void {
     const io = self.term.io;
     self.render_mutex.lockUncancelable(io);
     defer self.render_mutex.unlock(io);
 
-    self.term.clear_to_end();
-    try self.term.print_logs(prefix, content);
+    self.term.clearToEnd();
+    try self.term.printLogs(prefix, content);
     if (self.auto_update) {
         self.dirty.store(true, .release);
-        try self.render_dirty(io);
+        try self.renderDirty(io);
     }
 }
 
 /// Non-blocking render trigger used by auto-updating setters.
-pub fn try_update(self: *@This(), io: std.Io) !void {
+pub fn tryUpdate(self: *@This(), io: std.Io) !void {
     while (self.dirty.load(.acquire)) {
         if (!self.render_mutex.tryLock())
             return;
         errdefer self.render_mutex.unlock(io);
-        try self.render_dirty(io);
+        try self.renderDirty(io);
         self.render_mutex.unlock(io);
     }
 }
@@ -267,18 +267,18 @@ pub fn update(self: *@This(), io: std.Io) !void {
     self.dirty.store(true, .release);
     self.render_mutex.lockUncancelable(io);
     defer self.render_mutex.unlock(io);
-    try self.render_dirty(io);
+    try self.renderDirty(io);
 }
 
-fn render_dirty(self: *@This(), io: std.Io) !void {
+fn renderDirty(self: *@This(), io: std.Io) !void {
     while (self.dirty.swap(false, .acq_rel)) {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        try self.render_unlocked(io);
+        try self.renderUnlocked(io);
     }
 }
 
-fn render_unlocked(self: *@This(), io: std.Io) !void {
+fn renderUnlocked(self: *@This(), io: std.Io) !void {
     for (self.tasks.items) |*t| {
         if (t.reported) |r|
             if (r.eq(t.status))
@@ -286,33 +286,33 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
 
         var key_buf: [128]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s}:{s}.{s}", .{ t.mode, t.remote, t.pipeline }) catch t.pipeline;
-        const color = Term.task_color(key);
+        const color = Term.taskColor(key);
         const duration_ms: u64 = @intCast(@max(t.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
 
         switch (t.status) {
             .running => if (t.reported == null or t.reported.? == .preparing)
-                self.term.write_event(color, "{", " {s}", .{key}),
+                self.term.writeEvent(color, "{", " {s}", .{key}),
             .serving => if (t.reported == null)
-                self.term.write_event(.green, "{*", " {s} (serving)", .{key})
+                self.term.writeEvent(.green, "{*", " {s} (serving)", .{key})
             else
-                self.term.write_event(.green, "*", " {s} (serving, {d}ms)", .{ key, duration_ms }),
+                self.term.writeEvent(.green, "*", " {s} (serving, {d}ms)", .{ key, duration_ms }),
             .done => if (t.reported == null)
-                self.term.write_event(color, "{}", " {s}", .{key})
+                self.term.writeEvent(color, "{}", " {s}", .{key})
             else
-                self.term.write_event(.green, "}", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
+                self.term.writeEvent(.green, "}", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
             .failed => if (t.reported == null)
-                self.term.write_event(.red, "{#.err", " {s} {s}", .{ key, t.err orelse "<unknown error>" })
+                self.term.writeEvent(.red, "{#.err", " {s} {s}", .{ key, t.err orelse "<unknown error>" })
             else
-                self.term.write_event(.red, "#.err", " {s} ({d}ms, CPU: {d}ms): {s}", .{ key, duration_ms, t.cpu_ms orelse 0, t.err orelse "<unknown error>" }),
-            .skipped => self.term.write_event(.green, if (t.reported == null)
+                self.term.writeEvent(.red, "#.err", " {s} ({d}ms, CPU: {d}ms): {s}", .{ key, duration_ms, t.cpu_ms orelse 0, t.err orelse "<unknown error>" }),
+            .skipped => self.term.writeEvent(.green, if (t.reported == null)
                 "{}.skipped"
             else
                 "}.skipped", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
-            .killed => self.term.write_event(.red, if (t.reported == null)
+            .killed => self.term.writeEvent(.red, if (t.reported == null)
                 "{}#killed"
             else
                 "}#killed", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
-            .not_found => self.term.write_event(color, "#not_found", " {s}", .{key}),
+            .not_found => self.term.writeEvent(color, "#not_found", " {s}", .{key}),
             .preparing, .harvesting, .frozen => {},
         }
         t.reported = t.status;
@@ -325,23 +325,23 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
         if (a.compress == null and (a.status == .pulling or a.status == .pushing))
             continue;
 
-        const comp = compressed_ui(a.compress);
+        const comp = compressedUi(a.compress);
         switch (a.status) {
-            .pulling => self.term.write_event(.cyan, "< {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
-            .pushing => self.term.write_event(.yellow, "> {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
+            .pulling => self.term.writeEvent(.cyan, "< {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
+            .pushing => self.term.writeEvent(.yellow, "> {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
             .ready => if (a.reported) |prev| {
                 const duration_ms: u64 = @intCast(@max(a.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
                 const avg_speed: u64 = if (duration_ms > 0) (a.total * 1000) / duration_ms else a.total;
                 var total_buf: [1 << 5]u8 = undefined;
                 var wire_buf: [1 << 5]u8 = undefined;
                 var speed_buf: [1 << 5]u8 = undefined;
-                const total = try sizes.format_bytes(&total_buf, a.total);
-                const wire = try sizes.format_bytes(&wire_buf, a.wire_total);
-                const speed = try sizes.format_speed_bytes(&speed_buf, avg_speed);
+                const total = try sizes.formatBytes(&total_buf, a.total);
+                const wire = try sizes.formatBytes(&wire_buf, a.wire_total);
+                const speed = try sizes.formatSpeedBytes(&speed_buf, avg_speed);
                 if (prev == .pulling)
-                    self.term.write_event(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed })
+                    self.term.writeEvent(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed })
                 else if (prev == .pushing)
-                    self.term.write_event(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed });
+                    self.term.writeEvent(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed });
             },
         }
 
@@ -354,7 +354,7 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
     }
 
     const has_active = for (self.tasks.items) |t| {
-        if (t.is_active())
+        if (t.isActive())
             break true;
     } else for (self.transfers.items) |a| {
         if (a.status == .pulling or a.status == .pushing)
@@ -363,36 +363,36 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
 
     var lines: u16 = 0;
     if (has_active) {
-        self.term.clear_line();
+        self.term.clearLine();
         self.term.println("", .{});
         lines += 1;
         if (self.header) |h| {
-            self.term.clear_line();
-            self.term.styled_ln(.dim, " [{s}] ", .{h});
+            self.term.clearLine();
+            self.term.styledLn(.dim, " [{s}] ", .{h});
             lines += 1;
         }
 
         for (self.tasks.items) |t| {
-            if (!t.is_active())
+            if (!t.isActive())
                 continue;
-            self.term.clear_line();
+            self.term.clearLine();
             lines += 1;
 
             var key_buf: [128]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "{s}:{s}.{s}", .{ t.mode, t.remote, t.pipeline }) catch t.pipeline;
 
             switch (t.status) {
-                .preparing => self.term.styled_ln(.dim, "  {s}", .{key}),
+                .preparing => self.term.styledLn(.dim, "  {s}", .{key}),
                 .running, .serving => {
                     var mem_buf: [32]u8 = undefined;
                     const m_str = if (t.memory_bytes) |mb|
-                        sizes.format_bytes(&mem_buf, mb) catch "..."
+                        sizes.formatBytes(&mem_buf, mb) catch "..."
                     else
                         "--";
                     const dur = t.started.durationTo(.now(io, .real)).toMilliseconds();
                     const tag = if (t.status == .serving) "*" else "!";
-                    self.term.styled_ln(
-                        Term.task_color(key),
+                    self.term.styledLn(
+                        Term.taskColor(key),
                         "{s} {s} ({d}ms, CPU: {d:.1}% / {d}ms, RAM: {s})",
                         .{ tag, key, dur, t.cpu_pct orelse 0, t.cpu_ms orelse 0, m_str },
                     );
@@ -400,17 +400,17 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
                 .harvesting => {
                     var mem_buf: [32]u8 = undefined;
                     const m_str = if (t.memory_bytes) |mb|
-                        sizes.format_bytes(&mem_buf, mb) catch "..."
+                        sizes.formatBytes(&mem_buf, mb) catch "..."
                     else
                         "--";
                     const dur = t.started.durationTo(.now(io, .real)).toMilliseconds();
-                    self.term.styled_ln(
-                        Term.task_color(key),
+                    self.term.styledLn(
+                        Term.taskColor(key),
                         "~ {s} (harvesting, {d}ms, CPU: {d}ms, RAM: {s})",
                         .{ key, dur, t.cpu_ms orelse 0, m_str },
                     );
                 },
-                .frozen => self.term.styled_ln(.dim, "* {s} (frozen)", .{key}),
+                .frozen => self.term.styledLn(.dim, "* {s} (frozen)", .{key}),
                 else => {},
             }
         }
@@ -418,31 +418,31 @@ fn render_unlocked(self: *@This(), io: std.Io) !void {
         for (self.transfers.items) |a| {
             if (a.status == .ready)
                 continue;
-            self.term.clear_line();
+            self.term.clearLine();
             lines += 1;
             const pct: u32 = @intFromFloat(@max(0.0, @min(100.0, a.percent * 100.0)));
-            const comp = compressed_ui(a.compress);
+            const comp = compressedUi(a.compress);
             var total_buf: [1 << 5]u8 = undefined;
             var wire_buf: [1 << 5]u8 = undefined;
             var speed_buf: [1 << 5]u8 = undefined;
-            const total = try sizes.format_bytes(&total_buf, a.total);
-            const wire = try sizes.format_bytes(&wire_buf, a.wire_total);
-            const speed = try sizes.format_speed_bytes(&speed_buf, a.speed);
+            const total = try sizes.formatBytes(&total_buf, a.total);
+            const wire = try sizes.formatBytes(&wire_buf, a.wire_total);
+            const speed = try sizes.formatSpeedBytes(&speed_buf, a.speed);
 
             if (a.status == .pulling)
-                self.term.styled_ln(.cyan, "< {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
+                self.term.styledLn(.cyan, "< {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
             else if (a.status == .pushing)
-                self.term.styled_ln(.yellow, "> {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
+                self.term.styledLn(.yellow, "> {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
         }
     }
 
-    self.term.clear_to_end();
+    self.term.clearToEnd();
     if (lines > 0)
-        self.term.move_up(lines);
+        self.term.moveUp(lines);
     try self.term.flush();
 }
 
-pub inline fn compressed_ui(compress: ?bool) []const u8 {
+pub inline fn compressedUi(compress: ?bool) []const u8 {
     return if (compress) |c|
         if (c)
             "(compressed)"

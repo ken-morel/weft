@@ -37,10 +37,10 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
                 return .all;
             return inline for (@typeInfo(whitelist).@"struct".decl_names) |decl| {
                 if (std.mem.eql(u8, decl, name))
-                    break none.with_literal(@field(whitelist, decl), true);
+                    break none.withLiteral(@field(whitelist, decl), true);
             } else inline for (@typeInfo(blacklist).@"struct".decl_names) |decl| {
                 if (std.mem.eql(u8, decl, name))
-                    break all.with_literal(@field(blacklist, decl), false);
+                    break all.withLiteral(@field(blacklist, decl), false);
             } else null;
         }
 
@@ -66,7 +66,7 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
             return r;
         }
 
-        pub fn with_literal(self: @This(), comptime keys: anytype, val: bool) @This() {
+        pub fn withLiteral(self: @This(), comptime keys: anytype, val: bool) @This() {
             var r = self;
             inline for (keys) |d|
                 @field(r.flags, @tagName(@as(Literal, d))) = val;
@@ -117,10 +117,10 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
             if (self.eql(.none))
                 return try out.writeAll("none");
             inline for (@typeInfo(blacklist).@"struct".decl_names) |decl|
-                if (self.eql(all.with_literal(@field(blacklist, decl), false)))
+                if (self.eql(all.withLiteral(@field(blacklist, decl), false)))
                     return try out.writeAll(decl);
             inline for (@typeInfo(whitelist).@"struct".decl_names) |decl|
-                if (self.eql(none.with_literal(@field(whitelist, decl), true)))
+                if (self.eql(none.withLiteral(@field(whitelist, decl), true)))
                     return try out.writeAll(decl);
             var first = true;
             inline for (fields) |field|
@@ -133,7 +133,7 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
                 };
         }
 
-        pub fn read_dir(io: std.Io, dir: std.Io.Dir) !@This() {
+        pub fn readDir(io: std.Io, dir: std.Io.Dir) !@This() {
             var r: @This() = .none;
             var iter = dir.iterate();
             while (try iter.next(io)) |entry|
@@ -148,7 +148,7 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
                     return error.InvalidFileKind;
             return r;
         }
-        pub fn write_dir(self: @This(), io: std.Io, dir: std.Io.Dir) !void {
+        pub fn writeDir(self: @This(), io: std.Io, dir: std.Io.Dir) !void {
             var iter = dir.iterate();
             while (try iter.next(io)) |entry| {
                 if (entry.kind == .file)

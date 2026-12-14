@@ -106,7 +106,7 @@ pub const scratch_outputs = scratch ++ "out/";
 /// fmt: workspace, pipeline, deployment, output
 pub const scratch_output = scratch ++ "out/{s}/";
 
-pub fn ensure_dirs(io: std.Io) !void {
+pub fn ensureDirs(io: std.Io) !void {
     const sys_paths = [_][]const u8{
         weft_lib,
         weft_config,

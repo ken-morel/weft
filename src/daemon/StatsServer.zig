@@ -84,7 +84,7 @@ pub fn iterator(self: *const @This()) StatsIterator {
     return StatsIterator.init(self);
 }
 
-pub fn add_listener(self: *@This(), stream: std.Io.net.Stream, key: Crypt.Key, timestamp: std.Io.Timestamp) !void {
+pub fn addListener(self: *@This(), stream: std.Io.net.Stream, key: Crypt.Key, timestamp: std.Io.Timestamp) !void {
     try self.lock.lock(self.io);
     defer self.lock.unlock(self.io);
 

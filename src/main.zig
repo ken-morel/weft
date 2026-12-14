@@ -431,7 +431,7 @@ const Argz = union(enum) {
             deployment: ?[]const u8 = null,
             workspace: ?[]const u8 = null,
             samples: ?u32 = null,
-            interval: argz.Duration = .from_ms(1000),
+            interval: argz.Duration = .fromMs(1000),
             raw: bool = false,
         },
     },
@@ -613,7 +613,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 .add => |a| try ClientManager.add(gpa, io, a.name, a.key, a.daemon, a.workspaces),
                 .update => |u| try ClientManager.update(gpa, io, u.id, u.name, u.key, u.daemon, u.workspace),
                 .path => |p| {
-                    const cpath = try ClientManager.client_path(gpa, io, p.id);
+                    const cpath = try ClientManager.clientPath(gpa, io, p.id);
                     defer gpa.free(cpath);
                     term.println("{s}", .{cpath});
                 },
@@ -633,7 +633,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     .pipeline = a.pipeline,
                 } };
                 const isolate: DaemonInstall.Isolate = @fromBackingInt(a.isolate);
-                return supervisor.supervise.do_supervise(gpa, io, task, isolate);
+                return supervisor.supervise.doSupervise(gpa, io, task, isolate);
             },
             .init => |a| {
                 const task: Task = .{ .id = .{
@@ -642,17 +642,17 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     .pipeline = a.pipeline,
                 } };
                 const isolate: DaemonInstall.Isolate = @fromBackingInt(a.isolate);
-                return supervisor.init.do_init(gpa, io, task, isolate);
+                return supervisor.init.doInit(gpa, io, task, isolate);
             },
             .spawn => |a| {
-                return supervisor.spawn.do_spawn(gpa, io, a.uid, a.entry, a.cgroup_fd, &environ_map);
+                return supervisor.spawn.doSpawn(gpa, io, a.uid, a.entry, a.cgroup_fd, &environ_map);
             },
         },
         .init => try cmd_init.run(gpa, io),
         .check => {
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true });
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
+            const project = try Project.openLeaky(alloc, io, project_dir);
             var inst = ClientInstall.init(gpa, alloc, io, &environ_map) catch null;
 
             try cmd_check.run(gpa, io, project, if (inst) |*i| i else null);
@@ -667,7 +667,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     pending_barrier = true;
                     continue;
                 }
-                var tgt = try Step.parse_target(name, last_mode);
+                var tgt = try Step.parseTarget(name, last_mode);
                 tgt.barrier = pending_barrier;
                 pending_barrier = false;
                 last_mode = tgt.mode;
@@ -677,7 +677,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
+            const project = try Project.openLeaky(alloc, io, project_dir);
 
             return cmd_do.run(gpa, io, &term, project, installation, .{
                 .start = .{
@@ -689,7 +689,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
+            const project = try Project.openLeaky(alloc, io, project_dir);
 
             return cmd_env.run(
                 gpa,
@@ -706,15 +706,15 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
+            const project = try Project.openLeaky(alloc, io, project_dir);
 
             const resume_id = if (cmd.deployment) |dep_arg|
-                project.find_deployment_id(io, dep_arg) catch {
+                project.findDeploymentId(io, dep_arg) catch {
                     log(.default, .err, "deployment '{s}' not found or ambiguous", .{dep_arg});
                     return error.InvalidDeploymentId;
                 }
             else
-                try project.latest_deployment_id(io) orelse {
+                try project.latestDeploymentId(io) orelse {
                     log(.default, .err, "no deployments found in weft/do", .{});
                     return error.NoDeployments;
                 };
@@ -725,7 +725,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
+            const project = try Project.openLeaky(alloc, io, project_dir);
 
             return switch (cmd) {
                 .pull => |c| cmd_artifact.run(
@@ -775,10 +775,8 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
-            const project = try Project.open_leaky(alloc, io, project_dir);
-            //TODO: Find a better way to non-repeat, maybe forcing it to be one type and represent all of
-            // them in the same way
-            const config = try project.get_config_leaky(alloc, io);
+            const project = try Project.openLeaky(alloc, io, project_dir);
+            const config = try project.getConfigLeaky(alloc, io);
             try switch (cmd) {
                 .pull => |c| cmd_cache.pull(
                     gpa,
@@ -815,9 +813,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
                 const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
                 defer project_dir.close(io);
-                const project = try Project.open_leaky(alloc, io, project_dir);
+                const project = try Project.openLeaky(alloc, io, project_dir);
 
-                const target: Step = Step.parse_target(s.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(s.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, s.step });
                     return e;
                 };
@@ -837,9 +835,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .kill => |k| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
+                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
-                const target: Step = Step.parse_target(k.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(k.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, k.step });
                     return e;
                 };
@@ -848,9 +846,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .logs => |l| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
+                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
-                const target: Step = Step.parse_target(l.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(l.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, l.step });
                     return e;
                 };
@@ -859,9 +857,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .monitor => |m| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
+                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
-                const target: Step = Step.parse_target(m.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(m.step, "default") catch |e| {
                     log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, m.step });
                     return e;
                 };
@@ -894,21 +892,21 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .monitor => |cmd| {
                 const remote_name = cmd.remote;
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.open_leaky(alloc, io, .cwd()) catch null;
+                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
                 const config = if (project) |p|
-                    p.get_config_leaky(alloc, io) catch null
+                    p.getConfigLeaky(alloc, io) catch null
                 else
                     null;
 
                 const remote = remote: {
-                    if (Step.is_valid_name(cmd.remote)) {
-                        const remotes = try Remote.resolve_remotes_leaky(gpa, alloc, io, config, installation, project);
+                    if (Step.isValidName(cmd.remote)) {
+                        const remotes = try Remote.resolveRemotesLeaky(gpa, alloc, io, config, installation, project);
                         for (remotes) |remote|
                             if (std.mem.eql(u8, remote.name, cmd.remote))
                                 break :remote remote;
                     } else break :remote Remote{
                         .name = "weft",
-                        .address = try .resolve_leaky(gpa, alloc, io, cmd.remote, installation, project),
+                        .address = try .resolveLeaky(gpa, alloc, io, cmd.remote, installation, project),
                         .groups = "",
                     };
 
@@ -943,18 +941,18 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                             try reader.interface.readSliceAll(&seed);
                             if (try reader.interface.discard(.unlimited) > 0)
                                 return error.InvalidSecretKeyLength;
-                            break :blk try .from_seed(seed);
+                            break :blk try .fromSeed(seed);
                         } else try .read(io, .cwd(), f, true)
                     else
                         (try ClientInstall.init(gpa, alloc, io, &environ_map)).identity;
 
                     switch (k) {
                         .@"pub" => {
-                            const hex = std.fmt.bytesToHex(identity.public_key(), .upper);
+                            const hex = std.fmt.bytesToHex(identity.publicKey(), .upper);
                             term.print("{s}", .{&hex});
                         },
                         .priv => {
-                            const hex = std.fmt.bytesToHex(identity.private_key(), .upper);
+                            const hex = std.fmt.bytesToHex(identity.privateKey(), .upper);
                             term.print("{s}", .{&hex});
                         },
                         else => unreachable,
@@ -991,7 +989,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 };
                 defer client.deinit();
 
-                const res = nix.devbox.query_package(gpa, &client, q.name) catch |err| {
+                const res = nix.devbox.queryPackage(gpa, &client, q.name) catch |err| {
                     if (err == error.PackageNotFound)
                         log(.default, .err, "package '{s}' not found on devbox", .{q.name});
                     return err;
@@ -1042,13 +1040,13 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 term.println("compression: \"{s}\"", .{info.compression});
                 if (info.file_hash) |h|
                     term.println("file_hash: \"{s}\"", .{h});
-                term.println("file_size: {d} # {s}", .{ info.file_size, sizes.format_bytes(&size_buf, info.file_size) catch "" });
+                term.println("file_size: {d} # {s}", .{ info.file_size, sizes.formatBytes(&size_buf, info.file_size) catch "" });
                 term.println("nar_hash: \"{s}\"", .{info.nar_hash});
-                term.println("nar_size: {d} # {s}", .{ info.nar_size, sizes.format_bytes(&size_buf, info.nar_size) catch "" });
+                term.println("nar_size: {d} # {s}", .{ info.nar_size, sizes.formatBytes(&size_buf, info.nar_size) catch "" });
                 if (info.deriver) |d|
                     term.println("deriver: \"{s}\"", .{d});
                 term.println("references:", .{});
-                var deps = info.iter_references();
+                var deps = info.iterReferences();
                 while (deps.next()) |dep|
                     if (dep.len > 0)
                         term.println("  - \"{s}\"", .{dep});
@@ -1057,7 +1055,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
         },
         .zoto => |z| switch (z) {
-            .decode => |d| try cmd_zoto.run_decode(
+            .decode => |d| try cmd_zoto.runDecode(
                 gpa,
                 io,
                 d.file,
@@ -1067,7 +1065,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 else
                     .zoton,
             ),
-            .encode => |e| try cmd_zoto.run_encode(
+            .encode => |e| try cmd_zoto.runEncode(
                 gpa,
                 io,
                 e.file,
@@ -1075,7 +1073,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 e.type,
                 e.header,
             ),
-            .edit => |e| try cmd_zoto.run_edit(
+            .edit => |e| try cmd_zoto.runEdit(
                 gpa,
                 io,
                 e.file,

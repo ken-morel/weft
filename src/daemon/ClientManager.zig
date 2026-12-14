@@ -51,7 +51,7 @@ pub fn reload(self: *@This(), io: std.Io, gpa: std.mem.Allocator) !void {
         }
         const client_dir = try dir.openDir(io, entry.name, .{ .iterate = true });
         defer client_dir.close(io);
-        const client: Client = try .load_leaky(ara, io, client_dir, entry.name);
+        const client: Client = try .loadLeaky(ara, io, client_dir, entry.name);
         try clients.append(ara, client);
     }
     {
@@ -73,11 +73,11 @@ pub const Client = struct {
     daemon: Daemon.Permissions,
     workspaces: std.StringHashMapUnmanaged(Workspace.Permissions),
 
-    pub fn load_leaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, client_name: []const u8) !@This() {
+    pub fn loadLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, client_name: []const u8) !@This() {
         const name = try ara.dupe(u8, client_name);
         var key_buf: [128]u8 = undefined;
         const key_raw = try dir.readFile(io, "key", &key_buf);
-        const key, _ = try parse_key_hex(key_raw);
+        const key, _ = try parseKeyHex(key_raw);
 
         const daemon: Daemon.Permissions = daemon: {
             const daemon_dir = dir.openDir(
@@ -90,7 +90,7 @@ pub const Client = struct {
                 break :daemon .none;
             };
             defer daemon_dir.close(io);
-            break :daemon Daemon.Permissions.read_dir(
+            break :daemon Daemon.Permissions.readDir(
                 io,
                 daemon_dir,
             ) catch |err| {
@@ -98,7 +98,7 @@ pub const Client = struct {
                     .client_manager_load_client,
                     .err,
                     "Error loading client config for {s}/daemon: {any} (valid permissions: {s})",
-                    .{ name, err, comptime format_field_names(Daemon.Permissions.field_names) },
+                    .{ name, err, comptime formatFieldNames(Daemon.Permissions.field_names) },
                 );
                 return err;
             };
@@ -109,7 +109,7 @@ pub const Client = struct {
         var iter = dir.iterate();
         while (try iter.next(io)) |entry|
             if (entry.kind == .directory and !std.mem.eql(u8, entry.name, "daemon")) {
-                Workspace.validate_pattern(
+                Workspace.validatePattern(
                     entry.name,
                 ) catch |err| {
                     log(.client_manager_load_client, .err, "Invalid workspace pattern '{s}' for client '{s}': {any}", .{ entry.name, name, err });
@@ -118,7 +118,7 @@ pub const Client = struct {
                 const perm_dir = try dir.openDir(io, entry.name, .{ .iterate = true });
                 defer perm_dir.close(io);
 
-                const perms: Workspace.Permissions = Workspace.Permissions.read_dir(
+                const perms: Workspace.Permissions = Workspace.Permissions.readDir(
                     io,
                     perm_dir,
                 ) catch |err| {
@@ -126,7 +126,7 @@ pub const Client = struct {
                         .client_manager_load_client,
                         .err,
                         "Error loading client config for {s}/{s}: {any} (valid permissions: {s})",
-                        .{ name, entry.name, err, comptime format_field_names(Workspace.Permissions.field_names) },
+                        .{ name, entry.name, err, comptime formatFieldNames(Workspace.Permissions.field_names) },
                     );
                     return err;
                 };
@@ -142,7 +142,7 @@ pub const Client = struct {
     }
 
     pub fn workspace(self: @This(), name: []const u8) Workspace.Permissions {
-        const is_sys = Workspace.is_system_workspace_name(name);
+        const is_sys = Workspace.isSystemWorkspaceName(name);
         return if (is_sys and self.daemon.has(.workspace_system))
             .all
         else if (!is_sys and self.daemon.has(.workspace))
@@ -151,7 +151,7 @@ pub const Client = struct {
             var acc: Workspace.Permissions = .none;
             var iter = self.workspaces.iterator();
             while (iter.next()) |entry|
-                if (Workspace.pattern_matches(name, entry.key_ptr.*)) {
+                if (Workspace.patternMatches(name, entry.key_ptr.*)) {
                     acc.flags = @fromBackingInt(@backingInt(acc.flags) | @backingInt(entry.value_ptr.flags));
                 };
             break :perms acc;
@@ -187,7 +187,7 @@ pub fn release(self: *@This(), io: std.Io) void {
     self.mutex.unlockShared(io);
 }
 
-fn format_field_names(comptime names: []const []const u8) []const u8 {
+fn formatFieldNames(comptime names: []const []const u8) []const u8 {
     comptime {
         var out: []const u8 = "";
         for (names, 0..) |n, i| {
@@ -199,7 +199,7 @@ fn format_field_names(comptime names: []const []const u8) []const u8 {
     }
 }
 
-fn parse_key_hex(raw: []const u8) !struct { Crypt.Key, [64]u8 } {
+fn parseKeyHex(raw: []const u8) !struct { Crypt.Key, [64]u8 } {
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     if (trimmed.len != 64)
         return error.InvalidKey;
@@ -208,17 +208,17 @@ fn parse_key_hex(raw: []const u8) !struct { Crypt.Key, [64]u8 } {
     return .{ bytes, std.fmt.bytesToHex(bytes, .lower) };
 }
 
-fn parse_workspace_spec(raw: []const u8) !struct { []const u8, []const u8 } {
+fn parseWorkspaceSpec(raw: []const u8) !struct { []const u8, []const u8 } {
     const eq = std.mem.indexOfScalar(u8, raw, '=') orelse return error.InvalidWorkspaceSpec;
     const pattern = raw[0..eq];
     const spec = raw[eq + 1 ..];
-    try Workspace.validate_pattern(pattern);
+    try Workspace.validatePattern(pattern);
     if (std.mem.eql(u8, pattern, "daemon") or std.mem.eql(u8, pattern, "key"))
         return error.ReservedWorkspacePattern;
     return .{ pattern, spec };
 }
 
-fn find_client_by_key(
+fn findClientByKey(
     gpa: std.mem.Allocator,
     io: std.Io,
     clients_dir: std.Io.Dir,
@@ -236,13 +236,13 @@ fn find_client_by_key(
         defer cdir.close(io);
         var key_buf: [128]u8 = undefined;
         const key_raw = cdir.readFile(io, "key", &key_buf) catch continue;
-        const parsed_key, _ = parse_key_hex(key_raw) catch continue;
+        const parsed_key, _ = parseKeyHex(key_raw) catch continue;
         if (std.crypto.timing_safe.eql(Crypt.Key, parsed_key, key))
             break try gpa.dupe(u8, entry.name);
     } else null;
 }
 
-fn resolve_client_name(
+fn resolveClientName(
     gpa: std.mem.Allocator,
     io: std.Io,
     clients_dir: std.Io.Dir,
@@ -250,7 +250,7 @@ fn resolve_client_name(
 ) ![]u8 {
     return switch (id) {
         .name => |n| {
-            if (!domain.is_valid_name(n, false))
+            if (!domain.isValidName(n, false))
                 return error.InvalidClientName;
             const cdir = clients_dir.openDir(
                 io,
@@ -264,8 +264,8 @@ fn resolve_client_name(
             return try gpa.dupe(u8, n);
         },
         .key => |k| {
-            const parsed_key, _ = try parse_key_hex(k);
-            return (try find_client_by_key(gpa, io, clients_dir, parsed_key, null)) orelse
+            const parsed_key, _ = try parseKeyHex(k);
+            return (try findClientByKey(gpa, io, clients_dir, parsed_key, null)) orelse
                 error.ClientNotFound;
         },
     };
@@ -279,11 +279,11 @@ pub fn add(
     daemon_spec: []const u8,
     workspace_specs: []const []const u8,
 ) !void {
-    if (!domain.is_valid_name(name, false)) {
+    if (!domain.isValidName(name, false)) {
         log(.client_manager, .err, "Invalid client name '{s}'", .{name});
         return error.InvalidClientName;
     }
-    const key_bytes, const key_lower = parse_key_hex(
+    const key_bytes, const key_lower = parseKeyHex(
         key_hex,
     ) catch {
         log(.client_manager, .err, "Invalid client public key (expected 64 hex chars)", .{});
@@ -294,7 +294,7 @@ pub fn add(
     ) catch |err| {
         log(.client_manager, .err, "Invalid daemon permission spec '{s}' (valid: {s}, templates: none, all, monitor, sudo)", .{
             daemon_spec,
-            comptime format_field_names(Daemon.Permissions.field_names),
+            comptime formatFieldNames(Daemon.Permissions.field_names),
         });
         return err;
     };
@@ -303,7 +303,7 @@ pub fn add(
     defer parsed_ws.deinit(gpa);
 
     for (workspace_specs) |raw| {
-        const pattern, const spec = parse_workspace_spec(
+        const pattern, const spec = parseWorkspaceSpec(
             raw,
         ) catch |err| {
             log(.client_manager, .err, "Invalid workspace spec '{s}' (expected <pattern>=<perms>): {any}", .{ raw, err });
@@ -317,7 +317,7 @@ pub fn add(
             ) catch |err| {
                 log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, deploy, monitor, sudo)", .{
                     spec,
-                    comptime format_field_names(Workspace.Permissions.field_names),
+                    comptime formatFieldNames(Workspace.Permissions.field_names),
                 });
                 return err;
             };
@@ -337,7 +337,7 @@ pub fn add(
     } else |err| if (err != error.FileNotFound)
         return err;
 
-    if (try find_client_by_key(gpa, io, clients_dir, key_bytes, null)) |existing| {
+    if (try findClientByKey(gpa, io, clients_dir, key_bytes, null)) |existing| {
         defer gpa.free(existing);
         log(.client_manager, .err, "Key is already registered to client '{s}'", .{existing});
         return error.DuplicateClientKey;
@@ -351,7 +351,7 @@ pub fn add(
     defer client_dir.close(io);
     errdefer clients_dir.deleteTree(io, name) catch {};
 
-    try domain.write_file_atomic(io, client_dir, "key", &key_lower, .{
+    try domain.writeFileAtomic(io, client_dir, "key", &key_lower, .{
         .replace = true,
         .permissions = domain.readable_file_permissions,
     });
@@ -363,7 +363,7 @@ pub fn add(
             .{ .open_options = .{ .iterate = true } },
         );
         defer daemon_dir.close(io);
-        try daemon_perms.write_dir(io, daemon_dir);
+        try daemon_perms.writeDir(io, daemon_dir);
     }
 
     for (parsed_ws.items) |ws| {
@@ -377,7 +377,7 @@ pub fn add(
                 .{ .open_options = .{ .iterate = true } },
             );
             defer ws_dir.close(io);
-            try perms.write_dir(io, ws_dir);
+            try perms.writeDir(io, ws_dir);
         }
     }
 
@@ -401,7 +401,7 @@ pub fn update(
     );
     defer clients_dir.close(io);
 
-    const old_name = resolve_client_name(
+    const old_name = resolveClientName(
         gpa,
         io,
         clients_dir,
@@ -413,7 +413,7 @@ pub fn update(
     defer gpa.free(old_name);
 
     if (new_name) |nn| {
-        if (!domain.is_valid_name(nn, false)) {
+        if (!domain.isValidName(nn, false)) {
             log(.client_manager, .err, "Invalid client name '{s}'", .{nn});
             return error.InvalidClientName;
         }
@@ -426,13 +426,13 @@ pub fn update(
     }
 
     const parsed_new_key: ?[64]u8 = if (new_key) |nk| parsed_new_key: {
-        const key_bytes, const key_lower = parse_key_hex(
+        const key_bytes, const key_lower = parseKeyHex(
             nk,
         ) catch {
             log(.client_manager, .err, "Invalid client public key (expected 64 hex chars)", .{});
             return error.InvalidKey;
         };
-        if (try find_client_by_key(gpa, io, clients_dir, key_bytes, old_name)) |existing| {
+        if (try findClientByKey(gpa, io, clients_dir, key_bytes, old_name)) |existing| {
             defer gpa.free(existing);
             log(.client_manager, .err, "Key is already registered to client '{s}'", .{existing});
             return error.DuplicateClientKey;
@@ -457,14 +457,14 @@ pub fn update(
                 else
                     return err;
             defer ddir.close(io);
-            break :current try Daemon.Permissions.read_dir(io, ddir);
+            break :current try Daemon.Permissions.readDir(io, ddir);
         };
         break :next_daemon_perms current.apply(
             ds,
         ) catch |err| {
             log(.client_manager, .err, "Invalid daemon permission spec '{s}' (valid: {s}, templates: none, all, monitor, sudo)", .{
                 ds,
-                comptime format_field_names(Daemon.Permissions.field_names),
+                comptime formatFieldNames(Daemon.Permissions.field_names),
             });
             return err;
         };
@@ -474,7 +474,7 @@ pub fn update(
     defer ws_updates.deinit(gpa);
 
     for (workspace_specs) |raw| {
-        const pattern, const spec = parse_workspace_spec(
+        const pattern, const spec = parseWorkspaceSpec(
             raw,
         ) catch |err| {
             log(.client_manager, .err, "Invalid workspace spec '{s}' (expected <pattern>=<perms>): {any}", .{ raw, err });
@@ -495,14 +495,14 @@ pub fn update(
                 else
                     return err;
             defer wdir.close(io);
-            break :current try Workspace.Permissions.read_dir(io, wdir);
+            break :current try Workspace.Permissions.readDir(io, wdir);
         };
         const next = current.apply(
             spec,
         ) catch |err| {
             log(.client_manager, .err, "Invalid workspace permission spec '{s}' (valid: {s}, templates: none, all, read, deploy, monitor, sudo)", .{
                 spec,
-                comptime format_field_names(Workspace.Permissions.field_names),
+                comptime formatFieldNames(Workspace.Permissions.field_names),
             });
             return err;
         };
@@ -510,7 +510,7 @@ pub fn update(
     }
 
     if (parsed_new_key) |key_lower|
-        try domain.write_file_atomic(io, client_dir, "key", &key_lower, .{
+        try domain.writeFileAtomic(io, client_dir, "key", &key_lower, .{
             .replace = true,
             .permissions = domain.readable_file_permissions,
         });
@@ -527,7 +527,7 @@ pub fn update(
                         .{ .open_options = .{ .iterate = true } },
                     );
                     defer daemon_dir.close(io);
-                    try dp.write_dir(io, daemon_dir);
+                    try dp.writeDir(io, daemon_dir);
                 };
 
     for (ws_updates.items) |u| {
@@ -544,7 +544,7 @@ pub fn update(
                             .{ .open_options = .{ .iterate = true } },
                         );
                         defer ws_dir.close(io);
-                        try perms.write_dir(io, ws_dir);
+                        try perms.writeDir(io, ws_dir);
                     }
             else
                 client_dir.deleteTree(io, pattern) catch |err|
@@ -566,7 +566,7 @@ pub fn update(
     clinternal.reload(io);
 }
 
-pub fn client_path(gpa: std.mem.Allocator, io: std.Io, id: ClientId) ![]u8 {
+pub fn clientPath(gpa: std.mem.Allocator, io: std.Io, id: ClientId) ![]u8 {
     const clients_dir = std.Io.Dir.cwd().openDir(
         io,
         paths.weft_config_clients,
@@ -576,7 +576,7 @@ pub fn client_path(gpa: std.mem.Allocator, io: std.Io, id: ClientId) ![]u8 {
         else => err,
     };
     defer clients_dir.close(io);
-    const name = try resolve_client_name(gpa, io, clients_dir, id);
+    const name = try resolveClientName(gpa, io, clients_dir, id);
     defer gpa.free(name);
     return try gpa.print("{s}{s}", .{ paths.weft_config_clients, name });
 }

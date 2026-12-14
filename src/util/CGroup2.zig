@@ -83,18 +83,18 @@ pub const Metrics = struct {
     events: Events = .{},
 };
 
-pub fn init_absolute_take(path: []const u8) @This() {
+pub fn initAbsoluteTake(path: []const u8) @This() {
     return .{
         .path = path,
     };
 }
 
-pub fn init_absolute(gpa: std.mem.Allocator, path: []const u8) !@This() {
-    return .init_absolute_take(try gpa.dupe(u8, path));
+pub fn initAbsolute(gpa: std.mem.Allocator, path: []const u8) !@This() {
+    return .initAbsoluteTake(try gpa.dupe(u8, path));
 }
 
 pub fn init(gpa: std.mem.Allocator, name: []const u8) !@This() {
-    return .init_absolute_take(try std.fs.path.join(gpa, &.{ cgroup_root, name }));
+    return .initAbsoluteTake(try std.fs.path.join(gpa, &.{ cgroup_root, name }));
 }
 
 pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
@@ -112,7 +112,7 @@ pub fn destroy(self: @This(), io: std.Io) !void {
 }
 
 pub fn child(self: @This(), gpa: std.mem.Allocator, sub_name: []const u8) !@This() {
-    return .init_absolute_take(try std.fs.path.join(gpa, &.{ self.path, sub_name }));
+    return .initAbsoluteTake(try std.fs.path.join(gpa, &.{ self.path, sub_name }));
 }
 
 pub inline fn _write(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []const u8, data: []const u8) !void {
@@ -135,7 +135,7 @@ pub inline fn _readbuf(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []c
     return try std.Io.Dir.cwd().readFile(io, path, buf);
 }
 
-pub fn procs_list(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![]i64 {
+pub fn procsList(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![]i64 {
     const path = try std.fs.path.join(gpa, &.{ self.path, cgroup_procs });
     defer gpa.free(path);
     var f = try std.Io.Dir.cwd().openFile(io, path, .{});
@@ -156,14 +156,14 @@ pub fn procs_list(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![]i64 {
     return try pids.toOwnedSlice(gpa);
 }
 
-pub fn procs_add(self: @This(), gpa: std.mem.Allocator, io: std.Io, pid: i64) !void {
+pub fn procsAdd(self: @This(), gpa: std.mem.Allocator, io: std.Io, pid: i64) !void {
     log(.cgroup2, .debug, "adding pid {d} to cgroup {s}", .{ pid, self.path });
     const write = try gpa.print("{d}\n", .{pid});
     defer gpa.free(write);
     try _write(gpa, io, self.path, cgroup_procs, write);
 }
 
-pub fn self_pid() i64 {
+pub fn selfPid() i64 {
     return switch (builtin.os.tag) {
         .windows => std.os.windows.GetCurrentProcessId(),
         .linux => std.os.linux.getpid(),
@@ -176,7 +176,7 @@ pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     return try _write(gpa, io, self.path, cgroup_kill, "1");
 }
 
-pub fn frozen_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: bool) !void {
+pub fn frozenSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: bool) !void {
     return try _write(
         gpa,
         io,
@@ -189,7 +189,7 @@ pub fn frozen_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: bool) 
     );
 }
 
-pub fn frozen_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+pub fn frozenGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
     var buf: [2]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, cgroup_freeze, &buf);
     return if (content.len > 0 and content[0] == '1')
@@ -200,7 +200,7 @@ pub fn frozen_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
         error.Unexpected;
 }
 
-pub fn pids_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
+pub fn pidsMaxSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -210,7 +210,7 @@ pub fn pids_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64
     try _write(gpa, io, self.path, pids_max, write orelse "max");
 }
 
-pub fn pids_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
+pub fn pidsMaxGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, pids_max, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -220,26 +220,26 @@ pub fn pids_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
         try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn pids_current_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
+pub fn pidsCurrentGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, pids_current, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     return try std.fmt.parseInt(u32, trimmed, 10);
 }
 
-pub fn subtree_control_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, controllers: []const u8) !void {
+pub fn subtreeControlSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, controllers: []const u8) !void {
     return try _write(gpa, io, self.path, cgroup_subtree_control, controllers);
 }
 
-pub fn subtree_control_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![:0]const u8 {
+pub fn subtreeControlGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![:0]const u8 {
     return try _readalloc(gpa, io, self.path, cgroup_subtree_control);
 }
 
-pub fn controllers_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![:0]const u8 {
+pub fn controllersGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![:0]const u8 {
     return try _readalloc(gpa, io, self.path, cgroup_controllers);
 }
 
-pub fn events_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Events {
+pub fn eventsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Events {
     var buf: [128]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, cgroup_events, &buf);
     var ev: Events = .{};
@@ -256,13 +256,13 @@ pub fn events_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Events {
     return ev;
 }
 
-pub fn is_active(self: @This(), gpa: std.mem.Allocator, io: std.Io) bool {
+pub fn isActive(self: @This(), gpa: std.mem.Allocator, io: std.Io) bool {
     var buf: [16]u8 = undefined;
     const content = _readbuf(gpa, io, self.path, cgroup_procs, &buf) catch return false;
     return content.len > 0;
 }
 
-pub fn memory_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
+pub fn memoryMaxSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -272,7 +272,7 @@ pub fn memory_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u
     try _write(gpa, io, self.path, memory_max, write orelse "max");
 }
 
-pub fn memory_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
+pub fn memoryMaxGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_max, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -282,7 +282,7 @@ pub fn memory_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
         try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_high_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
+pub fn memoryHighSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -292,7 +292,7 @@ pub fn memory_high_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?
     try _write(gpa, io, self.path, memory_high, write orelse "max");
 }
 
-pub fn memory_high_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
+pub fn memoryHighGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_high, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -302,21 +302,21 @@ pub fn memory_high_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 
         try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_current_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
+pub fn memoryCurrentGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_current, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     return try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_peak_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
+pub fn memoryPeakGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_peak, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     return try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_swap_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
+pub fn memorySwapMaxSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -326,7 +326,7 @@ pub fn memory_swap_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, va
     try _write(gpa, io, self.path, memory_swap_max, write orelse "max");
 }
 
-pub fn memory_swap_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
+pub fn memorySwapMaxGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_swap_max, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -336,7 +336,7 @@ pub fn memory_swap_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?
         try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_oom_group_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: bool) !void {
+pub fn memoryOomGroupSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: bool) !void {
     return try _write(
         gpa,
         io,
@@ -349,7 +349,7 @@ pub fn memory_oom_group_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, v
     );
 }
 
-pub fn memory_oom_group_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+pub fn memoryOomGroupGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
     var buf: [2]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_oom_group, &buf);
     return if (content.len > 0 and content[0] == '1')
@@ -360,7 +360,7 @@ pub fn memory_oom_group_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !
         error.Unexpected;
 }
 
-pub fn cpu_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, quota: ?u64, period: ?u64) !void {
+pub fn cpuMaxSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, quota: ?u64, period: ?u64) !void {
     const p = period orelse 100000;
     const write = if (quota) |q|
         try gpa.print("{d} {d}", .{ q, p })
@@ -370,7 +370,7 @@ pub fn cpu_max_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, quota: ?u6
     try _write(gpa, io, self.path, cpu_max, write);
 }
 
-pub fn cpu_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuMax {
+pub fn cpuMaxGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuMax {
     var buf: [64]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, cpu_max, &buf);
     var it = std.mem.tokenizeScalar(u8, content, ' ');
@@ -387,7 +387,7 @@ pub fn cpu_max_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuMax {
     };
 }
 
-pub fn cpu_stat_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuStat {
+pub fn cpuStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuStat {
     var buf: [512]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, cpu_stat, &buf);
     var stat: CpuStat = .{};
@@ -413,7 +413,7 @@ pub fn cpu_stat_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuStat 
     return stat;
 }
 
-pub fn cpu_weight_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u32) !void {
+pub fn cpuWeightSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u32) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -423,7 +423,7 @@ pub fn cpu_weight_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u
     try _write(gpa, io, self.path, cpu_weight, write orelse "default");
 }
 
-pub fn cpu_weight_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
+pub fn cpuWeightGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, cpu_weight, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -433,7 +433,7 @@ pub fn cpu_weight_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
         try std.fmt.parseInt(u32, trimmed, 10);
 }
 
-pub fn io_weight_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u32) !void {
+pub fn ioWeightSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u32) !void {
     const write = if (val) |v|
         try gpa.print("{d}", .{v})
     else
@@ -443,7 +443,7 @@ pub fn io_weight_set(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u3
     try _write(gpa, io, self.path, io_weight, write orelse "default");
 }
 
-pub fn io_weight_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
+pub fn ioWeightGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, io_weight, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
@@ -455,14 +455,14 @@ pub fn io_weight_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
     } else try std.fmt.parseInt(u32, trimmed, 10);
 }
 
-pub fn memory_swap_current_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
+pub fn memorySwapCurrentGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u64 {
     var buf: [32]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_swap_current, &buf);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     return try std.fmt.parseInt(u64, trimmed, 10);
 }
 
-pub fn memory_events_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !MemoryEvents {
+pub fn memoryEventsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !MemoryEvents {
     var buf: [256]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, memory_events, &buf);
     var ev: MemoryEvents = .{};
@@ -486,7 +486,7 @@ pub fn memory_events_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Mem
     return ev;
 }
 
-pub fn io_stat_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
+pub fn ioStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
     var buf: [2048]u8 = undefined;
     const content = try _readbuf(gpa, io, self.path, io_stat, &buf);
     var stat: IoStat = .{};
@@ -511,31 +511,31 @@ pub fn io_stat_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
     return stat;
 }
 
-pub fn limits_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Limits {
+pub fn limitsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Limits {
     var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
     dir.close(io);
     return .{
-        .cpu_max = self.cpu_max_get(gpa, io) catch .{},
-        .cpu_weight = self.cpu_weight_get(gpa, io) catch null,
-        .memory_max = self.memory_max_get(gpa, io) catch null,
-        .memory_high = self.memory_high_get(gpa, io) catch null,
-        .swap_max = self.memory_swap_max_get(gpa, io) catch null,
-        .pids_max = self.pids_max_get(gpa, io) catch null,
-        .io_weight = self.io_weight_get(gpa, io) catch null,
+        .cpu_max = self.cpuMaxGet(gpa, io) catch .{},
+        .cpu_weight = self.cpuWeightGet(gpa, io) catch null,
+        .memory_max = self.memoryMaxGet(gpa, io) catch null,
+        .memory_high = self.memoryHighGet(gpa, io) catch null,
+        .swap_max = self.memorySwapMaxGet(gpa, io) catch null,
+        .pids_max = self.pidsMaxGet(gpa, io) catch null,
+        .io_weight = self.ioWeightGet(gpa, io) catch null,
     };
 }
 
-pub fn metrics_get(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Metrics {
+pub fn metricsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Metrics {
     var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
     dir.close(io);
     return .{
-        .pids = self.pids_current_get(gpa, io) catch 0,
-        .memory_bytes = self.memory_current_get(gpa, io) catch 0,
-        .memory_peak_bytes = self.memory_peak_get(gpa, io) catch 0,
-        .swap_bytes = self.memory_swap_current_get(gpa, io) catch 0,
-        .cpu = self.cpu_stat_get(gpa, io) catch .{},
-        .io = self.io_stat_get(gpa, io) catch .{},
-        .memory_events = self.memory_events_get(gpa, io) catch .{},
-        .events = self.events_get(gpa, io) catch .{},
+        .pids = self.pidsCurrentGet(gpa, io) catch 0,
+        .memory_bytes = self.memoryCurrentGet(gpa, io) catch 0,
+        .memory_peak_bytes = self.memoryPeakGet(gpa, io) catch 0,
+        .swap_bytes = self.memorySwapCurrentGet(gpa, io) catch 0,
+        .cpu = self.cpuStatGet(gpa, io) catch .{},
+        .io = self.ioStatGet(gpa, io) catch .{},
+        .memory_events = self.memoryEventsGet(gpa, io) catch .{},
+        .events = self.eventsGet(gpa, io) catch .{},
     };
 }
