@@ -1,4 +1,5 @@
 const std = @import("std");
+const domain = @import("../domain/domain.zig");
 
 const UUIDv7 = @This();
 
@@ -7,7 +8,7 @@ bytes: [16]u8,
 pub fn now(io: std.Io) !UUIDv7 {
     var bytes: [16]u8 = undefined;
 
-    try io.randomSecure(&bytes);
+    try domain.randomSecure(io, &bytes);
 
     const now_ms = std.Io.Clock.now(.awake, io).toMilliseconds();
     std.mem.writeInt(u48, bytes[0..6], @intCast(now_ms), .big);

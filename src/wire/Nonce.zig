@@ -1,3 +1,5 @@
+const domain = @import("../domain/domain.zig");
+
 base: u128,
 counter: u64,
 
@@ -16,7 +18,7 @@ pub fn zero() @This() {
 
 pub fn random(io: std.Io) !@This() {
     var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
-    try io.randomSecure(&seed);
+    try domain.randomSecure(io, &seed);
     var chacha = std.Random.DefaultCsprng.init(seed);
     const base = chacha.random().int(u128);
     return init(base);

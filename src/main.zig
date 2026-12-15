@@ -205,6 +205,7 @@ const Argz = union(enum) {
     },
 
     supervised: union(enum) {
+        pub const hidden = !include_daemon;
         pub const doc =
             \\Communicate with the task supervisor from inside a running task.
             \\Talks over the UNIX socket at $WEFT_SUPERVISOR_SOCK (/run/weft/supervisor.sock
@@ -212,12 +213,26 @@ const Argz = union(enum) {
             \\/usr/local/bin/weft inside tasks, even when host binary isolation is enabled.
         ;
         pub const doc_ready = "Notify the supervisor that a .service task is ready to serve";
+        pub const doc_kill = "Ask the supervisor to terminate the current task";
+        pub const doc_freeze = "Ask the supervisor to freeze (pause) the current task";
         ready: struct {
             pub const doc =
                 \\Notify the supervisor that a .service task is ready.
                 \\Transitions the task immediately from .running to .serving, harvests outputs,
                 \\and runs deferred .sibling handling when .service.siblings = .ready.
                 \\Required for services configured with .service.ready = .{ .within = N }.
+            ;
+        },
+        kill: struct {
+            pub const doc =
+                \\Ask the supervisor to immediately terminate the current task and its process group.
+                \\Marks the task status as .killed.
+            ;
+        },
+        freeze: struct {
+            pub const doc =
+                \\Ask the supervisor to freeze (pause) the current task and its process group.
+                \\Marks the task status as .frozen until resumed with SIGCONT.
             ;
         },
     },
@@ -292,6 +307,7 @@ const Argz = union(enum) {
         follow: bool = false,
     },
     env: struct {
+        pub const hidden = !include_daemon;
         pub const doc =
             \\Run a local shell or command in one or more pipeline or environment contexts.
             \\Reuses the exact same Nix packages as your local daemon (/var/lib/weft/nix/store),
@@ -503,6 +519,7 @@ const Argz = union(enum) {
         },
     },
     zoto: union(enum) {
+        pub const hidden = !include_daemon;
         pub const doc = "Inspect, encode, and edit zoto binary files via ZOTON (Zoto Object Notation)";
         decode: struct {
             pub const doc = "Decode a zoto binary stream or file to ZOTON or newline-delimited JSON";
@@ -622,9 +639,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 clinternal.reload(io);
             },
         },
-        .supervised => |s| switch (s) {
-            .ready => return supervisor.supervised.ready(io, &environ_map),
-        },
+        .supervised => |s| if (include_daemon)
+            return try supervisor.supervised.request(io, &environ_map, switch (s) {
+                .ready => .ready,
+                .kill => .kill,
+                .freeze => .freeze,
+            }),
         .supervisor => |s| if (include_daemon) switch (s) {
             .supervise => |a| {
                 const task: Task = .{ .id = .{
@@ -685,7 +705,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 },
             }, cmd.follow, &environ_map);
         },
-        .env => |cmd| {
+        .env => |cmd| if (include_daemon) {
             const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{});
             defer project_dir.close(io);
@@ -1054,7 +1074,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     term.println("sig: \"{s}\"", .{sig});
             },
         },
-        .zoto => |z| switch (z) {
+        .zoto => |z| if (include_daemon) switch (z) {
             .decode => |d| try cmd_zoto.runDecode(
                 gpa,
                 io,

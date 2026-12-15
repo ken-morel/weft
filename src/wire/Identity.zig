@@ -23,7 +23,7 @@ pub fn fromSeed(seed: [seed_length]u8) !@This() {
 }
 pub fn generate(io: std.Io) !@This() {
     var seed: [seed_length]u8 = undefined;
-    try io.randomSecure(&seed);
+    try domain.randomSecure(io, &seed);
     return fromSeed(seed);
 }
 

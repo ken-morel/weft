@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const domain = @import("../domain/domain.zig");
 const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
@@ -18,7 +19,7 @@ pub const Id = bitpack struct(u40) {
         const ms_since_epoch = wall_ms -| epoch_ms;
         const ticks: u40 = @truncate(ms_since_epoch / 250);
         var salt: [2]u8 = undefined;
-        try io.randomSecure(&salt);
+        try domain.randomSecure(io, &salt);
         const salt_u10: u40 = std.mem.readInt(u16, &salt, .little) & 0x3FF;
 
         return @fromBackingInt((ticks << 10) | salt_u10);

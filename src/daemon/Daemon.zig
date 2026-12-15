@@ -353,7 +353,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     }
 
     var challenge: [32]u8 = undefined;
-    try self.io.randomSecure(&challenge);
+    try domain.randomSecure(self.io, &challenge);
     const temp_dh = std.crypto.dh.X25519.KeyPair.generate(self.io);
     const out_nonce = try Crypt.Nonce.random(self.io);
 

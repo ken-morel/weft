@@ -2,35 +2,32 @@ const std = @import("std");
 
 const EventFd = @This();
 
-pub const Kind = enum {
-    manual,
-    signal,
-    pid,
-    timer,
-    raw,
-};
-
-pub const ManualOpts = struct {
-    initval: u32 = 0,
-    nonblock: bool = true,
-    cloexec: bool = true,
-    semaphore: bool = false,
-};
-
-pub const SignalOpts = struct {
-    block: bool = true,
-    nonblock: bool = true,
-    cloexec: bool = true,
-};
-
-pub const PidOpts = struct {
-    nonblock: bool = false,
-};
-
-pub const TimerOpts = struct {
-    clock: std.os.linux.timerfd_clockid_t = .MONOTONIC,
-    nonblock: bool = true,
-    cloexec: bool = true,
+pub const Opts = union(enum) {
+    manual: struct {
+        initval: u32 = 0,
+        nonblock: bool = true,
+        cloexec: bool = true,
+        semaphore: bool = false,
+    },
+    signal: struct {
+        signals: []const std.os.linux.SIG,
+        block: bool = true,
+        nonblock: bool = true,
+        cloexec: bool = true,
+    },
+    pid: struct {
+        pid: std.posix.pid_t,
+        nonblock: bool = false,
+    },
+    timer: struct {
+        clock: std.os.linux.timerfd_clockid_t = .MONOTONIC,
+        nonblock: bool = true,
+        cloexec: bool = true,
+    },
+    fd: struct {
+        fd: std.os.linux.fd_t,
+        owned: bool = false,
+    },
 };
 
 pub const PollItem = struct {
@@ -39,82 +36,79 @@ pub const PollItem = struct {
 };
 
 fd: std.os.linux.fd_t,
-kind: Kind,
 owned: bool = true,
 
-pub fn manual(opts: ManualOpts) !@This() {
-    var flags: u32 = 0;
-    if (opts.cloexec)
-        flags |= std.os.linux.EFD.CLOEXEC;
-    if (opts.nonblock)
-        flags |= std.os.linux.EFD.NONBLOCK;
-    if (opts.semaphore)
-        flags |= std.os.linux.EFD.SEMAPHORE;
+pub fn init(init_opts: Opts) !@This() {
+    return opts: switch (init_opts) {
+        .manual => |opts| {
+            var flags: u32 = 0;
+            if (opts.cloexec)
+                flags |= std.os.linux.EFD.CLOEXEC;
+            if (opts.nonblock)
+                flags |= std.os.linux.EFD.NONBLOCK;
+            if (opts.semaphore)
+                flags |= std.os.linux.EFD.SEMAPHORE;
 
-    const rc = std.os.linux.eventfd(opts.initval, flags);
-    return if (std.os.linux.errno(rc) != .SUCCESS)
-        error.EventfdFailed
-    else .{
-        .fd = @intCast(rc),
-        .kind = .manual,
-    };
-}
+            const rc = std.os.linux.eventfd(opts.initval, flags);
+            break :opts if (std.os.linux.errno(rc) != .SUCCESS)
+                error.EventfdFailed
+            else
+                .{
+                    .fd = @intCast(rc),
+                };
+        },
+        .signal => |opts| {
+            var mask = std.os.linux.sigemptyset();
+            for (opts.signals) |sig|
+                std.os.linux.sigaddset(&mask, sig);
 
-pub fn signal(signals: []const std.os.linux.SIG, opts: SignalOpts) !@This() {
-    var mask = std.os.linux.sigemptyset();
-    for (signals) |sig|
-        std.os.linux.sigaddset(&mask, sig);
+            if (opts.block and
+                std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, null)) != .SUCCESS)
+                break :opts error.SigprocmaskFailed;
 
-    if (opts.block and std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, null)) != .SUCCESS)
-        return error.SigprocmaskFailed;
+            var flags: u32 = 0;
+            if (opts.cloexec)
+                flags |= std.os.linux.SFD.CLOEXEC;
+            if (opts.nonblock)
+                flags |= std.os.linux.SFD.NONBLOCK;
 
-    var flags: u32 = 0;
-    if (opts.cloexec)
-        flags |= std.os.linux.SFD.CLOEXEC;
-    if (opts.nonblock)
-        flags |= std.os.linux.SFD.NONBLOCK;
-
-    const rc = std.os.linux.signalfd(-1, &mask, flags);
-    return if (std.os.linux.errno(rc) != .SUCCESS)
-        error.SignalfdFailed
-    else .{
-        .fd = @intCast(rc),
-        .kind = .signal,
-    };
-}
-
-pub fn pid(target_pid: std.posix.pid_t, opts: PidOpts) !@This() {
-    const flags: u32 = if (opts.nonblock)
-        @as(u32, 1 << @bitOffsetOf(std.os.linux.O, "NONBLOCK"))
-    else
-        0;
-    const rc = std.os.linux.pidfd_open(target_pid, flags);
-    return if (std.os.linux.errno(rc) != .SUCCESS)
-        error.PidfdOpenFailed
-    else .{
-        .fd = @intCast(rc),
-        .kind = .pid,
-    };
-}
-
-pub fn timer(opts: TimerOpts) !@This() {
-    const rc = std.os.linux.timerfd_create(opts.clock, .{
-        .CLOEXEC = opts.cloexec,
-        .NONBLOCK = opts.nonblock,
-    });
-    return if (std.os.linux.errno(rc) != .SUCCESS)
-        error.TimerfdCreateFailed
-    else .{
-        .fd = @intCast(rc),
-        .kind = .timer,
-    };
-}
-
-pub fn fromFd(fd: std.os.linux.fd_t) @This() {
-    return .{
-        .fd = fd,
-        .kind = .raw,
-        .owned = false,
+            const rc = std.os.linux.signalfd(-1, &mask, flags);
+            break :opts if (std.os.linux.errno(rc) != .SUCCESS)
+                error.SignalfdFailed
+            else
+                .{
+                    .fd = @intCast(rc),
+                };
+        },
+        .pid => |opts| {
+            const flags: u32 = if (opts.nonblock)
+                @as(u32, 1 << @bitOffsetOf(std.os.linux.O, "NONBLOCK"))
+            else
+                0;
+            const rc = std.os.linux.pidfd_open(opts.pid, flags);
+            break :opts if (std.os.linux.errno(rc) != .SUCCESS)
+                error.PidfdOpenFailed
+            else
+                .{
+                    .fd = @intCast(rc),
+                };
+        },
+        .timer => |opts| {
+            const rc = std.os.linux.timerfd_create(opts.clock, .{
+                .CLOEXEC = opts.cloexec,
+                .NONBLOCK = opts.nonblock,
+            });
+            break :opts if (std.os.linux.errno(rc) != .SUCCESS)
+                error.TimerfdCreateFailed
+            else
+                .{
+                    .fd = @intCast(rc),
+                };
+        },
+        .fd => |opts| .{
+            .fd = opts.fd,
+            .owned = opts.owned,
+        },
     };
 }
 
@@ -195,8 +189,7 @@ pub fn remaining(self: @This()) !std.os.linux.itimerspec {
 }
 
 pub fn wait(self: @This(), timeout_ms: ?i32) !bool {
-    const res = try poll(1, .{self}, timeout_ms);
-    return res.isReady(0);
+    return (try poll(1, .{self}, timeout_ms)).isReady(0);
 }
 
 pub fn PollResult(comptime n: usize) type {
@@ -273,8 +266,9 @@ pub fn pollItems(comptime n: usize, items: [n]PollItem, timeout_ms: ?i32) !PollR
 fn nsToTimespec(ns: i64) std.os.linux.timespec {
     return if (ns <= 0)
         .{ .sec = 0, .nsec = 0 }
-    else .{
-        .sec = @divTrunc(ns, std.time.ns_per_s),
-        .nsec = @rem(ns, std.time.ns_per_s),
-    };
+    else
+        .{
+            .sec = @divTrunc(ns, std.time.ns_per_s),
+            .nsec = @rem(ns, std.time.ns_per_s),
+        };
 }

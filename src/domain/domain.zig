@@ -3,6 +3,19 @@ const builtin = @import("builtin");
 
 const log = @import("log.zig").log;
 
+pub fn randomSecure(io: std.Io, buf: []u8) !void {
+    io.randomSecure(buf) catch |err| if (err == error.EntropyUnavailable) {
+        const S = struct {
+            var warned = false;
+        };
+        if (!S.warned) {
+            S.warned = true;
+            log(.default, .warn, "CSPRNG unavailable ({any}); falling back to non-cryptographic io.random", .{err});
+        }
+        io.random(buf);
+    } else return err;
+}
+
 pub const read_only_user_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
     @fromBackingInt(@intCast(@as(u32, std.os.linux.S.IRUSR | std.os.linux.S.IWUSR)))
 else
@@ -86,7 +99,7 @@ pub fn createDirAtomic(
 
     const base = std.fs.path.basename(trimmed);
     var rand_bytes: [4]u8 = undefined;
-    try io.randomSecure(&rand_bytes);
+    try randomSecure(io, &rand_bytes);
     const hex = std.fmt.bytesToHex(rand_bytes, .lower);
     const staging_path = if (std.fs.path.dirname(trimmed)) |parent|
         try gpa.print("{s}/.{s}.tmp.{s}", .{ parent, base, &hex })

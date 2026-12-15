@@ -186,3 +186,14 @@ pub const DaemonMsg = union(enum) {
 
     const hash = zoto.hashType(@This());
 };
+
+pub const supervised = struct {
+    pub const Req = union(enum) {
+        ready,
+        freeze,
+        kill,
+    };
+    pub const Res = union(enum) {
+        ok,
+    };
+};

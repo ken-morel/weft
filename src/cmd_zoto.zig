@@ -496,7 +496,7 @@ pub fn runEdit(
     }
 
     var rand_bytes: [8]u8 = undefined;
-    try io.randomSecure(&rand_bytes);
+    try domain.randomSecure(io, &rand_bytes);
     const rand_hex = std.fmt.bytesToHex(rand_bytes, .lower);
     const tmp_path = try gpa.print("/tmp/weft-zoto-{s}.zon", .{rand_hex});
     defer gpa.free(tmp_path);
