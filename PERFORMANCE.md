@@ -1,0 +1,142 @@
+# Weft Performance & Memory Analysis
+
+This document records empirical measurements, architectural memory budgets, request latencies, and scaling behavior for Weft (`v0.4.0`, multiplexed `Warp` transport over `Crypt.Reader`/`Crypt.Writer`). It is intended as an engineering reference for capacity planning, diagnosing regressions, and prioritizing future optimizations.
+
+---
+
+## 1. Executive Synthesis
+
+Weft's architecture is designed to run comfortably on constrained Linux hosts (down to **128 MiB / 1 vCPU** micro-VPSs) while scaling cleanly to multi-core build servers:
+
+- **Flagship (`ReleaseSafe` + `smp_allocator`) stays at 10.4–12.1 MiB RSS** under real multi-project deployments on 1–2 vCPU profiles (`atomic`, `tiny`, `small`) and **17.2 MiB RSS** under 6 simultaneous clients / 25 threads (`large`), with zero timeouts or protocol errors.
+- **`ReleaseSmall` (`-small`, 1.8 MB static binary) hits 7.1–8.1 MiB RSS** under load on 1-vCPU profiles (`atomic`, `tiny`) and **2.8 MiB idle**, making a `< 10 MiB` daemon budget comfortably achievable on 128 MiB hosts.
+- **Memory automatically scales with CPU count**: Zig's `std.heap.smp_allocator` maintains per-CPU 64 KiB slab pools (`index = tid % cpu_count`) that never `munmap` small slabs back to the OS. On a 16-core workstation, slabs warm up across all cores (~15–17 MiB RSS); on a 1-core VPS, `SmpAllocator` allocates only **1** slab set (~7–10 MiB RSS).
+- **Supervisors share executable code with the daemon**: Every supervisor executes the same world binary inode (`/var/lib/weft/worlds/weft.<uuid>`). Linux shares all clean `.text` and `.rodata` pages in the page cache across the daemon and every running supervisor, so additional tasks only add private dirty pages (~1–3 MiB PSS in release builds).
+- **The single largest hidden RAM risk is cold Nix provisioning**, not the daemon itself: `src/nix/nix.zig` allows `max_parallel_downloads = 6`, and each concurrent `xz`/`zstd` NAR unpack allocates **8–24 MiB** transiently (up to **~96–144 MiB** peak if 6 `xz` packages unpack simultaneously). Once packages are cached in `/var/lib/weft/nix/store/`, provisioning uses ~0 extra RAM.
+
+---
+
+## 2. Build Mode Tradeoffs (`ReleaseSafe` vs `ReleaseSmall` vs `Debug`)
+
+| Dimension | `ReleaseSafe` *(Flagship)* | `ReleaseSmall` (`-small`) | `Debug` |
+| :--- | :--- | :--- | :--- |
+| **Compiler / Allocator** | LLVM `-O2` + `smp_allocator` | LLVM `-Oz` + `smp_allocator` | Self-hosted + `SafeAllocator` |
+| **Runtime safety checks** | **Full** (bounds, overflow, alignment, `unreachable`, null/error unwrap) | Stripped (UB on violation) | **Full** + UAF `0x55` poison + 11-frame alloc traces |
+| **Crash diagnostics** | Clear panic messages & stack traces | Minimal / stripped | Full traces + immediate UAF detection |
+| **Binary / `.text` size** | 22 MB unstripped / **3.86 MiB** `.text` | **1.8 MB** / **1.85 MiB** `.text` | 81 MB / 17.48 MiB `.text` |
+| **Daemon RSS (1 vCPU load)** | 10.4 – 11.4 MiB | **7.1 – 8.1 MiB** | 21.8 – 70.9 MiB |
+| **Daemon RSS (all cores, 6 clients)** | **17.2 MiB** | 18.6 MiB | 78.8 MiB |
+| **Compressed push speed (`@backend`)** | **6.4 MB/s** | 1.7 – 2.7 MB/s | 3.8 MB/s |
+
+### Which build to choose
+- **Default / Production (`ReleaseSafe`)**: Best overall choice. For a root daemon parsing network frames and managing namespaces/filesystems, keeping Zig's runtime safety checks prevents silent memory corruption and gives actionable crash logs — while running **2–3× faster** on encrypted/compressed transfers than `ReleaseSmall` (LLVM `-O2` vectorizes `XChaCha20` and `zstd`, whereas `-Oz` does not). At high concurrency (`large`), `ReleaseSafe` also uses slightly *less* RAM than `ReleaseSmall` because `SmpAllocator` slabs outweigh `.text` size.
+- **128–256 MiB Micro-VPS (`ReleaseSmall` / `-small`)**: Worth using when every megabyte matters. Saves ~2–3.3 MiB of RSS on 1-vCPU hosts (`7.1 MiB` vs `10.4 MiB` on `atomic`) and shrinks disk footprint to 1.8 MB. Tradeoff: ~2–3× slower compressed transfers and no runtime safety checks.
+- **Local Development / Bug Hunting (`Debug`)**: **Do not use in production.** `SafeAllocator` retains metadata and 11-frame stack traces, pushing RSS to **22–79 MiB** under load. Use `Debug` specifically to catch use-after-free bugs (poisoned with `0x55` / `UUUU`) and fast non-LLVM rebuilds (~10s vs ~3m).
+
+---
+
+## 3. Scaling Across Host Tiers (`Scale` Profiles)
+
+| Profile | Target Host | `max_workers` | `max_clients` | `queue_size` | `compress` | `decompress` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `atomic` | 128 MiB RAM, 1 vCPU (micro VPS / Pi) | `2` | `2` | `2` | `false` | `false` |
+| `tiny` | 256–512 MiB RAM, 1 vCPU (budget VPS) | `4` | `4` | `4` | `false` | `true` |
+| `small` *(default)* | 1–4 GiB RAM, 2–4 vCPU (standard VPS) | `8` | `8` | `4` | `false` | `true` |
+| `large` | 8+ GiB RAM, 4+ vCPU (build / dedicated) | `32` | `32` | `8` | `true` | `true` |
+
+### How each knob scales RAM & performance
+- **`max_clients` (= max `Warp` sessions)**: Each persistent client connection costs **~40–60 KiB idle** (4 × 4 KiB I/O & `Crypt` buffers + `Warp` port table + 1 reader thread). Excess clients block cleanly in the TCP accept queue until a slot frees.
+- **`max_workers` (global concurrent RPC handlers + per-client `Warp` zocket limit)**:
+  - Small RPCs (`artifact_has`, `task_spawn`, `task_poll`, `task_kill`): ~25–45 KiB transient.
+  - Live `weft remote monitor` (`system_stats`): ~85 KiB (64 KiB serialize buffer + 1 sleeping thread).
+  - Active bulk transfers (`artifact`/`cache` push/pull): **128–256 KiB** (`Pressor` + transfer buffers) + up to `queue_size × 64 KiB` in-flight in `Warp`.
+  - Internally, the daemon allocates `max(4, max_workers * 2)` `Warp` port slots (~240 B each) so rapid client `.close` → `.open` reuse never races with handler teardown.
+- **`queue_size` (per-zocket credit window)**:
+  - Costs **0 bytes of payload RAM** when idle and for small RPCs; only active bulk transfers fill it (up to `queue_size × 64 KiB` transiently).
+  - Directly controls WAN throughput: `max_throughput ≈ (queue_size × 64 KiB) / RTT`. Dropping `queue_size` to `1` caps a 50 ms WAN link at ~1.28 MB/s; `4` pipelines smoothly (~5+ MB/s at 50 ms RTT); `8` suits high-bandwidth/high-latency build links.
+- **`compress` / `decompress`**: Adds ~64–128 KiB per active transfer plus CPU time; disabled on `atomic` to protect 128 MiB / 1 vCPU hosts, enabled for inbound (`decompress`) on `tiny`/`small`, and bidirectional on `large`.
+
+---
+
+## 4. Component-by-Component Memory Breakdown
+
+### Daemon Baseline
+- Executable `.text` + `.data`: demand-paged on first use (3.86 MiB max in `ReleaseSafe`, 1.85 MiB max in `ReleaseSmall`).
+- `StatsServer` 1,000-sample ring buffer (`history_capacity = 1000`): ~250–500 KiB once full (~33 min uptime).
+- Base threads (main, `runClientServer`, `runSystemServer`, `StatsServer.run`): 4 threads, ~200 KiB touched stack (`2 MiB` virtual stack cap per thread in `std.Io.Threaded`).
+- **`SmpAllocator` warm slabs**: ~0.5–1 MiB on 1 vCPU; ~6–10 MiB on 16-core hosts under heavy multi-thread load (reused across requests, plateaus without leaking).
+
+### Supervisors (`supervise` → `init` → `spawn`)
+- Measured live supervisor RSS:
+  - `ReleaseSmall`: **1.1 – 6.6 MiB RSS** (1.1–2.6 MiB for lightweight services like `pg_cluster` and frontend builds; 5.6–6.6 MiB for Rust builds with larger specs/logs).
+  - `ReleaseSafe`: **2.5 – 7.0 MiB RSS**.
+  - `Debug`: **9.5 – 13.2 MiB RSS**.
+- Because every supervisor executes the same world binary inode as the daemon, **1.8–3.8 MiB of that RSS is shared read-only `.text`** counted in every process's RSS but stored only **once** in physical RAM. Actual incremental RAM (PSS) per idle/running supervisor is roughly **~0.5–3 MiB**.
+
+### Nix Provisioning & NAR Unpacking (Code Audit)
+Audited from `src/nix/nix.zig`, `src/nix/NarUnpacker.zig`, and `src/supervisor/supervise/pkgs.zig`:
+- **Warm store** (packages already in `/var/lib/weft/nix/store/`): ~0 extra RAM (fast directory existence check).
+- **Cold download phase** (per concurrent package, up to `max_parallel_downloads = 6`):
+  - HTTP `redirect_buf` (8 KiB) + `transfer_buf` (4 KiB) + file write buffer (16 KiB) + `std.http.Client` TLS buffers (~32–64 KiB) ≈ **~80–100 KiB** per download.
+- **Cold NAR unpack phase** (`src/nix/nix.zig:435-451` + `NarUnpacker.zig:40-44`):
+  - `NarUnpacker`: `tok_buf` (4 KiB) + `copy_buf` (64 KiB) + `path_buf` (4 KiB) = **72 KiB**.
+  - `zstd` NAR: `default_window_len + block_size_max` = **~8.13 MiB** per concurrent unpack.
+  - `xz` NAR (most of `cache.nixos.org`): `xz_buf` (**8 MiB**) + LZMA2 dictionary (**8–16 MiB**) = **~16–24 MiB** per concurrent unpack.
+- **Worst-case transient peak**: With `max_parallel_downloads = 6`, 6 simultaneous `xz` unpacks can transiently allocate **96–144 MiB** inside a single supervisor (freed immediately via `page_allocator` `munmap` once unpacked, since buffers are `> 64 KiB`). On 128 MiB VPSs, cold-installing large Nix closures can trigger OOM unless unpacking is serialized or `max_parallel_downloads` is bounded.
+
+### Weft CLI Client (`weft do`, `weft remote monitor`)
+- `weft remote monitor`: **2.5 – 4.7 MiB RSS** (2 threads, single persistent `Warp` + 64 KiB receive buffer).
+- `weft do` (active deployment): **3.3 – 8.9 MiB RSS** (3–6 threads, single persistent `Warp` per remote + 64 KiB poll/transfer buffers).
+
+---
+
+## 5. Request Latency & Optimization Opportunities
+
+### Observed Request Latencies (`ReleaseSafe`, localhost)
+- **`artifact_has`**: **0.2 – 0.7 ms** warm (tens of ms on cold first request when `.text` pages fault in).
+- **`artifact_push`** (compressed):
+  - Small (`94 KB`, `@site`): ~400 ms
+  - Medium (`1.0 MB`, `@web`): ~1.2 s (`889 KB/s`)
+  - Large / many files (`5.1 MB`, `@frontend`): ~4.4 s (`1.1–1.2 MB/s`)
+  - Large / fewer files (`7.7 MB`, `@backend`): ~1.2 s (**`6.4 MB/s`**)
+- **`artifact_pull`**: `381 KB` (`site_build`, compressed): **200 ms** (`1.9 MB/s`).
+- **`task_spawn`**: **~1.0 – 1.2 s** end-to-end.
+
+### Highest-Leverage Next Optimizations
+1. **`task_spawn` latency (~10× win, 1-line change)**: `src/daemon/handler/task.zig:374` sleeps a full **1 second** between `task.readStatus()` checks while waiting for the supervisor to write `.preparing`. The supervisor typically writes `.preparing` in 5–20 ms; polling every 50 ms (up to 1200 iterations = 60s) cuts `task_spawn` latency from ~1.1s down to **~50–100 ms**.
+2. **Cold Nix unpack RAM spike on 128 MiB VPSs**: Keep `max_parallel_downloads = 6` for network I/O, but guard `unpackNar` (`xz`/`zstd` decompression) with a semaphore of `1` (or `2`) so peak decompression RAM stays at **~16–24 MiB** instead of **96–144 MiB** while network downloads still run in parallel.
+3. **Small-file transfer throughput (`Packer` + `Crypt` chunking)**: Notice `@backend` (7.7 MB) transfers at `6.4 MB/s` while `@frontend` (5.1 MB, many small files) transfers at `1.2 MB/s` — bottlenecked by per-file `open`/`stat`/`read`/`close` syscalls and 4 KiB `Crypt` chunking. Increasing `Crypt.stream_chunk_size` to 16 KiB (still well under 64 KiB) cuts per-chunk AEAD/framing overhead 4× for bulk streams.
+4. **Daemon RSS on large multi-core hosts**: `SmpAllocator` is fast and leaks nothing, but keeps per-CPU 64 KiB slabs warm permanently. If lower idle RSS after bursts is ever desired on multi-core hosts, allocating transient 64 KiB buffers (`StatsServer.send_buffer`, `transfer` buffers) from `std.heap.page_allocator` ensures immediate `munmap` back to the OS.
+
+---
+
+## 6. Empirical Benchmark Data (12-Case Matrix)
+
+Measured on `jealomy` (`x86_64`, Linux) against real repositories (`weft`, `ds`, `eventra`, `sendeur`, `heylen`). All 12 cases passed with **0 `SpawnTimedout`**, **0 `Out of order packet`**, and **0 `EndOfStream`** errors.
+
+### `ReleaseSafe` (Flagship — 3.86 MiB `.text`, `smp_allocator`)
+
+| Profile | CPU Pin | Idle RSS (threads) | After Monitor | Post-Load + 10 Reconn RSS (threads) | Live Supervisor RSS | Observed Transfer Speeds |
+| :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+| `atomic` | `0` (1 vCPU) | 5.2 MiB (4) | 6.6 MiB (7) | **10.4 MiB** (11) | 2.6 MiB | `@site` 235 KB/s; `site_build` pull 543 KB/s |
+| `tiny` | `0` (1 vCPU) | 3.4 MiB (4) | 6.6 MiB (7) | **11.4 MiB** (14) | 2.6, 2.8 MiB | `@frontend` 1.2 MB/s; `@proto` 138 KB/s |
+| `small` | `0,1` (2 vCPU) | 3.4 MiB (4) | 6.6 MiB (7) | **12.1 MiB** (16) | 2.6, 3.1, 5.6 MiB | `@backend` **6.4 MB/s**; `@frontend` 1.2 MB/s |
+| `large` | all cores | 3.5 MiB (4) | 6.7 MiB (7) | **17.2 MiB** (25) | 2.5, 2.6, 2.8, 4.9, 7.0 MiB | `@backend` **6.4 MB/s**; `@frontend` 1.1 MB/s; `@web` 889 KB/s; `@app` 607 KB/s |
+
+### `ReleaseSmall` (`-small` — 1.85 MiB `.text`, `smp_allocator`)
+
+| Profile | CPU Pin | Idle RSS (threads) | After Monitor | Post-Load + 10 Reconn RSS (threads) | Live Supervisor RSS | Observed Transfer Speeds |
+| :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+| `atomic` | `0` (1 vCPU) | **2.8 MiB** (4) | 3.9 MiB (7) | **7.1 MiB** (11) | 1.1 – 5.6 MiB | `@site` 230 KB/s; `site_build` pull 476 KB/s |
+| `tiny` | `0` (1 vCPU) | **2.8 MiB** (4) | 5.7 MiB (7) | **8.1 MiB** (14) | 1.4 – 5.6 MiB | `@frontend` 769 KB/s |
+| `small` | `0,1` (2 vCPU) | **2.8 MiB** (4) | 5.9 MiB (7) | **10.9 MiB** (16) | 1.4, 2.6, 4.0, 6.6 MiB | `@backend` 2.7 MB/s; `@frontend` 748 KB/s |
+| `large` | all cores | 4.8 MiB (4) | 5.9 MiB (7) | **18.6 MiB** (26) | 2.1, 2.1, 2.4, 2.6, 6.5 MiB | `@backend` 1.7 MB/s; `@frontend` 686 KB/s; `@web` 533 KB/s; `@app` 406 KB/s |
+
+### `Debug` (Self-hosted — 17.48 MiB `.text`, `SafeAllocator`)
+
+| Profile | CPU Pin | Idle RSS (threads) | After Monitor | Post-Load + 10 Reconn RSS (threads) | Live Supervisor RSS | Observed Transfer Speeds |
+| :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+| `atomic` | `0` (1 vCPU) | 11.1 MiB (4) | 13.8 MiB (7) | **70.9 MiB** (11) | 9.5, 9.8 MiB | `@site` (1.2s) |
+| `tiny` | `0` (1 vCPU) | 12.7 MiB (4) | 15.4 MiB (7) | **21.8 MiB** (14) | 9.9, 10.0 MiB | `@frontend` 704 KB/s; `@proto` 138 KB/s |
+| `small` | `0,1` (2 vCPU) | 11.3 MiB (4) | 15.9 MiB (7) | **22.4 MiB** (15) | 9.8, 10.3, 13.2 MiB | `@backend` (2.8s) |
+| `large` | all cores | 11.1 MiB (4) | 13.8 MiB (7) | **78.8 MiB** (24) | 9.5, 9.9, 10.0, 11.9, 12.7 MiB | `@backend` 3.8 MB/s; `@frontend` 1.0 MB/s; `@app` 619 KB/s |
