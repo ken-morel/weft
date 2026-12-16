@@ -61,15 +61,14 @@ pub fn run(
 
     try view.setTransfer(io, name, remote_name, null, status, 0.0, null, null, null);
 
-    var managed = clients.connectBlocking(
+    var conn = clients.connect(
         io,
         remote.address,
     ) catch |err| {
         log(.artifact, .err, "connection to remote '{s}' failed: {any}", .{ remote_name, err });
         return err;
     };
-    defer managed.release(io);
-    const client = managed.inner;
+    defer conn.deinit();
 
     if (direction == .push) {
         std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
@@ -79,9 +78,9 @@ pub fn run(
                 log(.artifact, .err, "artifact '{s}' cannot be read: {any}", .{ name, err });
             return err;
         };
-        try transfer.pushDir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
+        try transfer.pushDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
     } else {
-        transfer.pullDir(gpa, io, &client.conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
+        transfer.pullDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
             if (err == error.ArtifactNotFound)
                 log(.artifact, .err, "artifact '{s}' not found on remote '{s}'", .{ name, remote_name });
             return err;

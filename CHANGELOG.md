@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.0
+
+- **Multiplexed Transport (`Warp.zig`) & Layered Encryption (`Crypt.Reader` / `Crypt.Writer`)**:
+  - Added `src/util/Warp.zig`, a raw multiplexed stream transport (`Warp` + `Zocket`) with packed 64-bit headers, generation-tagged port reuse, credit-based per-port flow control (`.credit` frames preventing reader-loop head-of-line deadlocks), and clean disconnect/EOF propagation (`shutdown`).
+  - Added `Crypt.Reader` and `Crypt.Writer` (`std.Io.Reader` / `std.Io.Writer` adapters in `src/wire/Crypt.zig`) encrypting 4 KiB XChaCha20-Poly1305 chunks underneath `Warp`, keeping `Warp` encryption-agnostic while authenticating and encrypting all multiplexed streams with a single handshake per remote.
+  - Migrated `src/wire/Connection.zig` to wrap `Warp.Zocket`, and updated `src/client/Client.zig` (`Client.Manager`) to persist one multiplexed `Warp` session per remote (for both `.ip` and `.stdio` transports) without locking connections across concurrent RPCs.
+  - Migrated `src/daemon/handler.zig`, `src/daemon/Daemon.zig`, `src/daemon/StatsServer.zig`, and `src/client/cmd_remote.zig` so each client connection multiplexes concurrent request zockets and streams `weft remote monitor` (`system_stats`) encrypted over a `Zocket` instead of hijacking raw TCP streams.
+
 ## v0.3.0
 
 - **Converted weft to camel case.**

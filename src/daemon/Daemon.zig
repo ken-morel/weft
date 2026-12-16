@@ -30,7 +30,8 @@ clients: ClientManager,
 world: World,
 
 pub const AuthConn = struct {
-    conn: Connection,
+    write_crypt: Crypt,
+    read_crypt: Crypt,
     key: Crypt.Key,
 };
 
@@ -382,12 +383,8 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     const in_nonce = try Crypt.Nonce.fromBytes(&in_nonce_bytes);
 
     return .{
-        .conn = .{
-            .reader = reader,
-            .writer = writer,
-            .write_crypt = .init(&shared_secret, out_nonce),
-            .read_crypt = .init(&shared_secret, in_nonce),
-        },
+        .write_crypt = .init(&shared_secret, out_nonce),
+        .read_crypt = .init(&shared_secret, in_nonce),
         .key = client_key,
     };
 }

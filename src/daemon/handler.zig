@@ -1,18 +1,13 @@
 const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
-const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
-const Task = @import("../domain/Task.zig");
+const spawn = @import("../domain/spawn.zig").spawn;
 const formatDuration = @import("../util/sizes.zig").formatDuration;
-const zoto = @import("../util/zoto.zig");
+const Warp = @import("../util/Warp.zig");
 const Connection = @import("../wire/Connection.zig");
-const Packer = @import("../wire/Packer.zig");
-const Pressor = @import("../wire/Pressor.zig");
-const clinternal = @import("clinternal.zig");
+const Crypt = @import("../wire/Crypt.zig");
 const Daemon = @import("Daemon.zig");
-const DaemonInstall = @import("DaemonInstall.zig");
-const Server = @import("Server.zig");
 
 const handlers = struct {
     const artifact = @import("./handler/artifact.zig");
@@ -37,17 +32,15 @@ fn reply(
 
 pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
     defer permits.post(daemon.io);
-    errdefer stream.close(daemon.io);
+    defer stream.close(daemon.io);
 
     _run(daemon, stream) catch |err| {
-        if (err == error.ReAssigned or err == error.EndOfStream)
+        if (err == error.EndOfStream or err == error.Canceled)
             return;
         log(.client_server, .err, "worker error: {any}", .{err});
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace);
     };
-
-    stream.close(daemon.io);
 }
 
 fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
@@ -57,23 +50,55 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
 
     const reader_buf = try alloc.alloc(u8, 4 << 10);
     const writer_buf = try alloc.alloc(u8, 4 << 10);
+    const crypt_chunk_buf = try alloc.alloc(u8, Crypt.stream_chunk_size);
+    const crypt_w_buf = try alloc.alloc(u8, Crypt.stream_chunk_size);
+    var crypt_r_buf: [64]u8 = undefined;
 
     var reader = stream.reader(daemon.io, reader_buf);
     var writer = stream.writer(daemon.io, writer_buf);
 
-    var auth = try daemon.connect(
+    const auth = try daemon.connect(
         &reader.interface,
         &writer.interface,
     );
-    var conn = &auth.conn;
     const client_key = auth.key;
 
-    const response_buf = try alloc.alloc(u8, 4 << 10);
+    var crypt_reader: Crypt.Reader = .init(&reader.interface, auth.read_crypt, crypt_chunk_buf, &crypt_r_buf);
+    var crypt_writer: Crypt.Writer = .init(&writer.interface, auth.write_crypt, crypt_w_buf);
+
+    var warp = try Warp.init(
+        daemon.gpa,
+        daemon.io,
+        &crypt_reader.interface,
+        &crypt_writer.interface,
+        Connection.default_n_ports,
+        Connection.default_queue_size,
+    );
+    defer warp.deinit();
+
+    var zocket_group: std.Io.Group = .init;
+    defer zocket_group.cancel(daemon.io);
+
+    while (true) {
+        const zocket = warp.accept(daemon.io) catch |err| {
+            if (err == error.EndOfStream or err == error.Canceled)
+                return;
+            return err;
+        };
+        try spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{ .group = &zocket_group });
+    }
+}
+
+fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !void {
+    var conn: Connection = .init(daemon.io, zocket);
+    defer conn.deinit();
+
+    var response_buf: [4 << 10]u8 = undefined;
 
     while (true) {
         var req_buffer: [1 << 5]u8 = undefined;
         const request = conn.recvObjectBuf(&req_buffer, proto.Request) catch |err| {
-            if (err == error.EndOfStream)
+            if (err == error.EndOfStream or err == error.Closed)
                 return;
             return if (err == error.BufferTooSmall)
                 error.InvalidRequest
@@ -86,16 +111,16 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
             log(.client_server, .debug, "request: {any}", .{request});
 
         switch (request) {
-            .artifact_push => try reply(conn, response_buf, "artifact_push", handlers.artifact.push(daemon, client_key, conn)),
-            .task_spawn => try reply(conn, response_buf, "task_spawn", handlers.task.spawn(daemon, client_key, conn)),
-            .artifact_pull => try reply(conn, response_buf, "artifact_pull", handlers.artifact.pull(daemon, client_key, conn)),
-            .task_poll => try reply(conn, response_buf, "task_poll", handlers.task.poll(daemon, client_key, conn, response_buf)),
-            .artifact_has => try reply(conn, response_buf, "artifact_has", handlers.artifact.has(daemon, client_key, conn)),
-            .cache_push => try reply(conn, response_buf, "cache_push", handlers.cache.push(daemon, client_key, conn)),
-            .cache_pull => try reply(conn, response_buf, "cache_pull", handlers.cache.pull(daemon, client_key, conn)),
-            .cache_has => try reply(conn, response_buf, "cache_has", handlers.cache.has(daemon, client_key, conn)),
+            .artifact_push => try reply(&conn, &response_buf, "artifact_push", handlers.artifact.push(daemon, client_key, &conn)),
+            .task_spawn => try reply(&conn, &response_buf, "task_spawn", handlers.task.spawn(daemon, client_key, &conn)),
+            .artifact_pull => try reply(&conn, &response_buf, "artifact_pull", handlers.artifact.pull(daemon, client_key, &conn)),
+            .task_poll => try reply(&conn, &response_buf, "task_poll", handlers.task.poll(daemon, client_key, &conn, &response_buf)),
+            .artifact_has => try reply(&conn, &response_buf, "artifact_has", handlers.artifact.has(daemon, client_key, &conn)),
+            .cache_push => try reply(&conn, &response_buf, "cache_push", handlers.cache.push(daemon, client_key, &conn)),
+            .cache_pull => try reply(&conn, &response_buf, "cache_pull", handlers.cache.pull(daemon, client_key, &conn)),
+            .cache_has => try reply(&conn, &response_buf, "cache_has", handlers.cache.has(daemon, client_key, &conn)),
             .system_stats => {
-                const req = try conn.recvObjectBuf(response_buf, proto.system.stats.Req);
+                const req = try conn.recvObjectBuf(&response_buf, proto.system.stats.Req);
                 const can_monitor = can: {
                     const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
                     defer daemon.clients.release(daemon.io);
@@ -105,10 +130,10 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                     log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
-                try daemon.stats_server.addListener(stream, client_key, req.from);
-                return error.ReAssigned;
+                try daemon.stats_server.serveListener(&daemon.clients, &conn, client_key, req.from);
+                return;
             },
-            .task_kill => try reply(conn, response_buf, "task_kill", handlers.task.kill(daemon, client_key, conn)),
+            .task_kill => try reply(&conn, &response_buf, "task_kill", handlers.task.kill(daemon, client_key, &conn)),
             _ => {
                 const hash = request.hash();
                 const req = request.req();
@@ -118,11 +143,10 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
         }
 
         if (request != .system_stats) {
-            const t_end = std.Io.Clock.now(.real, daemon.io);
-            const dur = t_start.durationTo(t_end);
+            const elapsed_ns: u64 = @intCast(@max(0, t_start.untilNow(daemon.io, .real).nanoseconds));
             var dur_buf: [32]u8 = undefined;
             if (request != .task_poll)
-                log(.client_server, .info, "{s} handled in {s}", .{ @tagName(request), formatDuration(&dur_buf, dur.nanoseconds) });
+                log(.client_server, .debug, "request {any} done in {s}", .{ request, formatDuration(&dur_buf, elapsed_ns) });
         }
     }
 }

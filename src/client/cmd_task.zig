@@ -272,12 +272,11 @@ pub fn monitor(
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    var managed = clients.connectBlocking(io, target.remote.address) catch |err| {
+    var conn = clients.connect(io, target.remote.address) catch |err| {
         log(.task_monitor, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
         return err;
     };
-    defer managed.release(io);
-    const client = managed.inner;
+    defer conn.deinit();
 
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
     const stdout: std.Io.File = .stdout();
@@ -288,10 +287,10 @@ pub fn monitor(
         term.flush() catch {};
     };
 
-    try client.conn.sendObject(buffer, proto.Request, .task_poll);
+    try conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
-        client.conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
-        if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
+        conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
+        if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
             _ = res catch {}
         else |_| {}
     }
@@ -308,13 +307,13 @@ pub fn monitor(
     while (true) {
         defer _ = frame_arena.reset(.retain_capacity);
 
-        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
+        try conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = target.task_id,
             .logs_offset = null,
             .include_limits = samples_count == 0,
         });
 
-        const res = try client.conn.recvObject(frame_arena.allocator(), proto.R(proto.task.poll.Res));
+        const res = try conn.recvObject(frame_arena.allocator(), proto.R(proto.task.poll.Res));
         const maybe_item = try res;
         const item = maybe_item orelse return;
 
@@ -497,21 +496,21 @@ pub fn kill(
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    const managed = clients.connectBlocking(io, target.remote.address) catch |err| {
+    var conn = clients.connect(io, target.remote.address) catch |err| {
         log(.kill, .err, "could not reach remote '{s}': {any}", .{ target.remote.name, err });
         return err;
     };
-    defer managed.release(io);
+    defer conn.deinit();
 
     var send_buf: [256]u8 = undefined;
-    try managed.inner.conn.sendObject(&send_buf, proto.Request, .task_kill);
-    try managed.inner.conn.sendObject(&send_buf, proto.task.kill.Req, .{
+    try conn.sendObject(&send_buf, proto.Request, .task_kill);
+    try conn.sendObject(&send_buf, proto.task.kill.Req, .{
         .workspace = target.task_id.workspace,
         .deployment = target.task_id.deployment,
         .pipeline = target.task_id.pipeline,
     });
 
-    const res = managed.inner.conn.recvObject(alloc, proto.R(proto.task.kill.Res)) catch |err| {
+    const res = conn.recvObject(alloc, proto.R(proto.task.kill.Res)) catch |err| {
         log(.kill, .err, "remote failed to kill task: {any}", .{err});
         return err;
     };
@@ -541,12 +540,11 @@ pub fn logs(
     var clients: *Client.Manager = try .create(alloc, inst.identity, env);
     defer clients.destroy(io);
 
-    var managed = clients.connectBlocking(io, target.remote.address) catch |e| {
+    var conn = clients.connect(io, target.remote.address) catch |e| {
         log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
         return e;
     };
-    defer managed.release(io);
-    const client = managed.inner;
+    defer conn.deinit();
 
     var req_arena: std.heap.ArenaAllocator = .init(gpa);
     defer req_arena.deinit();
@@ -557,21 +555,21 @@ pub fn logs(
 
     try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", target.key }));
 
-    try client.conn.sendObject(buffer, proto.Request, .task_poll);
+    try conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
-        client.conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
-        if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
+        conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
+        if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
             _ = res catch {}
         else |_| {}
     }
 
     while (true) : (_ = req_arena.reset(.retain_capacity)) {
-        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
+        try conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = target.task_id,
             .logs_offset = offset,
         });
 
-        const res = client.conn.recvObject(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
+        const res = conn.recvObject(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
             log(.follow, .err, "failed to receive poll reply: {any}", .{e});
             return e;
         };

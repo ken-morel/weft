@@ -181,17 +181,17 @@ fn connectStats(
     clients: *Client.Manager,
     remote: Remote,
     from: std.Io.Timestamp,
-) !*Client.Managed {
-    var managed = clients.connectBlocking(io, remote.address) catch |err| {
+) !Client.Connection {
+    var conn = clients.connect(io, remote.address) catch |err| {
         log(.monitor_connect, .err, "failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
         return err;
     };
-    errdefer managed.release(io);
+    errdefer conn.deinit();
 
     var req_buf: [256]u8 = undefined;
-    try managed.inner.conn.sendObject(&req_buf, proto.Request, .system_stats);
-    try managed.inner.conn.sendObject(&req_buf, proto.system.stats.Req, .{ .from = from });
-    return managed;
+    try conn.sendObject(&req_buf, proto.Request, .system_stats);
+    try conn.sendObject(&req_buf, proto.system.stats.Req, .{ .from = from });
+    return conn;
 }
 
 pub fn monitor(
@@ -208,9 +208,9 @@ pub fn monitor(
     defer clients.destroy(io);
 
     const initial_from = from.resolve(io);
-    var maybe_client: ?*Client.Managed = try connectStats(io, clients, remote, initial_from);
-    defer if (maybe_client) |c|
-        c.release(io);
+    var maybe_conn: ?Client.Connection = try connectStats(io, clients, remote, initial_from);
+    defer if (maybe_conn) |*c|
+        c.deinit();
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
@@ -220,7 +220,6 @@ pub fn monitor(
 
     const stdout: std.Io.File = .stdout();
 
-    var read_pos: usize = 0;
     var footer_lines: u16 = 0;
     defer if (!raw) {
         term.clearAbove(footer_lines);
@@ -240,32 +239,23 @@ pub fn monitor(
     } = null;
 
     while (true) {
-        const managed = maybe_client orelse {
+        const conn = if (maybe_conn) |*c| c else {
             try std.Io.sleep(io, .fromSeconds(5), .real);
             const resume_ts: std.Io.Timestamp = if (prev_stats) |ps|
                 .{ .nanoseconds = ps.time_ns + 1 }
             else
                 initial_from;
-            maybe_client = connectStats(io, clients, remote, resume_ts) catch null;
+            maybe_conn = connectStats(io, clients, remote, resume_ts) catch null;
             continue;
         };
 
-        var iac = [_][]u8{stream_buf[read_pos..]};
-        const n = managed.inner.conn.reader.readVec(&iac) catch {
-            managed.release(io);
-            maybe_client = null;
-            read_pos = 0;
+        const raw_packet = conn.recvBuf(stream_buf) catch {
+            conn.deinit();
+            maybe_conn = null;
             continue;
         };
-        if (n == 0) {
-            managed.release(io);
-            maybe_client = null;
-            read_pos = 0;
-            continue;
-        }
-        read_pos += n;
 
-        var slice: []const u8 = stream_buf[0..read_pos];
+        var slice: []const u8 = raw_packet;
         while (slice.len > 0) {
             defer _ = frame_arena.reset(.retain_capacity);
 
@@ -277,7 +267,7 @@ pub fn monitor(
                 return err;
             };
 
-            const raw_packet = slice[0 .. slice.len - parse_slice.len];
+            const pkt = slice[0 .. slice.len - parse_slice.len];
             slice = parse_slice;
             samples_count += 1;
 
@@ -289,7 +279,7 @@ pub fn monitor(
                     .net_rx = stats.net.rx_bytes,
                     .net_tx = stats.net.tx_bytes,
                 };
-                try stdout.writeStreamingAll(io, raw_packet);
+                try stdout.writeStreamingAll(io, pkt);
                 if (max_samples) |max|
                     if (samples_count >= max)
                         return;
@@ -459,10 +449,5 @@ pub fn monitor(
                 if (samples_count >= max)
                     return;
         }
-
-        if (slice.len > 0)
-            std.mem.copyForwards(u8, stream_buf[0..slice.len], slice);
-
-        read_pos = slice.len;
     }
 }

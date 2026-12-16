@@ -51,9 +51,8 @@ pub fn deinit(self: *@This(), io: std.Io) void {
 }
 
 pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !bool {
-    const managed_client = try self.clients.connectBlocking(io, remote.address);
-    defer managed_client.release(io);
-    const client = managed_client.inner;
+    var conn = try self.clients.connect(io, remote.address);
+    defer conn.deinit();
 
     const task_id: Task.Id = .{
         .deployment = self.dep.id,
@@ -64,10 +63,10 @@ pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: 
     const buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
     defer self.gpa.free(buffer);
 
-    try client.conn.sendObject(buffer, proto.Request, .artifact_has);
-    try client.conn.sendObject(buffer, proto.artifact.has.Req, .{ .id = task_id });
+    try conn.sendObject(buffer, proto.Request, .artifact_has);
+    try conn.sendObject(buffer, proto.artifact.has.Req, .{ .id = task_id });
 
-    const reply = try try client.conn.recvObject(self.gpa, proto.R(proto.artifact.has.Res));
+    const reply = try try conn.recvObject(self.gpa, proto.R(proto.artifact.has.Res));
     return reply.has;
 }
 
@@ -142,9 +141,8 @@ pub fn pushArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact:
     const artifact_dir_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_dir_path);
 
-    const managed = try self.clients.connectBlocking(io, remote.address);
-    defer managed.release(io);
-    const client = managed.inner;
+    var conn = try self.clients.connect(io, remote.address);
+    defer conn.deinit();
 
     const task_id: Task.Id = .{
         .deployment = self.dep.id,
@@ -155,7 +153,7 @@ pub fn pushArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact:
     try transfer.pushDir(
         self.gpa,
         io,
-        &client.conn,
+        &conn,
         task_id,
         artifact_dir_path,
         self.view,
@@ -185,9 +183,8 @@ pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     const artifact_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
     defer self.gpa.free(artifact_path);
 
-    const managed = try self.clients.connectBlocking(io, remote.address);
-    defer managed.release(io);
-    const client = managed.inner;
+    var conn = try self.clients.connect(io, remote.address);
+    defer conn.deinit();
 
     const task_id: Task.Id = .{
         .deployment = self.dep.id,
@@ -198,7 +195,7 @@ pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
     try transfer.pullDir(
         self.gpa,
         io,
-        &client.conn,
+        &conn,
         task_id,
         artifact_path,
         self.view,

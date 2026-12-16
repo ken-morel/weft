@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
-const proto = @import("../domain/proto.zig");
 const Monitor = @import("../util/Monitor.zig");
 const zoto = @import("../util/zoto.zig");
 const Connection = @import("../wire/Connection.zig");
@@ -11,13 +10,6 @@ const ClientManager = @import("ClientManager.zig");
 const StatsServer = @This();
 pub const history_capacity: usize = 1000;
 
-const Listener = struct {
-    key: Crypt.Key,
-    last: std.Io.Timestamp,
-    stream: std.Io.net.Stream,
-};
-
-listeners: std.ArrayList(Listener),
 monitor: Monitor,
 gpa: std.mem.Allocator,
 io: std.Io,
@@ -59,7 +51,6 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     @memset(history, null);
     return .{
         .monitor = .{},
-        .listeners = .empty,
         .gpa = gpa,
         .io = io,
         .stats_history = history,
@@ -75,81 +66,104 @@ pub fn deinit(self: *@This()) void {
             stat.free(self.gpa);
     }
     self.gpa.free(self.stats_history);
-    for (self.listeners.items) |listener|
-        listener.stream.close(self.io);
-    self.listeners.deinit(self.gpa);
 }
 
 pub fn iterator(self: *const @This()) StatsIterator {
     return StatsIterator.init(self);
 }
 
-pub fn addListener(self: *@This(), stream: std.Io.net.Stream, key: Crypt.Key, timestamp: std.Io.Timestamp) !void {
-    try self.lock.lock(self.io);
-    defer self.lock.unlock(self.io);
+fn appendSerialized(self: *@This(), send_buffer: []u8, pending: *std.ArrayList([]u8), stat: Monitor.Stats) !void {
+    var hw: std.Io.Writer = .fixed(send_buffer);
+    zoto.serialize(&hw, Monitor.Stats, stat, .{ .header = true }) catch return;
+    const pkt = try self.gpa.dupe(u8, hw.buffered());
+    errdefer self.gpa.free(pkt);
+    return try pending.append(self.gpa, pkt);
+}
 
+pub fn serveListener(
+    self: *@This(),
+    clients: *ClientManager,
+    conn: *Connection,
+    key: Crypt.Key,
+    timestamp: std.Io.Timestamp,
+) !void {
     log(.stats_server, .info, "new listener connected, catchup from timestamp {d}", .{timestamp.nanoseconds});
 
-    var last_time = timestamp;
-    const hist_buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
-    defer self.gpa.free(hist_buffer);
+    const send_buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
+    defer self.gpa.free(send_buffer);
 
-    var it = StatsIterator.init(self);
-    var catchup_count: usize = 0;
-    while (it.next()) |hist_stat| {
-        if (timestamp.nanoseconds != 0 and hist_stat.time.nanoseconds < timestamp.nanoseconds)
-            continue;
+    var last_ns: i96 = timestamp.nanoseconds;
+    var first_pass = true;
 
-        var hw: std.Io.Writer = .fixed(hist_buffer);
-        zoto.serialize(&hw, Monitor.Stats, hist_stat.*, .{ .header = true }) catch continue;
-        var w_buf: [256]u8 = undefined;
-        var w = stream.writer(self.io, &w_buf);
-        w.interface.writeAll(hw.buffered()) catch |err| {
-            log(.stats_server, .err, "send catchup error: {any}", .{err});
-            stream.close(self.io);
-            return;
+    while (true) {
+        const authorized = authorized: {
+            const client = (clients.lock(self.io, .{ .key = key }, true) catch break :authorized false) orelse
+                break :authorized false;
+            defer clients.release(self.io);
+            break :authorized client.daemon.has(.monitor);
         };
-        w.interface.flush() catch |err| {
-            log(.stats_server, .err, "flush catchup error: {any}", .{err});
-            stream.close(self.io);
+        if (!authorized) {
+            log(.stats_server, .info, "listener lost monitor permission, disconnecting", .{});
             return;
-        };
-        last_time = hist_stat.time;
-        catchup_count += 1;
-    }
-
-    log(.stats_server, .info, "sent {d} catchup samples to listener", .{catchup_count});
-
-    if (catchup_count == 0) {
-        if (self.monitor.fetch(self.gpa, self.io)) |stats| {
-            if (self.stats_history[@intCast(self.stats_idx)]) |stat|
-                stat.free(self.gpa);
-            self.stats_history[@intCast(self.stats_idx)] = stats;
-            self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
-
-            var hw: std.Io.Writer = .fixed(hist_buffer);
-            if (zoto.serialize(&hw, Monitor.Stats, stats, .{ .header = true })) |_| {
-                var w_buf: [256]u8 = undefined;
-                var w = stream.writer(self.io, &w_buf);
-                w.interface.writeAll(hw.buffered()) catch {};
-                w.interface.flush() catch {};
-                last_time = stats.time;
-            } else |_| {}
-        } else |err| {
-            log(.stats_server, .err, "initial fetch error: {any}", .{err});
         }
-    }
 
-    try self.listeners.append(self.gpa, .{
-        .key = key,
-        .last = last_time,
-        .stream = stream,
-    });
+        var pending: std.ArrayList([]u8) = .empty;
+        defer {
+            for (pending.items) |pkt|
+                self.gpa.free(pkt);
+            pending.deinit(self.gpa);
+        }
+
+        {
+            try self.lock.lock(self.io);
+            defer self.lock.unlock(self.io);
+
+            var it = StatsIterator.init(self);
+            while (it.next()) |hist_stat| {
+                const include = if (first_pass)
+                    (last_ns == 0 or hist_stat.time.nanoseconds >= last_ns)
+                else
+                    (hist_stat.time.nanoseconds > last_ns);
+                if (!include)
+                    continue;
+                try self.appendSerialized(send_buffer, &pending, hist_stat.*);
+                last_ns = hist_stat.time.nanoseconds;
+            }
+
+            if (first_pass and pending.items.len == 0) {
+                if (self.monitor.fetch(self.gpa, self.io)) |stats| {
+                    if (self.stats_history[@intCast(self.stats_idx)]) |stat|
+                        stat.free(self.gpa);
+                    self.stats_history[@intCast(self.stats_idx)] = stats;
+                    self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
+                    try self.appendSerialized(send_buffer, &pending, stats);
+                    last_ns = stats.time.nanoseconds;
+                } else |err|
+                    log(.stats_server, .err, "initial fetch error: {any}", .{err});
+            }
+        }
+
+        if (first_pass) {
+            log(.stats_server, .info, "sent {d} catchup samples to listener", .{pending.items.len});
+            first_pass = false;
+        }
+
+        for (pending.items) |pkt|
+            conn.send(
+                pkt,
+            ) catch |err| {
+                log(.stats_server, .info, "listener disconnected ({any}), stopping", .{err});
+                return;
+            };
+
+        try std.Io.sleep(self.io, .fromSeconds(2), .awake);
+    }
 }
 
 pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
+    _ = clients;
     while (true) {
-        self._run(clients) catch |err| {
+        self._run() catch |err| {
             if (err == error.Canceled)
                 return error.Canceled
             else {
@@ -161,10 +175,8 @@ pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
     }
 }
 
-fn _run(self: *@This(), clients: *ClientManager) !void {
+fn _run(self: *@This()) !void {
     log(.stats_server, .info, "started background sampling loop", .{});
-    const buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
-    defer self.gpa.free(buffer);
 
     while (true) {
         const stats = self.monitor.fetch(self.gpa, self.io) catch |err| {
@@ -181,57 +193,6 @@ fn _run(self: *@This(), clients: *ClientManager) !void {
                 stat.free(self.gpa);
             self.stats_history[@intCast(self.stats_idx)] = stats;
             self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
-
-            var serialized_len: usize = 0;
-            var idx: usize = 0;
-            while (idx < self.listeners.items.len) {
-                const listener = &self.listeners.items[idx];
-
-                const authorized = authorized: {
-                    const client = (clients.lock(self.io, .{ .key = listener.key }, true) catch break :authorized false) orelse
-                        break :authorized false;
-                    defer clients.release(self.io);
-                    break :authorized client.daemon.has(.monitor);
-                };
-                if (!authorized) {
-                    log(.stats_server, .info, "listener lost monitor permission, disconnecting", .{});
-                    listener.stream.close(self.io);
-                    _ = self.listeners.swapRemove(idx);
-                    continue;
-                }
-
-                if (serialized_len == 0) {
-                    var writer: std.Io.Writer = .fixed(buffer);
-                    zoto.serialize(&writer, Monitor.Stats, stats, .{ .header = true }) catch |err| {
-                        log(.stats_server, .err, "serialize error: {any}", .{err});
-                        break;
-                    };
-                    serialized_len = writer.buffered().len;
-                }
-
-                var send_failed = false;
-                var w_buf: [256]u8 = undefined;
-                var w = listener.stream.writer(self.io, &w_buf);
-                w.interface.writeAll(buffer[0..serialized_len]) catch |err| {
-                    log(.stats_server, .err, "send live stat error: {any}", .{err});
-                    send_failed = true;
-                };
-                if (!send_failed) {
-                    w.interface.flush() catch |err| {
-                        log(.stats_server, .err, "flush live stat error: {any}", .{err});
-                        send_failed = true;
-                    };
-                }
-
-                if (send_failed) {
-                    log(.stats_server, .info, "listener disconnected, removing", .{});
-                    listener.stream.close(self.io);
-                    _ = self.listeners.swapRemove(idx);
-                } else {
-                    listener.last = stats.time;
-                    idx += 1;
-                }
-            }
         }
 
         try std.Io.sleep(self.io, .fromSeconds(2), .awake);

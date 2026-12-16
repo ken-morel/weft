@@ -182,11 +182,10 @@ fn pollRemote(
     follow: bool,
 ) void {
     const alloc = poll_arena.allocator();
-    const managed = (clients.connectNonblocking(io, remote.address) catch return) orelse return;
-    defer managed.release(io);
-    const client = managed.inner;
+    var conn = clients.connect(io, remote.address) catch return;
+    defer conn.deinit();
 
-    client.conn.sendObject(log_buffer, proto.Request, .task_poll) catch return;
+    conn.sendObject(log_buffer, proto.Request, .task_poll) catch return;
 
     pollBatch(
         gpa,
@@ -198,7 +197,7 @@ fn pollRemote(
         alloc,
         log_buffer,
         batch,
-        client,
+        &conn,
         fetcher,
         follow,
     ) catch return;
@@ -214,7 +213,7 @@ fn pollBatch(
     alloc: std.mem.Allocator,
     log_buffer: []u8,
     batch: []const proto.task.poll.Req,
-    client: *Client,
+    conn: *Client.Connection,
     fetcher: ?*Fetcher,
     follow: bool,
 ) !void {
@@ -229,11 +228,11 @@ fn pollBatch(
         next_pending.clearRetainingCapacity();
 
         for (pending.items) |task|
-            try client.conn.sendObject(log_buffer, proto.task.poll.Req, task);
+            try conn.sendObject(log_buffer, proto.task.poll.Req, task);
 
         var count: usize = 0;
         while (count < pending.items.len) : (count += 1) {
-            const res = try client.conn.recvObject(alloc, proto.R(proto.task.poll.Res));
+            const res = try conn.recvObject(alloc, proto.R(proto.task.poll.Res));
             const item = try res;
             const poll_res = item orelse break;
 
@@ -286,8 +285,8 @@ fn pollBatch(
         std.mem.swap(std.ArrayList(proto.task.poll.Req), &pending, &next_pending);
     }
 
-    try client.conn.sendObject(log_buffer, proto.task.poll.Req, null);
-    if (client.conn.recvObjectBuf(log_buffer, proto.R(proto.task.poll.Res))) |res| {
+    try conn.sendObject(log_buffer, proto.task.poll.Req, null);
+    if (conn.recvObjectBuf(log_buffer, proto.R(proto.task.poll.Res))) |res| {
         _ = res catch {};
     } else |_| {}
 }
@@ -737,16 +736,15 @@ pub fn spawnStep(
     try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .preparing });
 
     spawn_task: {
-        const managed = try fetcher.clients.connectBlocking(io, remote.address);
-        defer managed.release(io);
-        const client = managed.inner;
+        var conn = try fetcher.clients.connect(io, remote.address);
+        defer conn.deinit();
 
-        try client.conn.sendObject(buffer, proto.Request, .task_spawn);
-        try client.conn.sendObject(buffer, proto.task.spawn.Req, .{
+        try conn.sendObject(buffer, proto.Request, .task_spawn);
+        try conn.sendObject(buffer, proto.task.spawn.Req, .{
             .spec = spec,
         });
 
-        const res = client.conn.recvObjectBuf(
+        const res = conn.recvObjectBuf(
             buffer,
             proto.R(proto.task.spawn.Res),
         ) catch |err| {

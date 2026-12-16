@@ -1,10 +1,9 @@
 const std = @import("std");
 
 const Project = @import("../client/Project.zig");
-const Server = @import("../daemon/Server.zig");
 const log = @import("../domain/log.zig").log;
-const proto = @import("../domain/proto.zig");
 const Weft = @import("../domain/Weft.zig");
+const Warp = @import("../util/Warp.zig");
 pub const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Identity = @import("../wire/Identity.zig");
@@ -27,21 +26,53 @@ pub const Transport = union(enum) {
     },
 };
 
-conn: Connection,
-buffer: []u8,
-transport: Transport,
+const raw_buf_len: usize = 4 << 10;
+const crypt_read_buf_len: usize = 64;
+const total_buf_len: usize = raw_buf_len * 2 + Crypt.stream_chunk_size * 2 + crypt_read_buf_len;
 
-fn createTake(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identity: Identity) !*@This() {
+address: Remote.Address,
+transport: Transport,
+buffer: []u8,
+crypt_reader: Crypt.Reader,
+crypt_writer: Crypt.Writer,
+warp: Warp,
+pump_group: std.Io.Group,
+
+fn pump(warp: *Warp, io: std.Io) std.Io.Cancelable!void {
+    while (true) {
+        _ = warp.accept(io) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return,
+        };
+    }
+}
+
+fn createTake(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    address: Remote.Address,
+    transport: Transport,
+    identity: Identity,
+) !*@This() {
     const self = try gpa.create(@This());
     errdefer gpa.destroy(self);
-    const buffer = try gpa.alloc(u8, 8 << 10);
+
+    const addr_clone = try address.dupe(gpa);
+    errdefer addr_clone.deinit(gpa);
+
+    const buffer = try gpa.alloc(u8, total_buf_len);
     errdefer gpa.free(buffer);
 
+    self.address = addr_clone;
     self.transport = transport;
     self.buffer = buffer;
+    self.pump_group = .init;
 
-    const reader_buf = buffer[0 .. buffer.len / 2];
-    const writer_buf = buffer[buffer.len / 2 ..];
+    const reader_buf = buffer[0..raw_buf_len];
+    const writer_buf = buffer[raw_buf_len .. raw_buf_len * 2];
+    const crypt_chunk_buf = buffer[raw_buf_len * 2 .. raw_buf_len * 2 + Crypt.stream_chunk_size];
+    const crypt_w_buf = buffer[raw_buf_len * 2 + Crypt.stream_chunk_size .. raw_buf_len * 2 + Crypt.stream_chunk_size * 2];
+    const crypt_r_buf = buffer[raw_buf_len * 2 + Crypt.stream_chunk_size * 2 ..];
 
     const reader, const writer = switch (self.transport) {
         .net => |*n| n: {
@@ -50,11 +81,8 @@ fn createTake(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identity
             break :n .{ &n.reader.interface, &n.writer.interface };
         },
         .stdio => |*s| s: {
-            n: {
-                s.reader = (s.child.stdout orelse unreachable).reader(io, reader_buf);
-                s.writer = (s.child.stdin orelse unreachable).writer(io, writer_buf);
-                break :n;
-            }
+            s.reader = (s.child.stdout orelse unreachable).reader(io, reader_buf);
+            s.writer = (s.child.stdin orelse unreachable).writer(io, writer_buf);
             break :s .{ &s.reader.interface, &s.writer.interface };
         },
     };
@@ -95,12 +123,20 @@ fn createTake(gpa: std.mem.Allocator, io: std.Io, transport: Transport, identity
     var in_nonce_bytes = challenge_msg.server_nonce;
     const in_nonce = try Nonce.fromBytes(&in_nonce_bytes);
 
-    self.conn = .{
-        .reader = reader,
-        .writer = writer,
-        .write_crypt = .init(&shared_secret, out_nonce),
-        .read_crypt = .init(&shared_secret, in_nonce),
-    };
+    self.crypt_reader = .init(reader, .init(&shared_secret, in_nonce), crypt_chunk_buf, crypt_r_buf);
+    self.crypt_writer = .init(writer, .init(&shared_secret, out_nonce), crypt_w_buf);
+
+    self.warp = try Warp.init(
+        gpa,
+        io,
+        &self.crypt_reader.interface,
+        &self.crypt_writer.interface,
+        Connection.default_n_ports,
+        Connection.default_queue_size,
+    );
+    errdefer self.warp.deinit();
+
+    try self.pump_group.concurrent(io, pump, .{ &self.warp, io });
     return self;
 }
 
@@ -147,36 +183,21 @@ fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: I
         },
         .net => |n| n.stream.close(io),
     };
-    return try createTake(gpa, io, transport, identity);
+    return try createTake(gpa, io, addr, transport, identity);
 }
 
 pub fn destroy(self: *@This(), alloc: std.mem.Allocator, io: std.Io) void {
+    self.warp.shutdown(io);
+    self.pump_group.cancel(io);
     switch (self.transport) {
         .net => |*n| n.stream.close(io),
         .stdio => |*s| s.child.kill(io),
     }
+    self.warp.deinit();
+    self.address.deinit(alloc);
     alloc.free(self.buffer);
     alloc.destroy(self);
 }
-
-pub const Managed = struct {
-    bounded: bool,
-    address: Remote.Address,
-    inner: *Client,
-    manager: *Manager,
-    lock: std.Io.Mutex,
-
-    pub fn release(self: *@This(), io: std.Io) void {
-        if (self.bounded)
-            self.lock.unlock(io)
-        else {
-            const gpa = self.manager.gpa;
-            self.address.deinit(gpa);
-            self.inner.destroy(gpa, io);
-            gpa.destroy(self);
-        }
-    }
-};
 
 const Provider = struct {
     arena: std.heap.ArenaAllocator,
@@ -188,7 +209,7 @@ const Provider = struct {
 const max_resolve_depth = 8;
 
 pub const Manager = struct {
-    clients: std.ArrayList(*Managed),
+    clients: std.ArrayList(*Client),
     lock: std.Io.Mutex,
     providers: std.ArrayList(*Provider),
     provider_lock: std.Io.Mutex,
@@ -214,14 +235,7 @@ pub const Manager = struct {
         return self;
     }
 
-    pub inline fn connectNonblocking(self: *@This(), io: std.Io, addr: Remote.Address) !?*Managed {
-        return try _connect(self, io, addr, false);
-    }
-    pub inline fn connectBlocking(self: *@This(), io: std.Io, addr: Remote.Address) !*Managed {
-        return try _connect(self, io, addr, true) orelse unreachable;
-    }
-
-    fn _connect(self: *@This(), io: std.Io, addr: Remote.Address, block: bool) !?*Managed {
+    pub fn connect(self: *@This(), io: std.Io, addr: Remote.Address) !Connection {
         var current = addr;
         const resolved: Remote.Address = for (0..max_resolve_depth) |_| {
             switch (current) {
@@ -232,7 +246,7 @@ pub const Manager = struct {
             log(.client_connect, .err, "remote address resolution is more than {d} levels deep", .{max_resolve_depth});
             return error.AddressResolutionTooDeep;
         };
-        return try self.connectResolved(io, resolved, block);
+        return try self.connectResolved(io, resolved);
     }
 
     fn resolveProvided(self: *@This(), io: std.Io, cmd: []const []const u8) !Remote.Address {
@@ -281,22 +295,22 @@ pub const Manager = struct {
         return provider.resolved;
     }
 
-    fn connectResolved(self: *@This(), io: std.Io, addr: Remote.Address, block: bool) !?*Managed {
+    fn getOrConnectClient(self: *@This(), io: std.Io, addr: Remote.Address) !*Client {
         try self.lock.lock(io);
-        if (addr == .stdio) {
-            for (self.clients.items) |m|
-                if (m.address.cmp(addr)) {
-                    self.lock.unlock(io);
-                    if (block) {
-                        try m.lock.lock(io);
-                        return m;
-                    } else return if (m.lock.tryLock())
-                        m
-                    else
-                        null;
-                };
-        }
         defer self.lock.unlock(io);
+
+        var idx: usize = 0;
+        while (idx < self.clients.items.len) {
+            const c = self.clients.items[idx];
+            if (c.address.cmp(addr)) {
+                if (!c.warp.dead.load(.acquire))
+                    return c;
+                _ = self.clients.swapRemove(idx);
+                c.destroy(self.gpa, io);
+                continue;
+            }
+            idx += 1;
+        }
 
         const client: *Client = try Client.connect(
             self.gpa,
@@ -307,39 +321,27 @@ pub const Manager = struct {
         );
         errdefer client.destroy(self.gpa, io);
 
-        const addr_clone = try addr.dupe(self.gpa);
-        errdefer addr_clone.deinit(self.gpa);
-
-        const managed = try self.gpa.create(Managed);
-        errdefer self.gpa.destroy(managed);
-
-        const bounded = addr == .stdio;
-        managed.* = .{
-            .address = addr_clone,
-            .inner = client,
-            .manager = self,
-            .lock = .init,
-            .bounded = bounded,
-        };
-
-        managed.lock.lockUncancelable(io);
-        if (bounded)
-            try self.clients.append(self.gpa, managed);
-        return managed;
+        try self.clients.append(self.gpa, client);
+        return client;
     }
 
-    pub fn connectStr(self: *@This(), io: std.Io, addr_str: []const u8) !*Managed {
-        const addr = try Weft.RemoteAddress.parse(self.gpa, io, addr_str);
-        defer addr.deinit(self.gpa);
-        return try self.connectBlocking(io, addr);
+    fn connectResolved(self: *@This(), io: std.Io, addr: Remote.Address) !Connection {
+        const client = try self.getOrConnectClient(io, addr);
+        const zocket = client.warp.connect(
+            io,
+        ) catch |err| zocket: {
+            if (err == error.Closed) {
+                const fresh = try self.getOrConnectClient(io, addr);
+                break :zocket try fresh.warp.connect(io);
+            }
+            return err;
+        };
+        return .init(io, zocket);
     }
 
     pub fn destroy(self: *@This(), io: std.Io) void {
-        for (self.clients.items) |m| {
-            m.address.deinit(self.gpa);
-            m.inner.destroy(self.gpa, io);
-            self.gpa.destroy(m);
-        }
+        for (self.clients.items) |c|
+            c.destroy(self.gpa, io);
         self.clients.deinit(self.gpa);
         for (self.providers.items) |p| {
             p.child.kill(io);

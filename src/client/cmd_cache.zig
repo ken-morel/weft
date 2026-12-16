@@ -159,9 +159,8 @@ pub fn pull(
     var view: View = .init(gpa, term, null);
     defer view.deinit();
 
-    const managed = try clients.connectBlocking(io, remote.address);
-    defer managed.release(io);
-    const client = managed.inner;
+    var conn = try clients.connect(io, remote.address);
+    defer conn.deinit();
 
     for (caches) |cache_name| {
         const local_path = try project.cacheDirPath(alloc, io, target.remote, cache_name);
@@ -172,7 +171,7 @@ pub fn pull(
         transfer.pullCache(
             gpa,
             io,
-            &client.conn,
+            &conn,
             .{ .workspace = config.workspace, .name = cache_name },
             local_path,
             &view,
@@ -250,9 +249,8 @@ pub fn push(
         var view: View = .init(gpa, term, null);
         defer view.deinit();
 
-        const managed = try clients.connectBlocking(io, dst_remote.address);
-        defer managed.release(io);
-        const client = managed.inner;
+        var conn = try clients.connect(io, dst_remote.address);
+        defer conn.deinit();
 
         const local_path = try project.cacheDirPath(alloc, io, src.remote, src_cache_name);
         defer alloc.free(local_path);
@@ -262,7 +260,7 @@ pub fn push(
         try transfer.pushCache(
             gpa,
             io,
-            &client.conn,
+            &conn,
             .{ .workspace = config.workspace, .name = dst_cache_name },
             local_path,
             &view,
@@ -286,9 +284,8 @@ pub fn push(
         var view: View = .init(gpa, term, null);
         defer view.deinit();
 
-        const managed = try clients.connectBlocking(io, dst_remote.address);
-        defer managed.release(io);
-        const client = managed.inner;
+        var conn = try clients.connect(io, dst_remote.address);
+        defer conn.deinit();
 
         for (local_caches) |c_name| {
             const local_path = try project.cacheDirPath(alloc, io, src.remote, c_name);
@@ -299,7 +296,7 @@ pub fn push(
             try transfer.pushCache(
                 gpa,
                 io,
-                &client.conn,
+                &conn,
                 .{ .workspace = config.workspace, .name = c_name },
                 local_path,
                 &view,

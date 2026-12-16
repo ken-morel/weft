@@ -1,8 +1,10 @@
 const std = @import("std");
 const XChaCha20Poly1305 = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
 
+const Crypt = @This();
+
 const proto = @import("../domain/proto.zig");
-pub const zoton = @import("../util/zoton.zig");
+pub const zoto = @import("../util/zoto.zig");
 pub const Identity = @import("Identity.zig");
 pub const Nonce = @import("Nonce.zig");
 
@@ -92,3 +94,133 @@ pub fn makeSignData(challenge: *const [32]u8, server_temp_pub: *const [32]u8) [6
 }
 
 pub const Key = [32]u8;
+
+pub const stream_chunk_size: usize = 4096;
+
+pub const Writer = struct {
+    inner: *std.Io.Writer,
+    crypt: Crypt,
+    interface: std.Io.Writer,
+    err: ?anyerror = null,
+
+    pub fn init(inner: *std.Io.Writer, crypt: Crypt, buffer: []u8) @This() {
+        std.debug.assert(buffer.len > 0 and buffer.len <= stream_chunk_size);
+        return .{
+            .inner = inner,
+            .crypt = crypt,
+            .interface = .{
+                .vtable = &.{ .drain = drain, .flush = flush },
+                .buffer = buffer,
+            },
+        };
+    }
+
+    fn sendChunk(self: *@This(), plain: []u8) !void {
+        if (plain.len == 0)
+            return;
+        var tag: [16]u8 = undefined;
+        try self.crypt.encrypt(&tag, plain);
+        try self.inner.writeInt(u16, @intCast(plain.len), .little);
+        try self.inner.writeAll(plain);
+        return try self.inner.writeAll(&tag);
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *@This() = @alignCast(@fieldParentPtr("interface", w));
+        return self.drainInner(
+            w,
+            data,
+            splat,
+        ) catch |e| {
+            self.err = e;
+            return error.WriteFailed;
+        };
+    }
+
+    fn drainInner(self: *@This(), w: *std.Io.Writer, data: []const []const u8, splat: usize) !usize {
+        if (w.end > 0) {
+            try self.sendChunk(w.buffer[0..w.end]);
+            w.end = 0;
+        }
+        var packed_len: usize = 0;
+        for (data, 0..) |slice, i| {
+            const reps = if (i + 1 == data.len) splat else 1;
+            for (0..reps) |_| {
+                if (slice.len == 0 or packed_len == w.buffer.len)
+                    break;
+                const take = @min(slice.len, w.buffer.len - packed_len);
+                @memcpy(w.buffer[packed_len .. packed_len + take], slice[0..take]);
+                packed_len += take;
+                if (take < slice.len)
+                    break;
+            }
+            if (packed_len == w.buffer.len)
+                break;
+        }
+        try self.sendChunk(w.buffer[0..packed_len]);
+        return packed_len;
+    }
+
+    fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const self: *@This() = @alignCast(@fieldParentPtr("interface", w));
+        try std.Io.Writer.defaultFlush(w);
+        self.inner.flush() catch |e| {
+            self.err = e;
+            return error.WriteFailed;
+        };
+    }
+};
+
+pub const Reader = struct {
+    inner: *std.Io.Reader,
+    crypt: Crypt,
+    chunk_buf: []u8,
+    chunk_pos: usize = 0,
+    chunk_len: usize = 0,
+    interface: std.Io.Reader,
+    err: ?anyerror = null,
+
+    pub fn init(inner: *std.Io.Reader, crypt: Crypt, chunk_buf: []u8, read_buf: []u8) @This() {
+        std.debug.assert(chunk_buf.len >= stream_chunk_size);
+        return .{
+            .inner = inner,
+            .crypt = crypt,
+            .chunk_buf = chunk_buf,
+            .interface = .{
+                .vtable = &.{ .stream = stream },
+                .buffer = read_buf,
+                .seek = 0,
+                .end = 0,
+            },
+        };
+    }
+
+    fn readChunk(self: *@This()) !usize {
+        const len = try self.inner.takeInt(u16, .little);
+        if (len == 0 or len > self.chunk_buf.len)
+            return error.InvalidChunkLength;
+        const payload = self.chunk_buf[0..len];
+        try self.inner.readSliceAll(payload);
+        var tag: [16]u8 = undefined;
+        try self.inner.readSliceAll(&tag);
+        try self.crypt.decrypt(&tag, payload);
+        return len;
+    }
+
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *@This() = @alignCast(@fieldParentPtr("interface", r));
+        if (self.chunk_pos == self.chunk_len) {
+            self.chunk_len = self.readChunk() catch |e| switch (e) {
+                error.EndOfStream => return error.EndOfStream,
+                else => {
+                    self.err = e;
+                    return error.ReadFailed;
+                },
+            };
+            self.chunk_pos = 0;
+        }
+        const written = try w.write(limit.sliceConst(self.chunk_buf[self.chunk_pos..self.chunk_len]));
+        self.chunk_pos += written;
+        return written;
+    }
+};

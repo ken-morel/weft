@@ -62,15 +62,14 @@ fn ensurePackages(
     clients.inst = inst;
     clients.project = project;
 
-    const managed = clients.connectBlocking(
+    var conn = clients.connect(
         io,
         local_remote.address,
     ) catch |err| {
         log(.env, .err, "failed to connect to local daemon: {any}", .{err});
         return err;
     };
-    defer managed.release(io);
-    const client = managed.inner;
+    defer conn.deinit();
 
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
     const spec: Task.Spec = .{
@@ -87,26 +86,26 @@ fn ensurePackages(
 
     try view.setTask(io, "local", name, mode, .{ .status = .preparing });
 
-    try client.conn.sendObject(buffer, proto.Request, .task_spawn);
-    try client.conn.sendObject(buffer, proto.task.spawn.Req, .{
+    try conn.sendObject(buffer, proto.Request, .task_spawn);
+    try conn.sendObject(buffer, proto.task.spawn.Req, .{
         .spec = spec,
     });
-    _ = try try client.conn.recvObjectBuf(buffer, proto.R(proto.task.spawn.Res));
+    _ = try try conn.recvObjectBuf(buffer, proto.R(proto.task.spawn.Res));
 
     var req_arena: std.heap.ArenaAllocator = .init(gpa);
     defer req_arena.deinit();
     const req_alloc = req_arena.allocator();
 
     var offset: u64 = 0;
-    try client.conn.sendObject(buffer, proto.Request, .task_poll);
+    try conn.sendObject(buffer, proto.Request, .task_poll);
 
     const final_status: ?Task.Status = while (true) : (_ = req_arena.reset(.retain_capacity)) {
-        try client.conn.sendObject(buffer, proto.task.poll.Req, .{
+        try conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = task_id,
             .logs_offset = offset,
         });
 
-        const res = try client.conn.recvObject(req_alloc, proto.R(proto.task.poll.Res));
+        const res = try conn.recvObject(req_alloc, proto.R(proto.task.poll.Res));
         const item = try res orelse break null;
 
         const more = if (item.logs) |logs| logs: {
@@ -131,8 +130,8 @@ fn ensurePackages(
         try std.Io.sleep(io, .fromMilliseconds(200), .awake);
     };
 
-    try client.conn.sendObject(buffer, proto.task.poll.Req, null);
-    if (client.conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res| {
+    try conn.sendObject(buffer, proto.task.poll.Req, null);
+    if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res| {
         _ = res catch {};
     } else |_| {}
 
