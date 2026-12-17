@@ -11,12 +11,13 @@ pub const spawn = @import("spawn.zig");
 pub const supervise = @import("supervise.zig");
 pub const supervised = @import("supervised.zig");
 
-pub fn spawnSupervisor(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, isolate: DaemonInstall.Isolate, world: World) !void {
+pub fn spawnSupervisor(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, isolate: DaemonInstall.Isolate, max_nix_downloads: u8, world: World) !void {
     const isolate_arg = try gpa.print("{d}", .{@backingInt(isolate)});
     defer gpa.free(isolate_arg);
+    const nix_dl_arg = try gpa.print("{d}", .{@max(1, max_nix_downloads)});
+    defer gpa.free(nix_dl_arg);
 
     const path = try world.binary(gpa);
-
     defer gpa.free(path);
 
     try spawnDetach(io, .{
@@ -28,7 +29,8 @@ pub fn spawnSupervisor(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, isolate:
             id.pipeline,
             &id.deployment.toString(),
             isolate_arg,
+            nix_dl_arg,
         },
     });
-    log(.spawnSupervisor, .debug, "spawned: {s} supervisor supervise {s} {s} {s} {s}", .{ path, id.workspace, id.pipeline, &id.deployment.toString(), isolate_arg });
+    log(.spawnSupervisor, .debug, "spawned: {s} supervisor supervise {s} {s} {s} {s} {s}", .{ path, id.workspace, id.pipeline, &id.deployment.toString(), isolate_arg, nix_dl_arg });
 }

@@ -13,7 +13,7 @@ const pkgs = @import("supervise/pkgs.zig");
 const siblings = @import("supervise/siblings.zig");
 const Supervisor = @import("supervise/Supervisor.zig");
 
-pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate) !void {
+pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate, max_nix_downloads: u8) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 10);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -80,7 +80,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
         break :write_pid;
     }
 
-    if (try pkgs.prepare(gpa, io, task, spec.pkgs, sig_fd))
+    if (try pkgs.prepare(gpa, io, task, spec.pkgs, sig_fd, max_nix_downloads))
         return;
 
     if (spec.script == null) {

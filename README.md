@@ -1100,16 +1100,17 @@ When `isolate.bin` (daemon-wide) or a pipeline's `tune.io.isolate_host_bin` is `
 
 #### Scale Profiles (`Scale`)
 
-| Profile | Target Host | `max_workers` | `max_clients` | `queue_size` | `compress` | `decompress` |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `atomic` | 128 MiB RAM, 1 vCPU (micro VPS / Pi) | `2` | `2` | `2` | `false` | `false` |
-| `tiny` | 256–512 MiB RAM, 1 vCPU (budget VPS) | `4` | `4` | `4` | `false` | `true` |
-| `small` *(default)* | 1–4 GiB RAM, 2–4 vCPU (standard VPS) | `8` | `8` | `4` | `false` | `true` |
-| `large` | 8+ GiB RAM, 4+ vCPU (build / dedicated) | `32` | `32` | `8` | `true` | `true` |
+| Profile | Target Host | `max_workers` | `max_clients` | `queue_size` | `max_nix_downloads` | `compress` | `decompress` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `atomic` | 128 MiB RAM, 1 vCPU (micro VPS / Pi) | `2` | `2` | `2` | `1` | `false` | `false` |
+| `tiny` | 256–512 MiB RAM, 1 vCPU (budget VPS) | `4` | `4` | `4` | `2` | `false` | `true` |
+| `small` *(default)* | 1–4 GiB RAM, 2–4 vCPU (standard VPS) | `8` | `8` | `4` | `4` | `false` | `true` |
+| `large` | 8+ GiB RAM, 4+ vCPU (build / dedicated) | `32` | `32` | `8` | `6` | `true` | `true` |
 
 - `max_clients`: Maximum simultaneous persistent client sessions (`Warp`s). Each connected client holds one encrypted `Warp` session (~40–60 KiB RAM idle).
 - `max_workers`: Maximum simultaneous active RPC handlers across all clients, and also the per-client `Warp` zocket limit (negotiated automatically during handshake). Small RPCs (`task_poll`, `task_spawn`, `artifact_has`) use ~25–45 KiB while active; live `weft remote monitor` streams use ~85 KiB; bulk transfers (`artifact`/`cache` push/pull) peak at ~128–256 KiB of compression/transfer buffers plus up to `queue_size × 64 KiB` of in-flight packets.
 - `queue_size`: Credit-based flow-control window (in packets, max 64 KiB each) per active `Zocket`. Higher values improve bulk transfer pipelining on high-latency links at the cost of higher peak in-flight RAM (`queue_size × 64 KiB` per active bulk transfer).
+- `max_nix_downloads`: Maximum concurrent Nix package downloads and NAR unpacks per task supervisor. Each concurrent cold `xz`/`zstd` NAR unpack transiently allocates 8–24 MiB, so lower values (`1`–`2`) prevent OOMs on 128–512 MiB hosts.
 - `compress` / `decompress`: Enables `zstd` compression/decompression for outbound/inbound artifact and cache transfers (saves bandwidth; adds ~64–128 KiB per active transfer).
 
 ---

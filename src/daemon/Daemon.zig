@@ -250,6 +250,7 @@ fn recoverActiveTasks(self: *@This()) !void {
                         self.io,
                         task.id,
                         self.config.isolate,
+                        self.config.scale.max_nix_downloads,
                         .{ .uuid = world },
                     ) catch |err|
                         log(.respawn_active, .err, "failed to respawn task {s}: {any}", .{ id, err });

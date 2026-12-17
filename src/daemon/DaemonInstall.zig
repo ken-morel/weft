@@ -39,14 +39,15 @@ pub const Scale = struct {
     max_workers: u8,
     max_clients: u16 = 8,
     queue_size: u8 = 4,
+    max_nix_downloads: u8 = 4,
     compress: bool,
     decompress: bool,
 
     pub const templates = [_]struct { []const u8, @This() }{
-        .{ "atomic", .{ .max_workers = 2, .max_clients = 2, .queue_size = 2, .compress = false, .decompress = false } },
-        .{ "tiny", .{ .max_workers = 4, .max_clients = 4, .queue_size = 4, .compress = false, .decompress = true } },
-        .{ "small", .{ .max_workers = 8, .max_clients = 8, .queue_size = 4, .compress = false, .decompress = true } },
-        .{ "large", .{ .max_workers = 32, .max_clients = 32, .queue_size = 8, .compress = true, .decompress = true } },
+        .{ "atomic", .{ .max_workers = 2, .max_clients = 2, .queue_size = 2, .max_nix_downloads = 1, .compress = false, .decompress = false } },
+        .{ "tiny", .{ .max_workers = 4, .max_clients = 4, .queue_size = 4, .max_nix_downloads = 2, .compress = false, .decompress = true } },
+        .{ "small", .{ .max_workers = 8, .max_clients = 8, .queue_size = 4, .max_nix_downloads = 4, .compress = false, .decompress = true } },
+        .{ "large", .{ .max_workers = 32, .max_clients = 32, .queue_size = 8, .max_nix_downloads = 6, .compress = true, .decompress = true } },
     };
     pub fn template(name: []const u8) ?@This() {
         return inline for (templates) |t| {

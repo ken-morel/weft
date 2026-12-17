@@ -362,7 +362,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     try task.writeSpec(gpa, daemon.io, spec);
 
-    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.world);
+    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.config.scale.max_nix_downloads, daemon.world);
 
     var timeout: i16 = 60;
     return while (timeout >= 0) : (timeout -= 1)

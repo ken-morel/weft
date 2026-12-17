@@ -243,6 +243,7 @@ const Argz = union(enum) {
             pipeline: []const u8,
             deployment: []const u8,
             isolate: u8,
+            max_nix_downloads: u8 = 4,
         },
         init: struct {
             workspace: []const u8,
@@ -652,7 +653,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     .pipeline = a.pipeline,
                 } };
                 const isolate: DaemonInstall.Isolate = @fromBackingInt(a.isolate);
-                return supervisor.supervise.doSupervise(gpa, io, task, isolate);
+                return supervisor.supervise.doSupervise(gpa, io, task, isolate, a.max_nix_downloads);
             },
             .init => |a| {
                 const task: Task = .{ .id = .{

@@ -12,6 +12,7 @@ pub fn prepare(
     task: Task,
     pkg_list: []const []const u8,
     sig_fd: EventFd,
+    max_downloads: u8,
 ) !bool {
     if (pkg_list.len == 0)
         return false;
@@ -29,7 +30,7 @@ pub fn prepare(
     var group: std.Io.Group = .init;
     defer group.cancel(io);
     var first_err: std.atomic.Value(u16) = .init(0);
-    var permits: std.Io.Semaphore = .{ .permits = nix.max_parallel_downloads };
+    var permits: std.Io.Semaphore = .{ .permits = @max(1, max_downloads) };
 
     for (pkg_list) |pkg|
         try spawn(io, struct {
