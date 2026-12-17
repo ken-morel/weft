@@ -161,6 +161,27 @@ const MonitorRow = struct {
         .range = .{ 4, 4096 },
         .colors = wgraph.Rate.cell_options.colors,
     };
+    pub const cell_tasks: wgraph.CellOptions = .{
+        .col_size = 5,
+        .scale = .linear,
+        .range = .{ 0, 16 },
+        .colors = wgraph.Rate.cell_options.colors,
+    };
+    pub const cell_warps: wgraph.CellOptions = .{
+        .col_size = 5,
+        .colors = cell_ram.colors,
+    };
+    pub const cell_zockets: wgraph.CellOptions = .{
+        .name = "zocks",
+        .col_size = 5,
+        .colors = cell_ram.colors,
+    };
+    pub const cell_rss: wgraph.CellOptions = .{
+        .col_size = 8,
+        .scale = .linear,
+        .range = .{ 0, 25 * 1024 * 1024 },
+        .colors = cell_ram.colors,
+    };
 
     time: wgraph.Time,
     cpu: wgraph.Percent,
@@ -174,6 +195,10 @@ const MonitorRow = struct {
     net_rx: wgraph.Rate,
     net_tx: wgraph.Rate,
     tcp: wgraph.Count,
+    tasks: wgraph.Count,
+    warps: wgraph.Count,
+    zockets: wgraph.Count,
+    rss: wgraph.Bytes,
 };
 
 fn connectStats(
@@ -340,6 +365,10 @@ pub fn monitor(
                 .net_rx = .{ .bytes_per_sec = rates.nrx },
                 .net_tx = .{ .bytes_per_sec = rates.ntx },
                 .tcp = .{ .val = stats.net.tcp_conns },
+                .tasks = .{ .val = @intCast(stats.active_tasks.len) },
+                .warps = .{ .val = stats.daemon.warps[0], .limit = stats.daemon.warps[1] },
+                .zockets = .{ .val = stats.daemon.zockets[0], .limit = stats.daemon.zockets[1] },
+                .rss = .{ .bytes = stats.daemon.rss_bytes },
             });
 
             var raw_term = term.terminal();
@@ -412,6 +441,18 @@ pub fn monitor(
                     formatBytes(&disk_u_buf, stats.disk.used) catch "...",
                     formatBytes(&disk_t_buf, stats.disk.total) catch "...",
                     disk_pct,
+                });
+                lines += 1;
+
+                var rss_buf: [32]u8 = undefined;
+                term.clearLine();
+                term.styled(.dim, "weft: ", .{});
+                term.print("{d}/{d} warps   {d}/{d} zockets   {s} rss\n", .{
+                    stats.daemon.warps[0],
+                    stats.daemon.warps[1],
+                    stats.daemon.zockets[0],
+                    stats.daemon.zockets[1],
+                    formatBytes(&rss_buf, stats.daemon.rss_bytes) catch "...",
                 });
                 lines += 1;
 

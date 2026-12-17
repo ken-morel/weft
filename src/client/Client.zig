@@ -39,12 +39,10 @@ warp: Warp,
 pump_group: std.Io.Group,
 
 fn pump(warp: *Warp, io: std.Io) std.Io.Cancelable!void {
-    while (true) {
-        _ = warp.accept(io) catch |err| switch (err) {
-            error.Canceled => return error.Canceled,
-            else => return,
-        };
-    }
+    warp.run(io) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {},
+    };
 }
 
 fn createTake(
@@ -131,10 +129,10 @@ fn createTake(
         io,
         &self.crypt_reader.interface,
         &self.crypt_writer.interface,
-        Connection.default_n_ports,
-        Connection.default_queue_size,
+        @max(1, challenge_msg.max_zockets),
+        @max(1, challenge_msg.queue_size),
     );
-    errdefer self.warp.deinit();
+    errdefer self.warp.deinit(io);
 
     try self.pump_group.concurrent(io, pump, .{ &self.warp, io });
     return self;
@@ -193,7 +191,7 @@ pub fn destroy(self: *@This(), alloc: std.mem.Allocator, io: std.Io) void {
         .net => |*n| n.stream.close(io),
         .stdio => |*s| s.child.kill(io),
     }
-    self.warp.deinit();
+    self.warp.deinit(io);
     self.address.deinit(alloc);
     alloc.free(self.buffer);
     alloc.destroy(self);

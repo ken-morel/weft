@@ -1,7 +1,5 @@
 const std = @import("std");
 
-const zoton = @import("zoton.zig");
-
 pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist: type) type {
     const fields = switch (@typeInfo(T)) {
         .@"enum" => |e| e.field_names,

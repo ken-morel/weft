@@ -7,6 +7,7 @@
   - Added `Crypt.Reader` and `Crypt.Writer` (`std.Io.Reader` / `std.Io.Writer` adapters in `src/wire/Crypt.zig`) encrypting 4 KiB XChaCha20-Poly1305 chunks underneath `Warp`, keeping `Warp` encryption-agnostic while authenticating and encrypting all multiplexed streams with a single handshake per remote.
   - Migrated `src/wire/Connection.zig` to wrap `Warp.Zocket`, and updated `src/client/Client.zig` (`Client.Manager`) to persist one multiplexed `Warp` session per remote (for both `.ip` and `.stdio` transports) without locking connections across concurrent RPCs.
   - Migrated `src/daemon/handler.zig`, `src/daemon/Daemon.zig`, `src/daemon/StatsServer.zig`, and `src/client/cmd_remote.zig` so each client connection multiplexes concurrent request zockets and streams `weft remote monitor` (`system_stats`) encrypted over a `Zocket` instead of hijacking raw TCP streams.
+  - Added `max_clients` and `queue_size` to `DaemonInstall.Scale` (negotiated during `ServerChallenge`), separated client connection permits from active worker permits, switched release builds (`ReleaseSafe`/`ReleaseFast`/`ReleaseSmall`) to `std.heap.smp_allocator` (keeping `SafeAllocator` for `Debug`), and lowered `std.Io.Threaded` stack size from 10 MiB to 2 MiB.
 
 ## v0.3.0
 

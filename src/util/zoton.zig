@@ -256,7 +256,7 @@ fn writeJsonStruct(
 
 fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
     if (comptime hasDecl(T, "Zoto"))
-        return try writeJsonValue(jw, T.Zoto, T.zotoTo(val));
+        return try writeJsonValue(jw, T.Zoto, T.zotoFrom(val));
     if (comptime hasDecl(T, "__zoton_map"))
         return try val._jsonSerialize(jw);
 
@@ -371,7 +371,7 @@ fn serializeStruct(
 
 pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
     if (comptime hasDecl(T, "Zoto"))
-        return try serializeValue(T.Zoto, T.zotoTo(val), out, depth);
+        return try serializeValue(T.Zoto, T.zotoFrom(val), out, depth);
     if (comptime hasDecl(T, "__zoton_map"))
         return try val._zotonSerialize(out, depth);
 
@@ -614,7 +614,7 @@ fn fromZoirLeaky(
 ) Error!T {
     if (comptime hasDecl(T, "Zoto")) {
         const repr = try fromZoirLeaky(ara, ctx, node_idx, T.Zoto);
-        const res = T.zotoFrom(repr);
+        const res = T.zotoTo(ara, repr);
         return if (comptime @typeInfo(@TypeOf(res)) == .error_union)
             res catch |err| {
                 ctx.logErr(node_idx, "invalid {s}: {any}", .{ @typeName(T), err });

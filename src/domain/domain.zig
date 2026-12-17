@@ -137,7 +137,24 @@ pub fn writeFileAtomic(
         try atomic.link(io);
 }
 
-pub fn spawnDetach(io: std.Io, spawn_options: std.process.SpawnOptions) !void {
+pub fn spawnDetach(_: std.Io, spawn_options: std.process.SpawnOptions) !void {
+    if (spawn_options.argv.len == 0 or spawn_options.argv.len > 31)
+        return error.InvalidArgv;
+
+    var arg_buf: [4096]u8 = undefined;
+    var argv_ptrs: [32:null]?[*:0]const u8 = @splat(null);
+    var pos: usize = 0;
+    for (spawn_options.argv, 0..) |arg, idx| {
+        if (pos + arg.len + 1 > arg_buf.len)
+            return error.ArgvTooLong;
+        @memcpy(arg_buf[pos .. pos + arg.len], arg);
+        arg_buf[pos + arg.len] = 0;
+        argv_ptrs[idx] = @ptrCast(&arg_buf[pos]);
+        pos += arg.len + 1;
+    }
+    const exe_path = argv_ptrs[0] orelse return error.InvalidArgv;
+    const envp = [_:null]?[*:0]const u8{};
+
     const pid = std.os.linux.fork();
     if (std.os.linux.errno(pid) != .SUCCESS)
         return error.ForkFailed;
@@ -146,21 +163,33 @@ pub fn spawnDetach(io: std.Io, spawn_options: std.process.SpawnOptions) !void {
         if (std.os.linux.errno(std.os.linux.setsid()) != .SUCCESS)
             std.os.linux.exit_group(1);
 
+        const intermediate_pid: i32 = @intCast(std.os.linux.getpid());
         const child_pid = std.os.linux.fork();
         if (std.os.linux.errno(child_pid) != .SUCCESS)
             std.os.linux.exit_group(1);
         if (child_pid != 0)
             std.os.linux.exit_group(0);
 
-        _ = std.process.spawn(io, spawn_options) catch |err| {
-            _ = std.os.linux.write(std.posix.STDERR_FILENO, "spawn_detach failed: ", "spawn_detach failed: ".len);
-            _ = std.os.linux.write(std.posix.STDERR_FILENO, @errorName(err).ptr, @errorName(err).len);
-            _ = std.os.linux.write(std.posix.STDERR_FILENO, "\n", 1);
-            if (@errorReturnTrace()) |trace|
-                std.debug.dumpErrorReturnTrace(trace);
-            std.os.linux.exit_group(1);
-        };
-        std.os.linux.exit_group(0);
+        while (std.os.linux.getppid() == intermediate_pid)
+            _ = std.os.linux.sched_yield();
+
+        if (spawn_options.stdin == .ignore or spawn_options.stdout == .ignore or spawn_options.stderr == .ignore) {
+            const devnull = std.os.linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+            if (std.os.linux.errno(devnull) == .SUCCESS) {
+                const fd: std.os.linux.fd_t = @intCast(devnull);
+                if (spawn_options.stdin == .ignore) _ = std.os.linux.dup2(fd, std.posix.STDIN_FILENO);
+                if (spawn_options.stdout == .ignore) _ = std.os.linux.dup2(fd, std.posix.STDOUT_FILENO);
+                if (spawn_options.stderr == .ignore) _ = std.os.linux.dup2(fd, std.posix.STDERR_FILENO);
+                if (fd > 2) _ = std.os.linux.close(fd);
+            }
+        }
+
+        const rc = std.os.linux.execve(exe_path, &argv_ptrs, &envp);
+        const err_name = @tagName(std.os.linux.errno(rc));
+        _ = std.os.linux.write(std.posix.STDERR_FILENO, "spawnDetach execve failed: ", 27);
+        _ = std.os.linux.write(std.posix.STDERR_FILENO, err_name.ptr, err_name.len);
+        _ = std.os.linux.write(std.posix.STDERR_FILENO, "\n", 1);
+        std.os.linux.exit_group(1);
     } else {
         var status: i32 = 0;
         _ = std.os.linux.waitpid(@intCast(pid), &status, 0);

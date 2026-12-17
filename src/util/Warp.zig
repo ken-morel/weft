@@ -35,14 +35,14 @@ arena: std.heap.ArenaAllocator,
 
 ports: []Port,
 foreign: []?u16,
+accept_queue: std.Io.Queue(Zocket),
 queue_size: u8,
 dead: std.atomic.Value(bool),
-ports_semaphore: std.Io.Semaphore,
 ports_lock: std.Io.Mutex,
+ports_cond: std.Io.Condition,
 
 reader: *std.Io.Reader,
 writer: *std.Io.Writer,
-read_lock: std.Io.Mutex,
 write_lock: std.Io.Mutex,
 
 pub const Zocket = struct {
@@ -64,7 +64,7 @@ pub const Zocket = struct {
             error.Closed => return null,
             error.Canceled => return error.Canceled,
         };
-        if (item != null) {
+        if (item != null and !self.port.peer_closed.load(.acquire)) {
             self.port.recv_consumed += 1;
             if (self.port.recv_consumed >= @max(1, self.warp.queue_size / 2)) {
                 const credits = self.port.recv_consumed;
@@ -119,161 +119,196 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, r: *std.Io.Reader, w: *std.Io.Wr
         .arena = arena,
         .ports = ports,
         .foreign = foreign,
+        .accept_queue = .init(try alloc.alloc(Zocket, n_ports)),
         .queue_size = queue_size,
         .dead = .init(false),
-        .ports_semaphore = .{ .permits = n_ports },
         .ports_lock = .init,
+        .ports_cond = .init,
         .reader = r,
         .writer = w,
-        .read_lock = .init,
         .write_lock = .init,
     };
 }
 
-pub fn deinit(self: *@This()) void {
-    self.arena.deinit();
-}
-
-pub fn shutdown(self: *@This(), io: std.Io) void {
-    if (self.dead.swap(true, .acq_rel))
-        return;
-    for (self.ports) |*port| {
-        port.peer_closed.store(true, .release);
-        port.queue.close(io);
-        port.send_credits.post(io);
-    }
-    self.ports_semaphore.post(io);
-}
-
-pub fn lockPort(self: *@This(), io: std.Io) !*Port {
-    if (self.dead.load(.acquire))
-        return error.Closed;
-    try self.ports_semaphore.wait(io);
-    if (self.dead.load(.acquire)) {
-        self.ports_semaphore.post(io);
-        return error.Closed;
-    }
-    errdefer self.ports_semaphore.post(io);
-
-    try self.ports_lock.lock(io);
-    defer self.ports_lock.unlock(io);
-
-    return for (self.ports) |*port| {
-        if (!port.used) {
-            port.used = true;
-            port.peer_closed.store(false, .release);
-            port.send_credits = .{ .permits = self.queue_size };
-            port.recv_consumed = 0;
-            break port;
-        }
-    } else unreachable;
-}
-
-pub fn releasePort(self: *@This(), io: std.Io, idx: u16) void {
-    self.ports_lock.lockUncancelable(io);
+fn drainQueue(self: *@This(), io: std.Io, port: *Port) void {
     var drain_buf: [8]?[]const u8 = undefined;
     while (true) {
-        const n = self.ports[idx].queue.getUncancelable(io, &drain_buf, 0) catch break;
+        const n = port.queue.getUncancelable(io, &drain_buf, 0) catch break;
         if (n == 0)
             break;
         for (drain_buf[0..n]) |item|
             if (item) |slice|
                 self.gpa.free(slice);
     }
-    self.ports[idx].used = false;
-    self.ports[idx].remote = null;
-    self.ports[idx].peer_closed.store(false, .release);
-    self.ports[idx].recv_consumed = 0;
-    self.ports_lock.unlock(io);
-    self.ports_semaphore.post(io);
 }
 
-fn resolvePort(self: *@This(), io: std.Io, header: Header, clear_foreign: bool) !?*Port {
+pub fn deinit(self: *@This(), io: std.Io) void {
+    for (self.ports) |*port|
+        self.drainQueue(io, port);
+    self.arena.deinit();
+}
+
+pub fn shutdown(self: *@This(), io: std.Io) void {
+    if (self.dead.swap(true, .acq_rel))
+        return;
+    self.ports_lock.lockUncancelable(io);
+    self.accept_queue.close(io);
+    for (self.ports) |*port| {
+        port.peer_closed.store(true, .release);
+        port.queue.close(io);
+        port.send_credits.post(io);
+    }
+    self.ports_cond.broadcast(io);
+    self.ports_lock.unlock(io);
+}
+
+fn findFreePort(self: *@This()) ?*Port {
+    return for (self.ports) |*port| {
+        if (!port.used)
+            break port;
+    } else null;
+}
+
+fn resetPort(self: *@This(), port: *Port, generation: u16, remote: ?u16) void {
+    port.used = true;
+    port.generation = generation;
+    port.remote = remote;
+    port.peer_closed.store(false, .release);
+    port.send_credits = .{ .permits = self.queue_size };
+    port.recv_consumed = 0;
+}
+
+pub fn releasePort(self: *@This(), io: std.Io, idx: u16) void {
+    self.ports_lock.lockUncancelable(io);
+    const port = &self.ports[idx];
+    if (port.remote) |rem|
+        if (rem < self.foreign.len and self.foreign[rem] == idx) {
+            self.foreign[rem] = null;
+        };
+    self.drainQueue(io, port);
+    port.used = false;
+    port.remote = null;
+    port.peer_closed.store(false, .release);
+    port.recv_consumed = 0;
+    self.ports_cond.signal(io);
+    self.ports_lock.unlock(io);
+}
+
+fn resolvePortLocked(self: *@This(), header: Header, clear_foreign: bool) !?*Port {
     const idx = if (header.initiator) idx: {
-        if (header.port >= self.foreign.len) {
-            self.shutdown(io);
+        if (header.port >= self.foreign.len)
             return error.InvalidPort;
-        }
-        try self.ports_lock.lock(io);
-        defer self.ports_lock.unlock(io);
-        const mapped = self.foreign[header.port] orelse return null;
-        if (clear_foreign)
-            self.foreign[header.port] = null;
-        break :idx mapped;
-    } else if (header.port >= self.ports.len) {
-        self.shutdown(io);
-        return error.InvalidPort;
-    } else header.port;
+        break :idx self.foreign[header.port] orelse return null;
+    } else if (header.port >= self.ports.len)
+        return error.InvalidPort
+    else
+        header.port;
 
     const port = &self.ports[idx];
-    return if (port.used and port.generation == header.generation)
-        port
-    else
-        null;
+    if (!port.used or port.generation != header.generation)
+        return null;
+    if (clear_foreign and header.initiator)
+        self.foreign[header.port] = null;
+    return port;
 }
 
 pub fn accept(self: *@This(), io: std.Io) !Zocket {
-    try self.read_lock.lock(io);
-    defer self.read_lock.unlock(io);
-
-    return while (true) {
-        const header: Header = @bitCast(self.reader.takeInt(
-            u64,
-            .little,
-        ) catch |err| {
-            self.shutdown(io);
-            return err;
-        });
-        switch (header.kind) {
-            .open => {
-                std.debug.assert(header.initiator);
-                if (header.port >= self.foreign.len) {
-                    self.shutdown(io);
-                    return error.InvalidPort;
-                }
-                const port = try self.lockPort(io);
-                port.generation = header.generation;
-                port.remote = header.port;
-
-                try self.ports_lock.lock(io);
-                self.foreign[header.port] = port.id;
-                self.ports_lock.unlock(io);
-
-                break .{ .warp = self, .port = port };
-            },
-            .close => if (try self.resolvePort(io, header, true)) |port| {
-                port.peer_closed.store(true, .release);
-                port.send_credits.post(io);
-                port.queue.putOne(io, null) catch {};
-            },
-            .credit => if (try self.resolvePort(io, header, false)) |port|
-                for (0..header.len) |_|
-                    port.send_credits.post(io),
-            .data => {
-                const data = self.reader.readAllocAll(
-                    self.gpa,
-                    header.len,
-                ) catch |err| {
-                    self.shutdown(io);
-                    return err;
-                };
-                if (try self.resolvePort(io, header, false)) |port| {
-                    port.queue.putOne(io, data) catch self.gpa.free(data);
-                } else {
-                    log.err("Out of order packet ({d} bytes)", .{data.len});
-                    self.gpa.free(data);
-                }
-            },
-        }
+    return self.accept_queue.getOne(
+        io,
+    ) catch |err| switch (err) {
+        error.Closed => error.EndOfStream,
+        error.Canceled => error.Canceled,
     };
 }
 
+pub fn run(self: *@This(), io: std.Io) !void {
+    defer self.shutdown(io);
+
+    while (true) {
+        const header: Header = @bitCast(try self.reader.takeInt(u64, .little));
+        switch (header.kind) {
+            .open => {
+                std.debug.assert(header.initiator);
+                if (header.port >= self.foreign.len)
+                    return error.InvalidPort;
+
+                try self.ports_lock.lock(io);
+                const maybe_port = self.findFreePort();
+                if (maybe_port) |port| {
+                    self.resetPort(port, header.generation, header.port);
+                    self.foreign[header.port] = port.id;
+                    const zocket: Zocket = .{ .warp = self, .port = port };
+                    _ = self.accept_queue.putUncancelable(io, &.{zocket}, 0) catch {};
+                    self.ports_lock.unlock(io);
+                } else {
+                    self.ports_lock.unlock(io);
+                    self.writeHeader(io, .{
+                        .port = header.port,
+                        .generation = header.generation,
+                        .initiator = false,
+                        .kind = .close,
+                    }, &.{}) catch {};
+                }
+            },
+            .close => {
+                try self.ports_lock.lock(io);
+                defer self.ports_lock.unlock(io);
+                if (try self.resolvePortLocked(header, true)) |port|
+                    if (!port.peer_closed.swap(true, .acq_rel)) {
+                        port.send_credits.post(io);
+                        _ = port.queue.putUncancelable(io, &.{null}, 0) catch {};
+                    };
+            },
+            .credit => {
+                try self.ports_lock.lock(io);
+                defer self.ports_lock.unlock(io);
+                if (try self.resolvePortLocked(header, false)) |port|
+                    for (0..header.len) |_|
+                        port.send_credits.post(io);
+            },
+            .data => {
+                const valid = valid: {
+                    try self.ports_lock.lock(io);
+                    defer self.ports_lock.unlock(io);
+                    break :valid (try self.resolvePortLocked(header, false)) != null;
+                };
+                if (!valid) {
+                    try self.reader.discardAll(header.len);
+                    log.err("Out of order packet ({d} bytes)", .{header.len});
+                    continue;
+                }
+
+                const data = try self.reader.readAllocAll(self.gpa, header.len);
+                errdefer self.gpa.free(data);
+
+                try self.ports_lock.lock(io);
+                defer self.ports_lock.unlock(io);
+                if (try self.resolvePortLocked(header, false)) |port| {
+                    const n = port.queue.putUncancelable(io, &.{data}, 0) catch 0;
+                    if (n == 0)
+                        self.gpa.free(data);
+                } else self.gpa.free(data);
+            },
+        }
+    }
+}
+
 pub fn connect(self: *@This(), io: std.Io) !Zocket {
-    const port = try self.lockPort(io);
+    const port = port: {
+        try self.ports_lock.lock(io);
+        defer self.ports_lock.unlock(io);
+        while (true) {
+            if (self.dead.load(.acquire))
+                return error.Closed;
+            if (self.findFreePort()) |p| {
+                self.resetPort(p, p.generation +% 1, null);
+                break :port p;
+            }
+            try self.ports_cond.wait(io, &self.ports_lock);
+        }
+    };
     errdefer self.releasePort(io, port.id);
 
-    port.generation +%= 1;
-    port.remote = null;
     try self.writeFrame(io, port, .open, 0, &.{});
     return .{ .port = port, .warp = self };
 }
@@ -285,26 +320,31 @@ pub fn send(self: *@This(), io: std.Io, port: *Port, data: []const u8) !void {
         return error.Closed;
 
     try port.send_credits.wait(io);
-    if (self.dead.load(.acquire) or port.peer_closed.load(.acquire))
+    if (self.dead.load(.acquire) or port.peer_closed.load(.acquire)) {
+        port.send_credits.post(io);
         return error.Closed;
+    }
 
     return try self.writeFrame(io, port, .data, @intCast(data.len), data);
 }
 
 fn writeFrame(self: *@This(), io: std.Io, port: *Port, kind: Kind, len: u16, payload: []const u8) !void {
-    try self.write_lock.lock(io);
-    defer self.write_lock.unlock(io);
-
-    if (self.dead.load(.acquire))
-        return if (kind == .close or kind == .credit) {} else error.Closed;
-
-    const header: Header = .{
+    return try self.writeHeader(io, .{
         .generation = port.generation,
         .initiator = port.remote == null,
         .port = port.remote orelse port.id,
         .kind = kind,
         .len = len,
-    };
+    }, payload);
+}
+
+fn writeHeader(self: *@This(), io: std.Io, header: Header, payload: []const u8) !void {
+    try self.write_lock.lock(io);
+    defer self.write_lock.unlock(io);
+
+    if (self.dead.load(.acquire))
+        return if (header.kind == .close or header.kind == .credit) {} else error.Closed;
+
     try self.writer.writeInt(u64, @bitCast(header), .little);
     if (payload.len > 0)
         try self.writer.writeAll(payload);

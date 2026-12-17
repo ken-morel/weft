@@ -59,6 +59,9 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     errdefer clients.deinit(io);
     try clients.reload(io, gpa);
 
+    var stats_server: StatsServer = try .init(gpa, io);
+    stats_server.setLimits(config.scale.max_clients, config.scale.max_workers);
+
     return .{
         .gpa = gpa,
         .config_arena = config_arena,
@@ -66,7 +69,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
         .install = install,
         .config = config,
         .server = server,
-        .stats_server = try .init(gpa, io),
+        .stats_server = stats_server,
         .clients = clients,
         .world = world,
     };
@@ -82,6 +85,7 @@ pub fn reload(self: *@This()) !void {
     self.config_arena.deinit();
     self.config_arena = new_config_arena;
     self.config = new_config;
+    self.stats_server.setLimits(new_config.scale.max_clients, new_config.scale.max_workers);
 
     log(.daemon, .info, "reloaded config: {any}", .{self.config});
 
@@ -94,10 +98,11 @@ pub fn runClientServer(self: *@This()) !void {
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
 
-    var permits: std.Io.Semaphore = .{ .permits = self.config.scale.max_workers };
+    var client_permits: std.Io.Semaphore = .{ .permits = self.config.scale.max_clients };
+    var worker_permits: std.Io.Semaphore = .{ .permits = self.config.scale.max_workers };
 
     while (true) {
-        try permits.wait(self.io);
+        try client_permits.wait(self.io);
 
         const stream: std.Io.net.Stream = req: while (true)
             break :req self.server.accept(self.io) catch |err| {
@@ -108,7 +113,7 @@ pub fn runClientServer(self: *@This()) !void {
                 continue :req;
             };
 
-        _ = try spawn(self.io, handler.handle, .{ self, &permits, stream }, .{ .group = &group });
+        _ = try spawn(self.io, handler.handle, .{ self, &client_permits, &worker_permits, stream }, .{ .group = &group });
     }
 }
 
@@ -347,6 +352,8 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
             .challenge = undefined,
             .server_nonce = undefined,
             .server_temp_pub = undefined,
+            .queue_size = 0,
+            .max_zockets = 0,
         };
         try writer.writeAll(std.mem.asBytes(&reject_msg));
         try writer.flush();
@@ -363,6 +370,8 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
         .challenge = challenge,
         .server_temp_pub = temp_dh.public_key,
         .server_nonce = out_nonce.toBytes(),
+        .queue_size = @max(1, self.config.scale.queue_size),
+        .max_zockets = @max(1, self.config.scale.max_workers),
     };
     try writer.writeAll(std.mem.asBytes(&challenge_msg));
     try writer.flush();

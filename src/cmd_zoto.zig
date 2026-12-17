@@ -10,7 +10,6 @@ const Task = @import("domain/Task.zig");
 const Weft = @import("domain/Weft.zig");
 const Monitor = @import("util/Monitor.zig");
 const zoto = @import("util/zoto.zig");
-const zoton = @import("util/zoton.zig");
 
 pub const types = [_]type{
     Task.Status,
@@ -145,11 +144,11 @@ pub fn decodeStream(
                             if (!first)
                                 try out.writeByte('\n');
                             try out.print("// zoto: {s}{s}\n", .{ @typeName(T), if (has_header) "" else " no-header" });
-                            try zoton.serialize(out, T, val);
+                            try zoto.n.serialize(out, T, val);
                             try out.writeByte('\n');
                         },
                         .json => {
-                            try zoton.serializeJson(out, T, val);
+                            try zoto.n.serializeJson(out, T, val);
                             try out.writeByte('\n');
                         },
                     }
@@ -364,7 +363,7 @@ pub fn encodeStream(
 
             inline for (types) |T| {
                 if (std.mem.eql(u8, type_name, @typeName(T))) {
-                    const val = try zoton.deserializeLeaky(gpa, alloc, expr_z, T);
+                    const val = try zoto.n.deserializeLeaky(gpa, alloc, expr_z, T);
                     try zoto.serialize(out, T, val, .{
                         .header = has_header,
                         .hash = true,

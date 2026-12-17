@@ -106,6 +106,15 @@ pub const scratch_outputs = scratch ++ "out/";
 /// fmt: workspace, pipeline, deployment, output
 pub const scratch_output = scratch ++ "out/{s}/";
 
+// fmt: plugin
+pub const weft_workspace_plugin = weft_workspace ++ "@plugin.{s}/";
+pub const weft_plugin = weft_lib ++ "plugin/";
+
+/// fmt: plugin
+pub const plugin = weft_plugin ++ "{s}/";
+/// fmt: plugin, version
+pub const plugin_run = weft_plugin ++ "run";
+
 pub fn ensureDirs(io: std.Io) !void {
     const sys_paths = [_][]const u8{
         weft_lib,

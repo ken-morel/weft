@@ -16,6 +16,10 @@ io: std.Io,
 stats_history: []?Monitor.Stats,
 stats_idx: u64,
 lock: std.Io.Mutex,
+active_warps: std.atomic.Value(u16) = .init(0),
+active_zockets: std.atomic.Value(u16) = .init(0),
+max_warps: std.atomic.Value(u16) = .init(0),
+max_zockets: std.atomic.Value(u16) = .init(0),
 
 pub const StatsIterator = struct {
     stats: []?Monitor.Stats,
@@ -66,6 +70,18 @@ pub fn deinit(self: *@This()) void {
             stat.free(self.gpa);
     }
     self.gpa.free(self.stats_history);
+}
+
+pub fn setLimits(self: *@This(), max_warps: u16, max_zockets: u16) void {
+    self.max_warps.store(max_warps, .monotonic);
+    self.max_zockets.store(max_zockets, .monotonic);
+}
+
+fn daemonStats(self: *const @This()) Monitor.Stats.Daemon {
+    return .{
+        .warps = .{ self.active_warps.load(.monotonic), self.max_warps.load(.monotonic) },
+        .zockets = .{ self.active_zockets.load(.monotonic), self.max_zockets.load(.monotonic) },
+    };
 }
 
 pub fn iterator(self: *const @This()) StatsIterator {
@@ -131,7 +147,7 @@ pub fn serveListener(
             }
 
             if (first_pass and pending.items.len == 0) {
-                if (self.monitor.fetch(self.gpa, self.io)) |stats| {
+                if (self.monitor.fetch(self.gpa, self.io, self.daemonStats())) |stats| {
                     if (self.stats_history[@intCast(self.stats_idx)]) |stat|
                         stat.free(self.gpa);
                     self.stats_history[@intCast(self.stats_idx)] = stats;
@@ -179,7 +195,7 @@ fn _run(self: *@This()) !void {
     log(.stats_server, .info, "started background sampling loop", .{});
 
     while (true) {
-        const stats = self.monitor.fetch(self.gpa, self.io) catch |err| {
+        const stats = self.monitor.fetch(self.gpa, self.io, self.daemonStats()) catch |err| {
             log(.stats_server, .err, "fetch error: {any}", .{err});
             try std.Io.sleep(self.io, .fromSeconds(2), .awake);
             continue;

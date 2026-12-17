@@ -10,7 +10,6 @@ const proto = @import("../domain/proto.zig");
 const Compermit = @import("../util/compermit.zig").Compermit;
 const Glob = @import("../util/Glob.zig");
 const zoto = @import("../util/zoto.zig");
-const zoton = @import("../util/zoton.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Workspace = @import("../domain/Workspace.zig");
 
@@ -38,14 +37,16 @@ pub const Isolate = bitpack struct(u8) {
 
 pub const Scale = struct {
     max_workers: u8,
+    max_clients: u16 = 8,
+    queue_size: u8 = 4,
     compress: bool,
     decompress: bool,
 
     pub const templates = [_]struct { []const u8, @This() }{
-        .{ "atomic", .{ .max_workers = 1, .compress = false, .decompress = false } },
-        .{ "tiny", .{ .max_workers = 2, .compress = false, .decompress = false } },
-        .{ "small", .{ .max_workers = 8, .compress = false, .decompress = true } },
-        .{ "large", .{ .max_workers = 32, .compress = true, .decompress = true } },
+        .{ "atomic", .{ .max_workers = 2, .max_clients = 2, .queue_size = 2, .compress = false, .decompress = false } },
+        .{ "tiny", .{ .max_workers = 4, .max_clients = 4, .queue_size = 4, .compress = false, .decompress = true } },
+        .{ "small", .{ .max_workers = 8, .max_clients = 8, .queue_size = 4, .compress = false, .decompress = true } },
+        .{ "large", .{ .max_workers = 32, .max_clients = 32, .queue_size = 8, .compress = true, .decompress = true } },
     };
     pub fn template(name: []const u8) ?@This() {
         return inline for (templates) |t| {
@@ -153,7 +154,7 @@ pub const InitSystem = enum {
             .openrc => &.{ "rc-service", svc, "start" },
             .none => {
                 try domain.spawnDetach(io, .{
-                    .argv = &.{ "sh", "-c", "nohup " ++ paths.weft_binary ++ " daemon run &!" },
+                    .argv = &.{ "/bin/sh", "-c", "nohup " ++ paths.weft_binary ++ " daemon run &!" },
                     .stdin = .ignore,
                     .stdout = .ignore,
                     .stderr = .ignore,
@@ -326,7 +327,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         var write_buffer: [4 << 10]u8 = undefined;
         var config_writer = config_file.file.writer(io, &write_buffer);
 
-        try zoton.serialize(&config_writer.interface, Config, config);
+        try zoto.n.serialize(&config_writer.interface, Config, config);
         try config_writer.interface.flush();
 
         try config_file.replace(io);
@@ -416,5 +417,5 @@ pub fn readConfig(gpa: std.mem.Allocator, io: std.Io) !Config {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return try zoton.deserializeLeaky(gpa, arena.allocator(), content, Config);
+    return try zoto.n.deserializeLeaky(gpa, arena.allocator(), content, Config);
 }

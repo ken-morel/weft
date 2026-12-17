@@ -4,8 +4,6 @@ const Warp = @import("../util/Warp.zig");
 const zoto = @import("../util/zoto.zig");
 
 pub const max_packet_size = std.math.maxInt(u16);
-pub const default_n_ports: u16 = 32;
-pub const default_queue_size: u8 = 4;
 
 fn zotoOptions(comptime T: type) zoto.Options {
     const has_hash = switch (@typeInfo(T)) {

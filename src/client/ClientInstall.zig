@@ -6,7 +6,7 @@ const build = @import("build");
 const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
-const zoton = @import("../util/zoton.zig");
+const zoto = @import("../util/zoto.zig");
 const Identity = @import("../wire/Identity.zig");
 const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
@@ -15,7 +15,7 @@ pub const key_file_name = "key";
 pub const config_file_name = "config.zon";
 
 pub const Config = struct {
-    remotes: zoton.Map([]const u8) = .{
+    remotes: zoto.n.Map([]const u8) = .{
         .items = &.{.{ "local", "127.0.0.1:9338" }},
     },
     compress: bool = true,
@@ -73,7 +73,7 @@ pub fn ensureConfig(io: std.Io, dir: std.Io.Dir) !void {
 
     var buf: [1 << 5]u8 = undefined;
     var writer = file.writer(io, &buf);
-    try zoton.serialize(&writer.interface, Config, .{});
+    try zoto.n.serialize(&writer.interface, Config, .{});
     try writer.flush();
 }
 
@@ -89,7 +89,7 @@ pub fn readConfigLeaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Alloc
                     return err;
         } else return e;
     };
-    return try zoton.deserializeLeaky(gpa, ara, content, Config);
+    return try zoto.n.deserializeLeaky(gpa, ara, content, Config);
 }
 
 pub fn locateScript(self: @This(), gpa: std.mem.Allocator, io: std.Io, name: []const u8) !?[:0]const u8 {

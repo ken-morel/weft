@@ -4,7 +4,7 @@ const DotEnv = @import("../domain/DotEnv.zig");
 const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
-const zoton = @import("../util/zoton.zig");
+const zoto = @import("../util/zoto.zig");
 const Deployment = @import("Deployment.zig");
 
 dir: std.Io.Dir,
@@ -43,7 +43,7 @@ pub fn getConfigLeaky(self: @This(), ara: std.mem.Allocator, io: std.Io) !Weft {
             return error.ConfigNotFound
         else
             return err;
-    return try zoton.deserializeLeaky(ara, ara, content, Weft);
+    return try zoto.n.deserializeLeaky(ara, ara, content, Weft);
 }
 
 pub inline fn openDeploymentsDir(self: @This(), io: std.Io) !std.Io.Dir {
@@ -176,7 +176,7 @@ pub fn loadDeploymentLeaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.A
             return err;
     };
 
-    return try zoton.deserializeLeaky(gpa, ara, content, Deployment);
+    return try zoto.n.deserializeLeaky(gpa, ara, content, Deployment);
 }
 
 pub fn locateScriptInDir(io: std.Io, dir: std.Io.Dir, gpa: std.mem.Allocator, name: []const u8) !?[:0]const u8 {

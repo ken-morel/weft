@@ -135,7 +135,7 @@ pub fn serializeAlloc(gpa: std.mem.Allocator, comptime T: type, value: T, opts: 
 
 fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Writer.Error!void {
     if (comptime hasRepr(T))
-        return try serializeValue(writer, T.Zoto, T.zotoTo(value));
+        return try serializeValue(writer, T.Zoto, T.zotoFrom(value));
     const info = @typeInfo(T);
 
     switch (info) {
@@ -309,10 +309,7 @@ fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!stru
 fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeError!T {
     if (comptime hasRepr(T)) {
         const repr = try deserializeValue(ara, src, T.Zoto);
-        return if (comptime @typeInfo(@typeInfo(@TypeOf(T.zotoFrom)).@"fn".return_type.?) == .error_union)
-            T.zotoFrom(repr) catch error.ZotoReprDeserializeError
-        else
-            T.zotoFrom(repr);
+        return T.zotoTo(ara, repr) catch error.ZotoReprDeserializeError;
     }
     switch (@typeInfo(T)) {
         inline .int => return try readInt(src, T),

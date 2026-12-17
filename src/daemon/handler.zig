@@ -30,11 +30,13 @@ fn reply(
     try conn.sendObject(response_buf, @TypeOf(res), res);
 }
 
-pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
-    defer permits.post(daemon.io);
+pub fn handle(daemon: *Daemon, client_permits: *std.Io.Semaphore, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
+    _ = daemon.stats_server.active_warps.fetchAdd(1, .monotonic);
+    defer _ = daemon.stats_server.active_warps.fetchSub(1, .monotonic);
+    defer client_permits.post(daemon.io);
     defer stream.close(daemon.io);
 
-    _run(daemon, stream) catch |err| {
+    _run(daemon, worker_permits, stream) catch |err| {
         if (err == error.EndOfStream or err == error.Canceled)
             return;
         log(.client_server, .err, "worker error: {any}", .{err});
@@ -43,7 +45,7 @@ pub fn handle(daemon: *Daemon, permits: *std.Io.Semaphore, stream: std.Io.net.St
     };
 }
 
-fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
+fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -71,13 +73,15 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
         daemon.io,
         &crypt_reader.interface,
         &crypt_writer.interface,
-        Connection.default_n_ports,
-        Connection.default_queue_size,
+        @max(4, @as(u16, daemon.config.scale.max_workers) * 2),
+        @max(1, daemon.config.scale.queue_size),
     );
-    defer warp.deinit();
+    defer warp.deinit(daemon.io);
 
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
+
+    try spawn(daemon.io, runWarp, .{ &warp, daemon.io }, .{ .group = &zocket_group });
 
     while (true) {
         const zocket = warp.accept(daemon.io) catch |err| {
@@ -85,11 +89,28 @@ fn _run(daemon: *Daemon, stream: std.Io.net.Stream) !void {
                 return;
             return err;
         };
-        try spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{ .group = &zocket_group });
+        _ = daemon.stats_server.active_zockets.fetchAdd(1, .monotonic);
+        spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{
+            .group = &zocket_group,
+            .permits = worker_permits,
+        }) catch |err| {
+            _ = daemon.stats_server.active_zockets.fetchSub(1, .monotonic);
+            return err;
+        };
     }
 }
 
+fn runWarp(warp: *Warp, io: std.Io) !void {
+    warp.run(io) catch |err| {
+        if (err == error.EndOfStream or err == error.Canceled)
+            return;
+        return err;
+    };
+}
+
 fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !void {
+    defer _ = daemon.stats_server.active_zockets.fetchSub(1, .monotonic);
+
     var conn: Connection = .init(daemon.io, zocket);
     defer conn.deinit();
 

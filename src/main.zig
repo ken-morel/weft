@@ -565,18 +565,17 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             0,
         );
 
-    var allocator = switch (builtin.mode) {
-        inline .debug, .safe => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
+    var safe_alloc = switch (builtin.mode) {
+        .debug => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
             .check_write_after_free = true,
             .stack_trace_frames = 11,
         }),
-        // maybe use smpallocator
-        inline .fast, .small => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
-            .check_write_after_free = false,
-            .stack_trace_frames = 1,
-        }),
+        .safe, .fast, .small => {},
     };
-    const gpa = allocator.allocator();
+    const gpa = switch (builtin.mode) {
+        .debug => safe_alloc.allocator(),
+        .safe, .fast, .small => std.heap.smp_allocator,
+    };
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -588,7 +587,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     defer environ_map.deinit();
 
     var threaded: std.Io.Threaded = .init(gpa, .{
-        .stack_size = 10 << 20, // just 1mb stack
+        .stack_size = 2 << 20,
         .environ = minimal.environ,
     });
     defer threaded.deinit();

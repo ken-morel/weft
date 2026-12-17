@@ -80,6 +80,8 @@ pub const ServerChallenge = extern struct {
     challenge: [32]u8,
     server_temp_pub: [32]u8,
     server_nonce: [24]u8,
+    queue_size: u8,
+    max_zockets: u16,
 };
 
 pub const ClientAuth = extern struct {

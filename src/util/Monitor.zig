@@ -46,6 +46,12 @@ pub const Stats = struct {
         status: Task.Status,
     };
 
+    pub const Daemon = struct {
+        warps: [2]u16 = .{ 0, 0 },
+        zockets: [2]u16 = .{ 0, 0 },
+        rss_bytes: u64 = 0,
+    };
+
     time: std.Io.Timestamp,
     cpu: Cpu,
     ram: Ram,
@@ -55,6 +61,7 @@ pub const Stats = struct {
     load: [3]f32,
     threads: [2]u32,
     active_tasks: []const ActiveTask,
+    daemon: Daemon = .{},
 
     pub fn free(self: @This(), gpa: std.mem.Allocator) void {
         gpa.free(self.cpu.model);
@@ -89,7 +96,7 @@ pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
     self.cpu_model = null;
 }
 
-pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
+pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io, daemon_in: Stats.Daemon) !Stats {
     const time = std.Io.Clock.now(.real, io);
     const cpu = try self.fetchCpu(gpa, io);
     errdefer gpa.free(cpu.model);
@@ -98,6 +105,8 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
     const net = fetchNet(io);
     const sched = fetchLoad(io);
     const active_tasks = fetchActiveTasks(gpa, io) catch &.{};
+    var daemon = daemon_in;
+    daemon.rss_bytes = fetchSelfRss(io);
 
     return .{
         .time = time,
@@ -109,7 +118,20 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats {
         .load = sched.load,
         .threads = sched.threads,
         .active_tasks = active_tasks,
+        .daemon = daemon,
     };
+}
+
+fn fetchSelfRss(io: std.Io) u64 {
+    var buf: [128]u8 = undefined;
+    const file = std.Io.Dir.openFileAbsolute(io, "/proc/self/statm", .{}) catch return 0;
+    defer file.close(io);
+    const n = file.readPositionalAll(io, &buf, 0) catch return 0;
+    var it = std.mem.tokenizeScalar(u8, buf[0..n], ' ');
+    _ = it.next() orelse return 0;
+    const rss_pages_str = it.next() orelse return 0;
+    const rss_pages = std.fmt.parseInt(u64, rss_pages_str, 10) catch return 0;
+    return rss_pages * std.heap.page_size_min;
 }
 
 fn fetchCpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {

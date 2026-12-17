@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const Glob = @import("../util/Glob.zig");
-const zoton = @import("../util/zoton.zig");
+const zoto = @import("../util/zoto.zig");
 
 pub const Keep = struct {
     []const u8,
@@ -86,12 +86,12 @@ pub const Pipeline = struct {
 
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
-    keep: zoton.Map([]const u8) = .{},
+    keep: zoto.n.Map([]const u8) = .{},
     on: ?[]const []const u8 = null,
 
     env: struct {
         uses: []const []const u8 = &.{},
-        vars: zoton.Map(?[]const u8) = .{},
+        vars: zoto.n.Map(?[]const u8) = .{},
         pkgs: []const []const u8 = &.{},
     } = .{},
 
@@ -137,12 +137,12 @@ pub fn remoteHasGroup(remote: anytype, group: []const u8) bool {
 }
 
 modes: []const []const u8 = &.{"default"},
-environments: zoton.NamedMap(.name, Env) = .{},
+environments: zoto.n.NamedMap(.name, Env) = .{},
 workspace: []const u8,
-sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
+sources: zoto.n.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
 
-pipelines: zoton.NamedMap(.name, Pipeline) = .{},
-remotes: zoton.NamedMap(.name, Remote) = .{
+pipelines: zoto.n.NamedMap(.name, Pipeline) = .{},
+remotes: zoto.n.NamedMap(.name, Remote) = .{
     .items = &.{.{ .name = "local", .groups = "local" }},
 },
 
@@ -187,7 +187,7 @@ pub fn getEnvironment(self: @This(), name: []const u8) ?*const Env {
 pub const Env = struct {
     name: []const u8,
     uses: []const []const u8 = &.{},
-    vars: zoton.Map(?[]const u8) = .{},
+    vars: zoto.n.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
 };
 pub fn hasMode(self: @This(), mode: []const u8) bool {

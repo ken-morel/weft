@@ -4,6 +4,7 @@ const Deployment = @import("../client/Deployment.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("../util/zoto.zig");
+const World = @import("../daemon/World.zig");
 
 pub fn R(comptime T: type) type {
     return anyerror!T;
@@ -195,5 +196,20 @@ pub const supervised = struct {
     };
     pub const Res = union(enum) {
         ok,
+    };
+};
+
+pub const plugin = struct {
+    pub const Daemon = union(enum) {
+        setup: struct {
+            version: std.SemanticVersion,
+            world: World,
+        },
+    };
+    pub const Plugin = union(enum) {
+        manifest: struct {
+            name: []const u8,
+            version: std.SemanticVersion,
+        },
     };
 };
