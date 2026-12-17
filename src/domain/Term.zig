@@ -45,7 +45,10 @@ pub inline fn flush(self: *@This()) !void {
 }
 
 pub fn terminal(self: *@This()) std.Io.Terminal {
-    return .{ .writer = self.writer(), .mode = self.mode };
+    return if (@hasField(std.Io.Terminal, "style"))
+        .{ .writer = self.writer(), .mode = self.mode, .style = .{} }
+    else
+        .{ .writer = self.writer(), .mode = self.mode };
 }
 
 fn colorUnlocked(self: *@This(), color: Color) void {
