@@ -97,7 +97,7 @@ pub fn makeSignData(challenge: *const [32]u8, server_temp_pub: *const [32]u8) [6
 
 pub const Key = [32]u8;
 
-pub const stream_chunk_size: usize = 4096;
+pub const stream_chunk_size: usize = 16 << 10;
 
 pub const Writer = struct {
     inner: *std.Io.Writer,
