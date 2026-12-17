@@ -33,7 +33,7 @@ pub fn pullDir(
 
     var group: std.Io.Group = .init;
 
-    try spawn(io, transfer.pull, .{ gpa, io, conn, dir_path, decompress, &status }, .{ .group = &group });
+    _ = try spawn(io, transfer.pull, .{ gpa, io, conn, dir_path, decompress, &status }, .{ .group = &group });
 
     {
         errdefer group.cancel(io);
@@ -69,7 +69,7 @@ pub fn pushDir(
 
     {
         var group: std.Io.Group = .init;
-        try spawn(io, transfer.push, .{ gpa, io, conn, dir_path, compress, &status }, .{ .group = &group });
+        _ = try spawn(io, transfer.push, .{ gpa, io, conn, dir_path, compress, &status }, .{ .group = &group });
 
         errdefer group.cancel(io);
         while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
@@ -108,7 +108,7 @@ pub fn pullCache(
     var status: transfer.Status = .init;
     var group: std.Io.Group = .init;
 
-    try spawn(io, transfer.pull, .{ gpa, io, conn, dir_path, decompress, &status }, .{ .group = &group });
+    _ = try spawn(io, transfer.pull, .{ gpa, io, conn, dir_path, decompress, &status }, .{ .group = &group });
 
     {
         errdefer group.cancel(io);
@@ -153,7 +153,7 @@ pub fn pushCache(
 
     var status: transfer.Status = .init;
     var group: std.Io.Group = .init;
-    try spawn(io, transfer.push, .{ gpa, io, conn, dir_path, compress, &status }, .{ .group = &group });
+    _ = try spawn(io, transfer.push, .{ gpa, io, conn, dir_path, compress, &status }, .{ .group = &group });
 
     {
         errdefer group.cancel(io);

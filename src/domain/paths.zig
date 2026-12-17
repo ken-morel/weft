@@ -112,8 +112,8 @@ pub const weft_plugin = weft_lib ++ "plugin/";
 
 /// fmt: plugin
 pub const plugin = weft_plugin ++ "{s}/";
-/// fmt: plugin, version
-pub const plugin_run = weft_plugin ++ "run";
+/// fmt: plugin
+pub const plugin_run = plugin ++ "run";
 
 pub fn ensureDirs(io: std.Io) !void {
     const sys_paths = [_][]const u8{
@@ -128,6 +128,7 @@ pub fn ensureDirs(io: std.Io) !void {
         weft_nix_store,
         weft_nix_narinfo,
         weft_world,
+        weft_plugin,
     };
     inline for (sys_paths) |p|
         std.Io.Dir.cwd().createDirPath(io, p) catch |err|

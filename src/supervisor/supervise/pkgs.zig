@@ -33,7 +33,7 @@ pub fn prepare(
     var permits: std.Io.Semaphore = .{ .permits = @max(1, max_downloads) };
 
     for (pkg_list) |pkg|
-        try spawn(io, struct {
+        _ = try spawn(io, struct {
             fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), sem: *std.Io.Semaphore) !void {
                 defer ev.notify(1) catch {};
                 log(.supervisor_supervise, .debug, "installing nix package {s}", .{p});

@@ -18,6 +18,7 @@ const StatsServer = @import("StatsServer.zig");
 const ClientManager = @import("ClientManager.zig");
 const Compermit = @import("../util/compermit.zig").Compermit;
 const World = @import("World.zig");
+const PluginManager = @import("PluginManager.zig");
 
 io: std.Io,
 gpa: std.mem.Allocator,
@@ -27,6 +28,7 @@ server: Server,
 config: DaemonInstall.Config,
 stats_server: StatsServer,
 clients: ClientManager,
+plugins: PluginManager,
 world: World,
 
 pub const AuthConn = struct {
@@ -62,6 +64,9 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     var stats_server: StatsServer = try .init(gpa, io);
     stats_server.setLimits(config.scale.max_clients, config.scale.max_workers);
 
+    var plugins: PluginManager = try .init(gpa);
+    try plugins.loadAll(io);
+
     return .{
         .gpa = gpa,
         .config_arena = config_arena,
@@ -71,6 +76,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
         .server = server,
         .stats_server = stats_server,
         .clients = clients,
+        .plugins = plugins,
         .world = world,
     };
 }

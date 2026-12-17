@@ -225,7 +225,7 @@ pub fn run(self: *@This(), io: std.Io) !void {
     defer self.shutdown(io);
 
     while (true) {
-        const header: Header = @bitCast(try self.reader.takeInt(u64, .little));
+        const header: Header = @fromBackingInt(try self.reader.takeInt(u64, .little));
         switch (header.kind) {
             .open => {
                 std.debug.assert(header.initiator);
@@ -345,7 +345,7 @@ fn writeHeader(self: *@This(), io: std.Io, header: Header, payload: []const u8) 
     if (self.dead.load(.acquire))
         return if (header.kind == .close or header.kind == .credit) {} else error.Closed;
 
-    try self.writer.writeInt(u64, @bitCast(header), .little);
+    try self.writer.writeInt(u64, @backingInt(header), .little);
     if (payload.len > 0)
         try self.writer.writeAll(payload);
     return try self.writer.flush();

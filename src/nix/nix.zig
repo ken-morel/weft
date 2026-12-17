@@ -62,7 +62,7 @@ fn _installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client,
     while (references.next()) |dep| {
         if (dep.len == 0 or std.mem.eql(u8, dep, pkg_id))
             continue;
-        try spawn(io, installPackage, .{ gpa, io, client, dep, permits }, .{ .group = &group });
+        _ = try spawn(io, installPackage, .{ gpa, io, client, dep, permits }, .{ .group = &group });
     }
     try group.await(io);
     {

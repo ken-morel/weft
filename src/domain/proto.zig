@@ -131,7 +131,6 @@ pub const system = struct {
 };
 
 pub const Request = enum(RR) {
-    pub const zoto_no_hash = {};
     const RT = u4; // request type
     const RH = u64; // request schema hash
     const RR = @Int(.unsigned, @bitSizeOf(RT) + @bitSizeOf(RH));
@@ -152,6 +151,15 @@ pub const Request = enum(RR) {
         system_stats,
         _,
     };
+
+    pub const Zoto = RR;
+
+    pub fn zotoFrom(r: Request) RR {
+        return @backingInt(r);
+    }
+    pub fn zotoTo(_: ?std.mem.Allocator, v: RR) !@This() {
+        return @fromBackingInt(v);
+    }
 
     // request
 
@@ -200,16 +208,12 @@ pub const supervised = struct {
 };
 
 pub const plugin = struct {
-    pub const Daemon = union(enum) {
-        setup: struct {
-            version: std.SemanticVersion,
-            world: World,
-        },
+    pub const Manifest = bitpack struct(u64) {
+        ports: u16,
+        queue_size: u8,
+        __pad: u40 = 0,
     };
-    pub const Plugin = union(enum) {
-        manifest: struct {
-            name: []const u8,
-            version: std.SemanticVersion,
-        },
+    pub const Config = bitpack struct(u64) {
+        __pad: u64 = 0,
     };
 };

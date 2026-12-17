@@ -14,8 +14,10 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "version_str", @import("build.zig.zon").version);
     options.addOption([]const u8, "app_id", "cm.engon.weft");
 
-    const weft = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
+    const build_fast_but_big = optimize == .debug and !llvm;
+
+    const root = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
@@ -23,21 +25,38 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build", .module = options.createModule() },
         },
     });
-    const build_fast_but_big = optimize == .debug and !llvm;
 
-    const exe = b.addExecutable(.{
+    const weft = b.addExecutable(.{
         .name = "weft",
-        .root_module = weft,
         .use_lld = !build_fast_but_big,
         .use_llvm = !build_fast_but_big,
         .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "build", .module = options.createModule() },
+            },
+        }),
     });
 
-    b.installArtifact(exe);
+    const port = b.addExecutable(.{
+        .name = "port",
+        .use_lld = !build_fast_but_big,
+        .use_llvm = !build_fast_but_big,
+        .linkage = .static,
+        .root_module = b.addModule("port", .{
+            .root_source_file = b.path("plugin/port/main.zig"),
+            .optimize = optimize,
+            .target = target,
+            .imports = &.{
+                .{ .name = "weft", .module = root },
+            },
+        }),
+    });
 
-    const run_step = b.step("run", "Run the app");
-    const run_cmd = b.addRunArtifact(exe);
-    run_step.dependOn(&run_cmd.step);
-
-    run_cmd.addPassthruArgs();
+    b.installArtifact(weft);
+    b.installArtifact(port);
 }

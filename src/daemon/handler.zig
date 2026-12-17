@@ -81,7 +81,7 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
 
-    try spawn(daemon.io, runWarp, .{ &warp, daemon.io }, .{ .group = &zocket_group });
+    _ = try spawn(daemon.io, runWarp, .{ &warp, daemon.io }, .{ .group = &zocket_group });
 
     while (true) {
         const zocket = warp.accept(daemon.io) catch |err| {
@@ -90,7 +90,7 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
             return err;
         };
         _ = daemon.stats_server.active_zockets.fetchAdd(1, .monotonic);
-        spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{
+        _ = spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{
             .group = &zocket_group,
             .permits = worker_permits,
         }) catch |err| {

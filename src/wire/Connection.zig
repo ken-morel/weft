@@ -5,16 +5,20 @@ const zoto = @import("../util/zoto.zig");
 
 pub const max_packet_size = std.math.maxInt(u16);
 
-fn zotoOptions(comptime T: type) zoto.Options {
-    const has_hash = switch (@typeInfo(T)) {
-        .@"struct", .@"union", .@"enum", .@"opaque" => !@hasDecl(T, "zoto_no_hash"),
-        else => true,
-    };
-    return .{
-        .hash = has_hash,
-        .header = false,
-    };
-}
+// fn zotoOptions(comptime T: type) zoto.Options {
+//     const has_hash = switch (@typeInfo(T)) {
+//         .@"struct", .@"union", .@"enum", .@"opaque" => !@hasDecl(T, "zoto_no_hash"),
+//         else => true,
+//     };
+//     return .{
+//         .hash = has_hash,
+//         .header = false,
+//     };
+// }
+const zoto_options: zoto.Options = .{
+    .hash = true,
+    .header = true,
+};
 
 io: std.Io,
 zocket: Warp.Zocket,
@@ -47,7 +51,7 @@ pub fn send(self: *@This(), buffer: []const u8) !void {
 
 pub fn sendObject(self: *@This(), buffer: []u8, comptime T: type, data: T) !void {
     var writer: std.Io.Writer = .fixed(buffer);
-    try zoto.serialize(&writer, T, data, zotoOptions(T));
+    try zoto.serialize(&writer, T, data, zoto_options);
     return try self.send(writer.buffered());
 }
 
@@ -68,7 +72,7 @@ pub fn recvBuf(self: *@This(), buf: []u8) ![]u8 {
 
 pub fn recvObject(self: *@This(), ara: std.mem.Allocator, comptime T: type) !T {
     var data: []const u8 = try self.recv(ara);
-    return try zoto.deserialize(ara, &data, T, zotoOptions(T));
+    return try zoto.deserialize(ara, &data, T, zoto_options);
 }
 
 pub fn recvObjectBuf(self: *@This(), buf: []u8, comptime T: type) !T {

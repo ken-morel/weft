@@ -252,15 +252,14 @@ fn resolveClientName(
         .name => |n| {
             if (!domain.isValidName(n, false))
                 return error.InvalidClientName;
-            const cdir = clients_dir.openDir(
+            clients_dir.access(
                 io,
                 n,
                 .{},
             ) catch |err| return switch (err) {
-                error.FileNotFound, error.NotDir => error.ClientNotFound,
+                error.FileNotFound => error.ClientNotFound,
                 else => err,
             };
-            cdir.close(io);
             return try gpa.dupe(u8, n);
         },
         .key => |k| {
