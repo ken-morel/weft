@@ -8,7 +8,7 @@ const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
 const Workspace = @import("../../domain/Workspace.zig");
 const supervisor = @import("../../supervisor/supervisor.zig");
-const zoto = @import("../../util/zoto.zig");
+const zoto = @import("zoto");
 const Connection = @import("../../wire/Connection.zig");
 const Crypt = @import("../../wire/Crypt.zig");
 const Packer = @import("../../wire/Packer.zig");
@@ -343,7 +343,8 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     const task: Task = .{ .id = spec.id };
 
-    log(.handle_task_spawn, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log(.handle_task_spawn, .info, "notifying plugins for spawn task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
     try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
 

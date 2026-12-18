@@ -1,12 +1,16 @@
 const std = @import("std");
-const Warp = @import("util/Warp.zig");
+const Warp = @import("Warp");
 const proto = @import("domain/proto.zig");
 const spawn = @import("domain/spawn.zig").spawn;
+const zoto = @import("zoto");
+const Task = @import("domain/Task.zig");
 
 pub const Manifest = proto.plugin.Manifest;
 
 pub fn Plugin(comptime T: type) type {
-    const manifest: Manifest = T.manifest;
+    _ = @as(Manifest, T.manifest);
+    _ = @as(fn (*T, Task.Spec) anyerror!void, T.handle_task_spawn);
+    _ = @as(fn (*T, Task.Spec) anyerror!void, T.handle_task_spawn);
 
     return struct {
         warp: Warp,
@@ -27,9 +31,9 @@ pub fn Plugin(comptime T: type) type {
             var warp: Warp = try .init(gpa, io, reader, writer, 5, 2);
             errdefer warp.deinit(io);
 
-            std.debug.print("Writing manifest: {d}\n", .{@backingInt(manifest)});
+            std.debug.print("Writing manifest: {d}\n", .{@backingInt(T.manifest)});
 
-            try writer.writeAll(@ptrCast(&@backingInt(manifest)));
+            try writer.writeAll(@ptrCast(&@backingInt(T.manifest)));
             try writer.flush();
 
             var config: proto.plugin.Config = undefined;
@@ -43,12 +47,52 @@ pub fn Plugin(comptime T: type) type {
                 .inner = plugin,
             };
         }
+        fn handle(self: *@This(), io: std.Io, _zocket: Warp.Zocket) !void {
+            var arena: std.heap.ArenaAllocator = .init(self.gpa);
+            defer arena.deinit();
+            const alloc = arena.allocator();
+
+            var zocket = _zocket;
+            defer zocket.close(io) catch {};
+
+            const raw = try zocket.recv(io) orelse return;
+            defer self.warp.gpa.free(raw);
+
+            var slice: []const u8 = raw;
+            const req = try zoto.deserialize(alloc, &slice, proto.plugin.DaemonRequest, .{ .header = true });
+
+            std.log.info("Received request: {any}", .{req});
+
+            switch (req) {
+                .notify_task_spawn => |spec| {
+                    try T.handle_task_spawn(&self.inner, spec.spec);
+                },
+            }
+        }
         pub fn run(self: *@This(), io: std.Io) !void {
             var group: std.Io.Group = .init;
+            defer group.cancel(io);
+            _ = try spawn(io, Warp.run, .{ &self.warp, io }, .{ .group = &group });
 
-            _ = try spawn(io, @TypeOf(self.warp).run, .{ &self.warp, io }, .{
-                .group = &group,
-            });
+            var arena: std.heap.ArenaAllocator = .init(self.gpa);
+            defer arena.deinit();
+
+            while (true) {
+                errdefer group.cancel(io);
+                var zocket = self.warp.accept(io) catch |err| {
+                    if (err == error.EndOfStream or err == error.Canceled)
+                        return;
+                    std.log.err("Error running zocket loop: {any}", .{err});
+                    continue;
+                };
+                errdefer zocket.close(io) catch {};
+
+                _ = try spawn(io, handle, .{ self, io, zocket }, .{
+                    .group = &group,
+                });
+
+                _ = arena.reset(.{ .retain_with_limit = 64 << 10 });
+            }
 
             try group.await(io);
         }

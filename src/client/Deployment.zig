@@ -5,8 +5,8 @@ const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
-const crockford32 = @import("../util/crockford32.zig");
-const zoto = @import("../util/zoto.zig");
+const crockford32 = @import("crockford32");
+const zoto = @import("zoto");
 const Project = @import("Project.zig");
 pub const Step = @import("Step.zig");
 

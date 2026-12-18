@@ -7,9 +7,9 @@ const log = @import("log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
-const CGroup2 = @import("../util/CGroup2.zig");
-const zoto = @import("../util/zoto.zig");
-const UUIDv7 = @import("../util/UUIDv7.zig");
+const CGroup2 = @import("CGroup2");
+const zoto = @import("zoto");
+const UUIDv7 = @import("UUIDv7");
 
 const Task = @This();
 
@@ -184,7 +184,7 @@ pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUID
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
-    try domain.writeFileAtomic(io, .cwd(), path, &world.toString(), .{});
+    try domain.writeFileAtomic(io, .cwd(), path, &world.toString(), .{ .replace = true });
 }
 pub fn readWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());

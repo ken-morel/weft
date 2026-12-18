@@ -2,7 +2,7 @@ const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
-const zoto = @import("../util/zoto.zig");
+const zoto = @import("zoto");
 
 pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: proto.supervised.Req) !void {
     const sock_path = environ_map.get("WEFT_SUPERVISOR_SOCK") orelse return error.NotSupervised;

@@ -4,10 +4,10 @@ const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
-const argz = @import("../util/argz.zig");
-const formatBytes = @import("../util/sizes.zig").formatBytes;
-const wgraph = @import("../util/wgraph.zig");
-const zoto = @import("../util/zoto.zig");
+const argz = @import("argz");
+const formatBytes = @import("sizes").formatBytes;
+const wgraph = @import("wgraph");
+const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");
@@ -298,7 +298,7 @@ pub fn monitor(
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
 
-    var graph: wgraph.Graph(TaskMonitorRow) = .{};
+    var graph: wgraph.WGraph(TaskMonitorRow) = .{};
     var lines_since_header: usize = 0;
     var samples_count: u32 = 0;
     var cached_limits: Task.Limits = .{};
@@ -415,7 +415,7 @@ pub fn monitor(
 
         if (term.is_tty) footer: {
             var lines: u16 = 0;
-            term.rule(wgraph.Graph(TaskMonitorRow).width(graph_opts));
+            term.rule(wgraph.WGraph(TaskMonitorRow).width(graph_opts));
             lines += 1;
 
             term.clearLine();

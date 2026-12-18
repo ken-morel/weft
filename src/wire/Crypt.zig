@@ -4,7 +4,7 @@ const XChaCha20Poly1305 = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
 const Crypt = @This();
 
 const proto = @import("../domain/proto.zig");
-pub const zoto = @import("../util/zoto.zig");
+pub const zoto = @import("zoto");
 pub const Identity = @import("Identity.zig");
 pub const Nonce = @import("Nonce.zig");
 

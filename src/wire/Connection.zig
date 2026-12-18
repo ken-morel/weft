@@ -1,20 +1,10 @@
 const std = @import("std");
 
-const Warp = @import("../util/Warp.zig");
-const zoto = @import("../util/zoto.zig");
+const Warp = @import("Warp");
+const zoto = @import("zoto");
 
 pub const max_packet_size = std.math.maxInt(u16);
 
-// fn zotoOptions(comptime T: type) zoto.Options {
-//     const has_hash = switch (@typeInfo(T)) {
-//         .@"struct", .@"union", .@"enum", .@"opaque" => !@hasDecl(T, "zoto_no_hash"),
-//         else => true,
-//     };
-//     return .{
-//         .hash = has_hash,
-//         .header = false,
-//     };
-// }
 const zoto_options: zoto.Options = .{
     .hash = true,
     .header = true,

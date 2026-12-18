@@ -2,8 +2,9 @@ const std = @import("std");
 
 const Project = @import("../client/Project.zig");
 const log = @import("../domain/log.zig").log;
+const spawn = @import("../domain/spawn.zig").spawn;
 const Weft = @import("../domain/Weft.zig");
-const Warp = @import("../util/Warp.zig");
+const Warp = @import("Warp");
 pub const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Identity = @import("../wire/Identity.zig");
@@ -38,12 +39,6 @@ crypt_writer: Crypt.Writer,
 warp: Warp,
 pump_group: std.Io.Group,
 
-fn pump(warp: *Warp, io: std.Io) std.Io.Cancelable!void {
-    warp.run(io) catch |err| switch (err) {
-        error.Canceled => return error.Canceled,
-        else => {},
-    };
-}
 
 fn createTake(
     gpa: std.mem.Allocator,
@@ -134,7 +129,7 @@ fn createTake(
     );
     errdefer self.warp.deinit(io);
 
-    try self.pump_group.concurrent(io, pump, .{ &self.warp, io });
+    _ = try spawn(io, Warp.run, .{ &self.warp, io }, .{ .group = &self.pump_group });
     return self;
 }
 

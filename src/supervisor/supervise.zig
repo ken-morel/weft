@@ -6,7 +6,7 @@ const domain = @import("../domain/domain.zig");
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
-const EventFd = @import("../util/EventFd.zig");
+const EventFd = @import("EventFd");
 
 const fs = @import("supervise/fs.zig");
 const pkgs = @import("supervise/pkgs.zig");

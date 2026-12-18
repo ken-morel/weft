@@ -4,7 +4,7 @@ const DotEnv = @import("../domain/DotEnv.zig");
 const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
-const zoto = @import("../util/zoto.zig");
+const zoto = @import("zoto");
 const Deployment = @import("Deployment.zig");
 
 dir: std.Io.Dir,

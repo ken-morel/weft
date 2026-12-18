@@ -3,11 +3,11 @@ const std = @import("std");
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
-const argz = @import("../util/argz.zig");
-const Monitor = @import("../util/Monitor.zig");
-const formatBytes = @import("../util/sizes.zig").formatBytes;
-const wgraph = @import("../util/wgraph.zig");
-const zoto = @import("../util/zoto.zig");
+const argz = @import("argz");
+const Monitor = @import("../daemon/Monitor.zig");
+const formatBytes = @import("sizes").formatBytes;
+const wgraph = @import("wgraph");
+const zoto = @import("zoto");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");
 const Remote = @import("Remote.zig");
@@ -251,7 +251,7 @@ pub fn monitor(
         term.flush() catch {};
     };
 
-    var graph: wgraph.Graph(MonitorRow) = .{};
+    var graph: wgraph.WGraph(MonitorRow) = .{};
     var lines_since_header: usize = 0;
     var samples_count: u32 = 0;
 
@@ -392,7 +392,7 @@ pub fn monitor(
 
             if (term.is_tty) footer: {
                 var lines: u16 = 0;
-                term.rule(wgraph.Graph(MonitorRow).width(graph_opts));
+                term.rule(wgraph.WGraph(MonitorRow).width(graph_opts));
                 lines += 1;
 
                 term.clearLine();

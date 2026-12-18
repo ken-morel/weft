@@ -1,0 +1,16 @@
+.{
+    .name = .argz,
+
+    .version = "0.1.0",
+
+    .fingerprint = 0x6fc79606a1158c8a,
+    .minimum_zig_version = "0.18.0-dev.1708+99ab0934a",
+
+    .dependencies = .{},
+
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

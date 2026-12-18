@@ -2,6 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const build = @import("build");
+pub const proto = @import("domain/proto.zig");
+
+pub const plugin = @import("plugin.zig");
 
 const ClientInstall = @import("client/ClientInstall.zig");
 const cmd_artifact = @import("client/cmd_artifact.zig");
@@ -22,18 +25,27 @@ const ClientManager = @import("daemon/ClientManager.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
 const log = @import("domain/log.zig").log;
-const proto = @import("domain/proto.zig");
-const Task = @import("domain/Task.zig");
-const Term = @import("domain/Term.zig");
-const Weft = @import("domain/Weft.zig");
+pub const Task = @import("domain/Task.zig");
+pub const Term = @import("domain/Term.zig");
+pub const Weft = @import("domain/Weft.zig");
 const nix = @import("nix/nix.zig");
 const supervisor = @import("supervisor/supervisor.zig");
-const argz = @import("util/argz.zig");
-const sizes = @import("util/sizes.zig");
-const Identity = @import("wire/Identity.zig");
+const argz = @import("argz");
+const sizes = @import("sizes");
+pub const Identity = @import("wire/Identity.zig");
 
 const include_daemon = builtin.target.os.tag == .linux;
 
+pub const version_str: []const u8 = build.version_str;
+pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
+
+const version_desc = std.fmt.comptimePrint(
+    "Weft v{s}.{s}",
+    .{ // so that we can inspect this directly from binary
+        version_str,
+        @tagName(builtin.mode),
+    },
+);
 pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .http_enable_ssl_key_log_file = false,
@@ -608,15 +620,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
     switch (parsed) {
         .version => {
-            const version_str = std.fmt.comptimePrint(
-                "Weft v{s}.{s}",
-                .{ // so that we can inspect this directly from binary
-                    comptime build.version_str,
-                    comptime @tagName(builtin.mode),
-                },
-            );
-
-            term.println("{s}", .{version_str});
+            term.println("{s}", .{version_desc});
         },
 
         .daemon => |d| if (include_daemon) switch (d) {

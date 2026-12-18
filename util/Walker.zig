@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const Glob = @import("Glob.zig");
+const Glob = @import("Glob");
 
 const max_gitignore_size = 1 << 10;
 

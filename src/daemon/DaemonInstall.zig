@@ -7,9 +7,9 @@ const read_only_user_permissions = domain.read_only_user_permissions;
 const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
-const Compermit = @import("../util/compermit.zig").Compermit;
-const Glob = @import("../util/Glob.zig");
-const zoto = @import("../util/zoto.zig");
+const Compermit = @import("compermit").Compermit;
+const Glob = @import("Glob");
+const zoto = @import("zoto");
 const Crypt = @import("../wire/Crypt.zig");
 const Workspace = @import("../domain/Workspace.zig");
 

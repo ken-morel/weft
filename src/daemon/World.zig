@@ -1,4 +1,4 @@
-const UUIDv7 = @import("../util/UUIDv7.zig");
+const UUIDv7 = @import("UUIDv7");
 const Task = @import("../domain/Task.zig");
 const std = @import("std");
 const paths = @import("../domain/paths.zig");

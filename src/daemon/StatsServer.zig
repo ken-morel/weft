@@ -1,8 +1,8 @@
 const std = @import("std");
 
 const log = @import("../domain/log.zig").log;
-const Monitor = @import("../util/Monitor.zig");
-const zoto = @import("../util/zoto.zig");
+const Monitor = @import("Monitor.zig");
+const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const ClientManager = @import("ClientManager.zig");
@@ -154,8 +154,7 @@ pub fn serveListener(
                     self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
                     try self.appendSerialized(send_buffer, &pending, stats);
                     last_ns = stats.time.nanoseconds;
-                } else |err|
-                    log(.stats_server, .err, "initial fetch error: {any}", .{err});
+                } else |err| log(.stats_server, .err, "initial fetch error: {any}", .{err});
             }
         }
 

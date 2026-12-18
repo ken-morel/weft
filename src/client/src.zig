@@ -1,8 +1,8 @@
 const std = @import("std");
 
 const Term = @import("../domain/Term.zig");
-const Glob = @import("../util/Glob.zig");
-const Walker = @import("../util/Walker.zig");
+const Glob = @import("Glob");
+const Walker = @import("Walker");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");

@@ -3,7 +3,7 @@ const std = @import("std");
 const Deployment = @import("../client/Deployment.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
-const zoto = @import("../util/zoto.zig");
+const zoto = @import("zoto");
 const World = @import("../daemon/World.zig");
 
 pub fn R(comptime T: type) type {
@@ -215,5 +215,10 @@ pub const plugin = struct {
     };
     pub const Config = bitpack struct(u64) {
         __pad: u64 = 0,
+    };
+    pub const DaemonRequest = union(enum) {
+        notify_task_spawn: struct {
+            spec: Task.Spec,
+        },
     };
 };

@@ -1,9 +1,11 @@
 const std = @import("std");
+const zoto = @import("zoto");
 const paths = @import("../domain/paths.zig");
-const Warp = @import("../util/Warp.zig");
+const Warp = @import("Warp");
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const log = @import("../domain/log.zig").log;
+const Task = @import("../domain/Task.zig");
 
 pub const Plugin = struct {
     child: std.process.Child,
@@ -114,4 +116,23 @@ pub fn lockPlugin(self: *@This(), io: std.Io, name: []const u8) !?*Plugin {
 }
 pub fn releasePlugin(self: *@This(), io: std.Io) void {
     self.lock.unlockShared(io);
+}
+
+pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
+    try self.lock.lockShared(io);
+    defer self.lock.unlockShared(io);
+    {
+        var iter = self.plugins.iterator();
+
+        while (iter.next()) |entry| {
+            std.log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
+            const plugin = entry.value_ptr.*;
+            var zocket = try plugin.warp.connect(io);
+            errdefer zocket.close(io) catch {};
+            const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{ .header = true });
+            defer self.gpa.free(payload);
+            try zocket.send(io, payload);
+            try zocket.close(io);
+        }
+    }
 }

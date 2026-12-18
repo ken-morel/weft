@@ -121,7 +121,7 @@ pub fn writeFileAtomic(
     path: []const u8,
     content: []const u8,
     opts: struct {
-        replace: bool = false,
+        replace: bool,
         permissions: std.Io.File.Permissions = .default_file,
     },
 ) !void {

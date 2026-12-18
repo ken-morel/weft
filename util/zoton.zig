@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
+const log = std.log.scoped(.zoton);
 
 pub const Error = std.mem.Allocator.Error || error{
     ParseZoton,
@@ -22,7 +22,7 @@ pub const Context = struct {
     pub fn logErr(self: @This(), node_idx: std.zig.Zoir.Node.Index, comptime fmt: []const u8, args: anytype) void {
         const tok = self.ast.firstToken(node_idx.getAstNode(self.zoir));
         const loc = self.ast.tokenLocation(0, tok);
-        log(.zoton, .err, "{d}:{d}: " ++ fmt, .{ loc.line + 1, loc.column + 1 } ++ args);
+        log.err("{d}:{d}: " ++ fmt, .{ loc.line + 1, loc.column + 1 } ++ args);
     }
 
     pub fn parseLeaky(
@@ -491,8 +491,8 @@ pub fn deserializeLeaky(
             const msg = err.msg.get(&zoir);
             if (err.token.unwrap()) |tok| {
                 const loc = ast.tokenLocation(0, tok);
-                log(.zoton, .err, "{d}:{d}: {s}", .{ loc.line + 1, loc.column + 1, msg });
-            } else log(.zoton, .err, "{s}", .{msg});
+                log.err("{d}:{d}: {s}", .{ loc.line + 1, loc.column + 1, msg });
+            } else log.err("{s}", .{msg});
         }
         return error.ParseZoton;
     }

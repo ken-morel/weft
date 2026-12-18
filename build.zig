@@ -12,51 +12,149 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption([]const u8, "version_str", @import("build.zig.zon").version);
-    options.addOption([]const u8, "app_id", "cm.engon.weft");
 
     const build_fast_but_big = optimize == .debug and !llvm;
 
-    const root = b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
+    const argz = b.addModule("argz", .{
+        .root_source_file = b.path("util/argz.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const CGroup2 = b.addModule("CGroup2", .{
+        .root_source_file = b.path("util/CGroup2.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const compermit = b.addModule("compermit", .{
+        .root_source_file = b.path("util/compermit.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const crockford32 = b.addModule("crockford32", .{
+        .root_source_file = b.path("util/crockford32.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const EventFd = b.addModule("EventFd", .{
+        .root_source_file = b.path("util/EventFd.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const Glob = b.addModule("Glob", .{
+        .root_source_file = b.path("util/Glob.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const sizes = b.addModule("sizes", .{
+        .root_source_file = b.path("util/sizes.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const UUIDv7 = b.addModule("UUIDv7", .{
+        .root_source_file = b.path("util/UUIDv7.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const Walker = b.addModule("Walker", .{
+        .root_source_file = b.path("util/Walker.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "Glob", .module = Glob },
+        },
+    });
+
+    const Warp = b.addModule("Warp", .{
+        .root_source_file = b.path("util/Warp.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const wgraph = b.addModule("wgraph", .{
+        .root_source_file = b.path("util/wgraph.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "sizes", .module = sizes },
+        },
+    });
+
+    const zoton = b.addModule("zoton", .{
+        .root_source_file = b.path("util/zoton.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
+    const zoto = b.addModule("zoto", .{
+        .root_source_file = b.path("util/zoto.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "zoton", .module = zoton },
+        },
+    });
+
+    const weft = b.addModule("weft", .{
+        .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
         .imports = &.{
             .{ .name = "build", .module = options.createModule() },
+            .{ .name = "argz", .module = argz },
+            .{ .name = "CGroup2", .module = CGroup2 },
+            .{ .name = "compermit", .module = compermit },
+            .{ .name = "crockford32", .module = crockford32 },
+            .{ .name = "EventFd", .module = EventFd },
+            .{ .name = "Glob", .module = Glob },
+            .{ .name = "sizes", .module = sizes },
+            .{ .name = "UUIDv7", .module = UUIDv7 },
+            .{ .name = "Walker", .module = Walker },
+            .{ .name = "Warp", .module = Warp },
+            .{ .name = "wgraph", .module = wgraph },
+            .{ .name = "zoto", .module = zoto },
+            .{ .name = "zoton", .module = zoton },
         },
     });
 
-    const weft = b.addExecutable(.{
+    const exe = b.addExecutable(.{
         .name = "weft",
         .use_lld = !build_fast_but_big,
         .use_llvm = !build_fast_but_big,
         .linkage = .static,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = strip,
-            .imports = &.{
-                .{ .name = "build", .module = options.createModule() },
-            },
-        }),
+        .root_module = weft,
     });
 
-    const port = b.addExecutable(.{
-        .name = "port",
-        .use_lld = !build_fast_but_big,
-        .use_llvm = !build_fast_but_big,
-        .linkage = .static,
-        .root_module = b.addModule("port", .{
-            .root_source_file = b.path("plugin/port/main.zig"),
-            .optimize = optimize,
-            .target = target,
-            .imports = &.{
-                .{ .name = "weft", .module = root },
-            },
-        }),
-    });
-
-    b.installArtifact(weft);
-    b.installArtifact(port);
+    b.installArtifact(exe);
 }

@@ -6,8 +6,8 @@ const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
-const EventFd = @import("../../util/EventFd.zig");
-const zoto = @import("../../util/zoto.zig");
+const EventFd = @import("EventFd");
+const zoto = @import("zoto");
 
 const fs = @import("fs.zig");
 const Sandbox = @import("Sandbox.zig");

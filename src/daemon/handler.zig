@@ -3,8 +3,8 @@ const std = @import("std");
 const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
-const formatDuration = @import("../util/sizes.zig").formatDuration;
-const Warp = @import("../util/Warp.zig");
+const formatDuration = @import("sizes").formatDuration;
+const Warp = @import("Warp");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Daemon = @import("Daemon.zig");
@@ -81,7 +81,7 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
 
-    _ = try spawn(daemon.io, runWarp, .{ &warp, daemon.io }, .{ .group = &zocket_group });
+    _ = try spawn(daemon.io, Warp.run, .{ &warp, daemon.io }, .{ .group = &zocket_group });
 
     while (true) {
         const zocket = warp.accept(daemon.io) catch |err| {
@@ -98,14 +98,6 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
             return err;
         };
     }
-}
-
-fn runWarp(warp: *Warp, io: std.Io) !void {
-    warp.run(io) catch |err| {
-        if (err == error.EndOfStream or err == error.Canceled)
-            return;
-        return err;
-    };
 }
 
 fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !void {

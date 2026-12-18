@@ -4,7 +4,7 @@ const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
-const zoto = @import("../util/zoto.zig");
+const zoto = @import("zoto");
 
 pub fn reload(io: std.Io) void {
     const addr: std.Io.net.UnixAddress = std.Io.net.UnixAddress.init(paths.weft_socket) catch |err| {

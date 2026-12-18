@@ -1,2 +1,3 @@
-pub const proto = @import("domain/proto.zig");
-pub const plugin = @import("plugin.zig");
+const std = @import("std");
+
+pub const Task = @import("domain/Task.zig");

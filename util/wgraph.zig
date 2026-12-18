@@ -1,5 +1,5 @@
 const std = @import("std");
-const formatBytes = @import("sizes.zig").formatBytes;
+const formatBytes = @import("sizes").formatBytes;
 
 pub const Options = struct {
     term: *std.Io.Terminal,
@@ -364,7 +364,7 @@ fn typeCellOpts(comptime T: type) CellOptions {
     };
 }
 
-pub fn Graph(comptime D: type) type {
+pub fn WGraph(comptime D: type) type {
     const Di = @typeInfo(D).@"struct";
     return struct {
         prev: ?D = null,

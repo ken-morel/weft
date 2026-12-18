@@ -1,8 +1,8 @@
 const std = @import("std");
 
-const plugin = @import("weft").plugin;
+const weft = @import("weft");
 
-pub const manifest: plugin.Manifest = .{
+pub const manifest: weft.plugin.Manifest = .{
     .ports = 10,
     .queue_size = 2,
 };
@@ -14,8 +14,9 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     return .{};
 }
 
-pub fn handle_task_spawn(self: *@This()) !void {
+pub fn handle_task_spawn(self: *@This(), spec: weft.Task.Spec) !void {
     _ = self;
+    _ = spec;
 }
 
 pub fn handle_plugin_call(self: *@This()) !void {

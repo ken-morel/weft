@@ -4,7 +4,7 @@ const log = @import("../../domain/log.zig").log;
 const spawn = @import("../../domain/spawn.zig").spawn;
 const Task = @import("../../domain/Task.zig");
 const nix = @import("../../nix/nix.zig");
-const EventFd = @import("../../util/EventFd.zig");
+const EventFd = @import("EventFd");
 
 pub fn prepare(
     gpa: std.mem.Allocator,

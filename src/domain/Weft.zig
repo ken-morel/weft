@@ -1,7 +1,7 @@
 const std = @import("std");
 
-const Glob = @import("../util/Glob.zig");
-const zoto = @import("../util/zoto.zig");
+const Glob = @import("Glob");
+const zoto = @import("zoto");
 
 pub const Keep = struct {
     []const u8,

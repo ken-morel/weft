@@ -1,7 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const log = @import("../domain/log.zig").log;
+const log = std.log.scoped(.CGroup2);
 
 const cgroup_root = "/sys/fs/cgroup";
 const cgroup_procs = "cgroup.procs";
@@ -102,12 +102,12 @@ pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
 }
 
 pub fn create(self: @This(), io: std.Io) !void {
-    log(.cgroup2, .debug, "creating cgroup {s}", .{self.path});
+    log.debug("creating cgroup {s}", .{self.path});
     return try std.Io.Dir.cwd().createDirPath(io, self.path);
 }
 
 pub fn destroy(self: @This(), io: std.Io) !void {
-    log(.cgroup2, .debug, "destroying cgroup {s}", .{self.path});
+    log.debug("destroying cgroup {s}", .{self.path});
     return try std.Io.Dir.cwd().deleteDir(io, self.path);
 }
 
@@ -157,7 +157,7 @@ pub fn procsList(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![]i64 {
 }
 
 pub fn procsAdd(self: @This(), gpa: std.mem.Allocator, io: std.Io, pid: i64) !void {
-    log(.cgroup2, .debug, "adding pid {d} to cgroup {s}", .{ pid, self.path });
+    log.debug("adding pid {d} to cgroup {s}", .{ pid, self.path });
     const write = try gpa.print("{d}\n", .{pid});
     defer gpa.free(write);
     try _write(gpa, io, self.path, cgroup_procs, write);
@@ -172,7 +172,7 @@ pub fn selfPid() i64 {
 }
 
 pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
-    log(.cgroup2, .debug, "killing cgroup {s}", .{self.path});
+    log.debug("killing cgroup {s}", .{self.path});
     return try _write(gpa, io, self.path, cgroup_kill, "1");
 }
 

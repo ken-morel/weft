@@ -8,8 +8,8 @@ const log = @import("domain/log.zig").log;
 const proto = @import("domain/proto.zig");
 const Task = @import("domain/Task.zig");
 const Weft = @import("domain/Weft.zig");
-const Monitor = @import("util/Monitor.zig");
-const zoto = @import("util/zoto.zig");
+const Monitor = @import("daemon/Monitor.zig");
+const zoto = @import("zoto");
 
 pub const types = [_]type{
     Task.Status,

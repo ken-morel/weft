@@ -4,8 +4,8 @@ const DaemonInstall = @import("../../daemon/DaemonInstall.zig");
 const log = @import("../../domain/log.zig").log;
 const Task = @import("../../domain/Task.zig");
 const Weft = @import("../../domain/Weft.zig");
-const CGroup2 = @import("../../util/CGroup2.zig");
-const EventFd = @import("../../util/EventFd.zig");
+const CGroup2 = @import("CGroup2");
+const EventFd = @import("EventFd");
 
 const default_max_pids = 256;
 
