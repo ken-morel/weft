@@ -11,6 +11,7 @@ const Remote = @import("Remote.zig").Remote;
 const transfer = @import("transfer.zig");
 const View = @import("View.zig");
 const log = std.log.scoped(.cache);
+const domain = @import("../domain/domain.zig");
 
 const Target = struct {
     remote: []const u8,
@@ -168,12 +169,14 @@ pub fn pull(
 
         try view.setTransfer(io, cache_name, target.remote, null, .pulling, 0.0, null, null, null);
 
+        var atomic = try domain.createDirAtomic(gpa, io, .cwd(), local_path);
+        defer atomic.deinit(gpa, io);
         transfer.pullCache(
             gpa,
             io,
             &conn,
             .{ .workspace = config.workspace, .name = cache_name },
-            local_path,
+            atomic.staging_path,
             &view,
             target.remote,
             cache_name,
@@ -186,6 +189,7 @@ pub fn pull(
         };
 
         try view.setTransfer(io, cache_name, target.remote, null, .ready, 1.0, null, null, null);
+        try atomic.replace(io);
         term.success("Pulled {s}@{s}", .{ cache_name, target.remote });
     }
 }

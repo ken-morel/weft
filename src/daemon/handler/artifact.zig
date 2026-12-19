@@ -105,7 +105,6 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
 
     try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.scale.decompress, null);
 
-    //BUG: The artifact won't be available for a fracton of a second if it was already existing
     try atomic.replace(daemon.io);
     return .{};
 }

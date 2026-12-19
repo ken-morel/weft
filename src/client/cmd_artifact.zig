@@ -13,6 +13,7 @@ const Remote = @import("Remote.zig");
 const transfer = @import("transfer.zig");
 const View = @import("View.zig");
 const log = std.log.scoped(.artifact);
+const domain = @import("../domain/domain.zig");
 
 pub fn run(
     gpa: std.mem.Allocator,
@@ -57,7 +58,10 @@ pub fn run(
     var view: View = .init(gpa, term, &depl_buf);
     defer view.deinit();
 
-    const status: View.TransferItem.Status = if (direction == .pull) .pulling else .pushing;
+    const status: View.TransferItem.Status = if (direction == .pull)
+        .pulling
+    else
+        .pushing;
 
     try view.setTransfer(io, name, remote_name, null, status, 0.0, null, null, null);
 
@@ -80,11 +84,14 @@ pub fn run(
         };
         try transfer.pushDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
     } else {
-        transfer.pullDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
+        var atomic = try domain.createDirAtomic(gpa, io, .cwd(), artifact_path);
+        defer atomic.deinit(gpa, io);
+        transfer.pullDir(gpa, io, &conn, task_id, atomic.staging_path, &view, remote_name, name, inst.config.decompress) catch |err| {
             if (err == error.ArtifactNotFound)
                 log.err("artifact '{s}' not found on remote '{s}'", .{ name, remote_name });
             return err;
         };
+        try atomic.replace(io);
     }
 
     try view.setTransfer(io, name, remote_name, null, .ready, 1.0, null, null, null);

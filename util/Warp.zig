@@ -284,7 +284,10 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
 }
 pub fn run(self: *@This(), io: std.Io, queue: ?*std.Io.Queue(Zocket)) !void {
     while (true) {
-        var zocket = try self.accept(io);
+        var zocket = self.accept(io) catch |err| switch (err) {
+            error.EndOfStream => return,
+            else => return err,
+        };
         errdefer zocket.close(io) catch {};
         if (queue) |q|
             try q.putOne(io, zocket)

@@ -11,8 +11,6 @@ const install_lock_path = paths.weft_nix ++ "nar/.lock";
 const download_locks_dir = paths.weft_nix ++ "nar/.locks";
 const max_nix_install_retries = 5;
 const max_http_attempts: usize = 4;
-//TODO: Allow to configure these
-pub const max_parallel_downloads: usize = 6;
 
 pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore) anyerror!void {
     const log = std.log.scoped(.installPackage);
