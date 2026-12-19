@@ -1,8 +1,8 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const zoto = @import("zoto");
+const log = std.log.scoped(.supervised);
 
 pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: proto.supervised.Req) !void {
     const sock_path = environ_map.get("WEFT_SUPERVISOR_SOCK") orelse return error.NotSupervised;
@@ -29,7 +29,7 @@ pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: pro
 
     const res = try zoto.deserialize(null, &slice, proto.R(proto.supervised.Res), .{ .header = true });
     const payload = res catch |err| {
-        log(.supervised, .err, "supervisor rejected {s}: {s}", .{ @tagName(req), @errorName(err) });
+        log.err("supervisor rejected {s}: {s}", .{ @tagName(req), @errorName(err) });
         return err;
     };
     switch (payload) {

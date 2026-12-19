@@ -4,7 +4,6 @@ const paths = @import("../domain/paths.zig");
 const Warp = @import("Warp");
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
-const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 
 pub const Plugin = struct {
@@ -15,12 +14,13 @@ pub const Plugin = struct {
     warp_task: ?std.Io.Future(std.Io.Cancelable!void),
 
     pub fn load(io: std.Io, gpa: std.mem.Allocator, name: []const u8) !*@This() {
+        const log = std.log.scoped(.plugin_load);
         const dir = try gpa.print(paths.plugin, .{name});
         defer gpa.free(dir);
         const run = try gpa.print(paths.plugin_run, .{name});
         defer gpa.free(run);
 
-        log(.plugin_load, .info, "Launching plugin {s} from {s}", .{ name, run });
+        log.info("Launching plugin {s} from {s}", .{ name, run });
 
         var child = try std.process.spawn(io, .{
             .argv = &.{run},
@@ -118,6 +118,7 @@ pub fn releasePlugin(self: *@This(), io: std.Io) void {
 }
 
 pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
+    const log = std.log.scoped(.plugin_manager);
     try self.lock.lockShared(io);
     defer self.lock.unlockShared(io);
     {
@@ -128,7 +129,7 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
             const plugin = entry.value_ptr.*;
             var zocket = try plugin.warp.connect(io);
             defer zocket.close(io) catch |err| {
-                log(.plugin_manager, .err, "Error closing zocket: {any}", .{err});
+                log.err("Error closing zocket: {any}", .{err});
             };
             const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
             defer self.gpa.free(payload);

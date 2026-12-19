@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
@@ -13,6 +12,7 @@ const Project = @import("Project.zig");
 const Remote = @import("Remote.zig");
 const transfer = @import("transfer.zig");
 const View = @import("View.zig");
+const log = std.log.scoped(.artifact);
 
 pub fn run(
     gpa: std.mem.Allocator,
@@ -40,7 +40,7 @@ pub fn run(
         if (std.mem.eql(u8, rem.name, remote_name))
             break rem;
     } else {
-        log(.artifact, .err, "remote '{s}' not found", .{remote_name});
+        log.err("remote '{s}' not found", .{remote_name});
         return error.InvalidRemote;
     };
 
@@ -65,7 +65,7 @@ pub fn run(
         io,
         remote.address,
     ) catch |err| {
-        log(.artifact, .err, "connection to remote '{s}' failed: {any}", .{ remote_name, err });
+        log.err("connection to remote '{s}' failed: {any}", .{ remote_name, err });
         return err;
     };
     defer conn.deinit();
@@ -73,16 +73,16 @@ pub fn run(
     if (direction == .push) {
         std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
             if (err == error.FileNotFound)
-                log(.artifact, .err, "artifact '{s}' not found in deployment {s}", .{ name, &dep_id.toString() })
+                log.err("artifact '{s}' not found in deployment {s}", .{ name, &dep_id.toString() })
             else
-                log(.artifact, .err, "artifact '{s}' cannot be read: {any}", .{ name, err });
+                log.err("artifact '{s}' cannot be read: {any}", .{ name, err });
             return err;
         };
         try transfer.pushDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
     } else {
         transfer.pullDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.decompress) catch |err| {
             if (err == error.ArtifactNotFound)
-                log(.artifact, .err, "artifact '{s}' not found on remote '{s}'", .{ name, remote_name });
+                log.err("artifact '{s}' not found on remote '{s}'", .{ name, remote_name });
             return err;
         };
     }
@@ -106,7 +106,7 @@ pub fn register(
     const alloc = arena.allocator();
 
     if (!Weft.isValidArtifactName(name)) {
-        log(.artifact, .err, "invalid artifact name '{s}'", .{name});
+        log.err("invalid artifact name '{s}'", .{name});
         return error.InvalidArtifactName;
     }
 
@@ -114,7 +114,7 @@ pub fn register(
     const config = try project.getConfigLeaky(alloc, io);
 
     const remote = config.findRemote(remote_name) orelse {
-        log(.artifact, .err, "remote '{s}' not found", .{remote_name});
+        log.err("remote '{s}' not found", .{remote_name});
         return error.InvalidRemote;
     };
 
@@ -144,7 +144,7 @@ pub fn path(
     deployment_spec: ?[]const u8,
 ) !void {
     if (!Weft.isValidArtifactName(name)) {
-        log(.artifact, .err, "invalid artifact name '{s}'", .{name});
+        log.err("invalid artifact name '{s}'", .{name});
         return error.InvalidArtifactName;
     }
 

@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
@@ -32,9 +31,10 @@ compress: bool,
 decompress: bool,
 
 pub fn deinit(self: *@This(), io: std.Io) void {
+    const log = std.log.scoped(.fetcher_deinit);
     self.group.cancel(io);
     self.group.await(io) catch |err| {
-        log(.fetcher_deinit, .warn, "Fetcher tasks failed to await cleanly during deinit: {any}", .{err});
+        log.warn("Fetcher tasks failed to await cleanly during deinit: {any}", .{err});
     };
     var pushing_iter = self.pushing.iterator();
     while (pushing_iter.next()) |entry| {
@@ -48,6 +48,7 @@ pub fn deinit(self: *@This(), io: std.Io) void {
     }
     self.pushing.deinit(self.gpa);
     self.pulling.deinit(self.gpa);
+    self.* = undefined;
 }
 
 pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !bool {
@@ -87,12 +88,13 @@ fn getMutex(self: *@This(), io: std.Io, map: *std.StringHashMapUnmanaged(*std.Io
 }
 
 pub fn fetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
+    const log = std.log.scoped(.artifact_fetch);
     if (Weft.isSourceArtifact(artifact)) {
         const artifact_path = try self.project.artifactDirPath(self.gpa, io, self.dep.id, artifact);
         defer self.gpa.free(artifact_path);
         return std.Io.Dir.cwd().access(io, artifact_path, .{}) catch |err| {
             if (err == error.FileNotFound) {
-                log(.artifact_fetch, .err, "Source artifact {s} couldn't be found", .{artifact});
+                log.err("Source artifact {s} couldn't be found", .{artifact});
                 return error.InvalidSourceArtifact;
             } else return err;
         };
@@ -134,7 +136,8 @@ pub fn upload(self: *@This(), io: std.Io, remote: *const Remote, artifact: []con
 }
 
 pub fn pushArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !void {
-    log(.artifact_push, .debug, "pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
+    const log = std.log.scoped(.artifact_push);
+    log.debug("pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
     try self.view.setTransfer(io, artifact, remote.name, null, .pushing, 0.0, null, null, null);
     defer self.view.setTransfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
@@ -161,10 +164,11 @@ pub fn pushArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact:
         artifact,
         self.compress,
     );
-    log(.artifact_push, .debug, "finished pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
+    log.debug("finished pushing artifact '{s}' to remote '{s}'", .{ artifact, remote.name });
 }
 
 pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
+    const log = std.log.scoped(.artifact_pull);
     const remote: *const Remote = remote: {
         try self.depl.lock(io);
         defer self.depl.unlock(io);
@@ -176,7 +180,7 @@ pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
         } else return error.ArtifactNotFound;
     };
 
-    log(.artifact_pull, .debug, "pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
+    log.debug("pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
     try self.view.setTransfer(io, artifact, remote.name, null, .pulling, 0.0, null, null, null);
     defer self.view.setTransfer(io, artifact, remote.name, null, .ready, 1.0, null, null, null) catch {};
 
@@ -203,7 +207,7 @@ pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
         artifact,
         self.decompress,
     );
-    log(.artifact_pull, .debug, "finished pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
+    log.debug("finished pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
 }
 
 pub fn spawnFetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
@@ -214,6 +218,7 @@ pub fn spawnFetch(self: *@This(), io: std.Io, artifact: []const u8) !void {
 }
 
 fn fetchWrapper(self: *@This(), io: std.Io, key: []const u8) !void {
+    const log = std.log.scoped(.artifact_fetch);
     defer self.gpa.free(key);
 
     for (0..3) |attempt| {
@@ -224,7 +229,7 @@ fn fetchWrapper(self: *@This(), io: std.Io, key: []const u8) !void {
             if (attempt < 2)
                 continue;
 
-            log(.artifact_fetch, .err, "failed to fetch artifact {s}: {any}", .{ key, err });
+            log.err("failed to fetch artifact {s}: {any}", .{ key, err });
             return;
         };
 

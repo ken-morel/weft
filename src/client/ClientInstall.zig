@@ -3,13 +3,13 @@ const builtin = @import("builtin");
 
 const build = @import("build");
 
-const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
 const Identity = @import("../wire/Identity.zig");
 const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
+const log = std.log.scoped(.client_install);
 
 pub const key_file_name = "key";
 pub const config_file_name = "config.zon";
@@ -48,7 +48,7 @@ pub fn init(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, env: *co
     };
 
     self.config = self.readConfigLeaky(gpa, ara, io) catch |err| {
-        log(.client_install, .warn, "failed to read config.zon: {any}", .{err});
+        log.warn("failed to read config.zon: {any}", .{err});
         return err;
     };
     return self;

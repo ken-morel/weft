@@ -2,7 +2,6 @@ const std = @import("std");
 
 const DaemonInstall = @import("../../daemon/DaemonInstall.zig");
 const domain = @import("../../domain/domain.zig");
-const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
@@ -12,6 +11,7 @@ const zoto = @import("zoto");
 const fs = @import("fs.zig");
 const Sandbox = @import("Sandbox.zig");
 const siblings = @import("siblings.zig");
+const log = std.log.scoped(.supervisor_supervise);
 
 const PendingAction = enum {
     none,
@@ -74,6 +74,7 @@ pub fn deinit(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
     self.sandbox.deinit(gpa, io);
     self.srv.deinit(io);
     unlinkSocket(gpa, io, self.task);
+    self.* = undefined;
 }
 
 pub fn run(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir) !std.process.Child.Term {
@@ -112,17 +113,17 @@ pub fn run(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir) 
 
 pub fn reportExit(self: *const @This(), gpa: std.mem.Allocator, io: std.Io, term: std.process.Child.Term) !bool {
     defer switch (term) {
-        .exited => |code| log(.supervisor_supervise, .info, "task exited with code {d}", .{code}),
-        .signal => |sig| log(.supervisor_supervise, .err, "task terminated by signal {s}", .{@tagName(sig)}),
-        .stopped => |sig| log(.supervisor_supervise, .err, "task stopped by signal {s}", .{@tagName(sig)}),
-        .unknown => |code| log(.supervisor_supervise, .err, "task terminated with unknown status {d}", .{code}),
+        .exited => |code| log.info("task exited with code {d}", .{code}),
+        .signal => |sig| log.err("task terminated by signal {s}", .{@tagName(sig)}),
+        .stopped => |sig| log.err("task stopped by signal {s}", .{@tagName(sig)}),
+        .unknown => |code| log.err("task terminated with unknown status {d}", .{code}),
     };
 
     if (self.skipped_at_ready) {
-        log(.supervisor_supervise, .info, "task skipped", .{});
+        log.info("task skipped", .{});
         try self.task.writeStatus(gpa, io, .skipped);
     } else if (self.killed) {
-        log(.supervisor_supervise, .info, "task killed", .{});
+        log.info("task killed", .{});
         try self.task.writeStatus(gpa, io, .killed);
     } else if (self.timed_out)
         try self.task.writeStatus(gpa, io, .{ .failed = error.TaskTimedOut })
@@ -197,7 +198,7 @@ fn nextTimeoutMs(self: *const @This(), io: std.Io) ?i32 {
 fn handleTimeout(self: *@This(), gpa: std.mem.Allocator, io: std.Io) bool {
     const poll_now = std.Io.Clock.now(.awake, io).nanoseconds;
     return if (!self.timed_out and self.task_deadline_ns != null and poll_now >= (self.task_deadline_ns orelse unreachable)) task_timeout: {
-        log(.supervisor_supervise, .err, "task timed out after {d}s, terminating", .{self.spec.timeout orelse 0});
+        log.err("task timed out after {d}s, terminating", .{self.spec.timeout orelse 0});
         self.timed_out = true;
         self.sandbox.kill(gpa, io);
         break :task_timeout true;
@@ -208,7 +209,7 @@ fn handleTimeout(self: *@This(), gpa: std.mem.Allocator, io: std.Io) bool {
                 break :service_ready false;
             },
             .within => |secs| service_timeout: {
-                log(.supervisor_supervise, .err, "service failed to become ready within {d}s, terminating", .{secs});
+                log.err("service failed to become ready within {d}s, terminating", .{secs});
                 self.timed_out = true;
                 self.sandbox.kill(gpa, io);
                 break :service_timeout true;
@@ -221,22 +222,22 @@ fn handleTimeout(self: *@This(), gpa: std.mem.Allocator, io: std.Io) bool {
 fn handleSignals(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
     while (self.sig_fd.readSignal()) |sig| switch (sig) {
         .TERM => {
-            log(.supervisor_supervise, .info, "received kill signal, terminating task", .{});
+            log.info("received kill signal, terminating task", .{});
             self.killed = true;
             self.sandbox.kill(gpa, io);
         },
         .TSTP => {
-            log(.supervisor_supervise, .info, "received freeze signal, freezing task", .{});
+            log.info("received freeze signal, freezing task", .{});
             self.sandbox.freeze(gpa, io);
             self.task.writeStatus(
                 gpa,
                 io,
                 .frozen,
             ) catch |err|
-                log(.supervisor_supervise, .warn, "failed to write frozen status: {s}", .{@errorName(err)});
+                log.warn("failed to write frozen status: {s}", .{@errorName(err)});
         },
         .CONT => {
-            log(.supervisor_supervise, .info, "received unfreeze signal, unfreezing task", .{});
+            log.info("received unfreeze signal, unfreezing task", .{});
             self.sandbox.unfreeze(gpa, io);
             const resume_status: Task.Status = if (self.serving) .serving else .running;
             self.task.writeStatus(
@@ -244,7 +245,7 @@ fn handleSignals(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
                 io,
                 resume_status,
             ) catch |err|
-                log(.supervisor_supervise, .warn, "failed to write resumed status: {s}", .{@errorName(err)});
+                log.warn("failed to write resumed status: {s}", .{@errorName(err)});
         },
         else => {},
     };
@@ -292,19 +293,19 @@ fn applyPendingAction(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
     switch (action) {
         .none => {},
         .kill => {
-            log(.supervisor_supervise, .info, "task requested kill, terminating task", .{});
+            log.info("task requested kill, terminating task", .{});
             self.killed = true;
             self.sandbox.kill(gpa, io);
         },
         .freeze => {
-            log(.supervisor_supervise, .info, "task requested freeze, freezing task", .{});
+            log.info("task requested freeze, freezing task", .{});
             self.sandbox.freeze(gpa, io);
             self.task.writeStatus(
                 gpa,
                 io,
                 .frozen,
             ) catch |err|
-                log(.supervisor_supervise, .warn, "failed to write frozen status: {s}", .{@errorName(err)});
+                log.warn("failed to write frozen status: {s}", .{@errorName(err)});
         },
     }
 }
@@ -335,16 +336,16 @@ fn transitionToServing(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: 
             self.task,
             self.spec.outputs,
         ) catch |err|
-            log(.supervisor_supervise, .warn, "failed to harvest service outputs: {s}", .{@errorName(err)});
+            log.warn("failed to harvest service outputs: {s}", .{@errorName(err)});
         self.harvested = true;
     }
     self.serving = true;
-    log(.supervisor_supervise, .info, "service ready, transitioning to serving", .{});
+    log.info("service ready, transitioning to serving", .{});
     self.task.writeStatus(
         gpa,
         io,
         .serving,
     ) catch |err|
-        log(.supervisor_supervise, .warn, "failed to write serving status: {s}", .{@errorName(err)});
+        log.warn("failed to write serving status: {s}", .{@errorName(err)});
     return false;
 }

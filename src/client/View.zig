@@ -68,7 +68,7 @@ prev_log_level: ?log_mod.Level = null,
 pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
     var prev_log_level: ?log_mod.Level = null;
     if (term.is_tty) {
-        if (@backingInt(log_mod.log_level.load(.monotonic)) < @backingInt(log_mod.Level.info))
+        if (@backingInt(log_mod.log_level.load(.monotonic)) > @backingInt(log_mod.Level.info))
             prev_log_level = log_mod.log_level.swap(.info, .monotonic);
     }
     return .{
@@ -95,6 +95,7 @@ pub fn deinit(self: *@This()) void {
         self.gpa.free(a.remote);
     }
     self.transfers.deinit(self.gpa);
+    self.* = undefined;
 }
 
 fn findTask(self: *@This(), remote: []const u8, pipeline: []const u8) ?*TaskItem {

@@ -3,7 +3,6 @@ const std = @import("std");
 const DaemonInstall = @import("../daemon/DaemonInstall.zig");
 const World = @import("../daemon/World.zig");
 const domain = @import("../domain/domain.zig");
-const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const EventFd = @import("EventFd");
@@ -12,6 +11,7 @@ const fs = @import("supervise/fs.zig");
 const pkgs = @import("supervise/pkgs.zig");
 const siblings = @import("supervise/siblings.zig");
 const Supervisor = @import("supervise/Supervisor.zig");
+const log = std.log.scoped(.supervisor_supervise);
 
 pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonInstall.Isolate, max_nix_downloads: u8) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 10);
@@ -53,9 +53,9 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     const cgroup_name = try task.cgroupName(gpa);
     defer gpa.free(cgroup_name);
-    log(.supervisor_supervise, .info, "supervising task {s} in world {d}", .{ cgroup_name, world.uuid });
+    log.info("supervising task {s} in world {d}", .{ cgroup_name, world.uuid });
 
-    const sig_fd: EventFd = try .init(.{ .signal = .{ .signals = &.{ .TERM, .TSTP, .CONT } } });
+    var sig_fd: EventFd = try .init(.{ .signal = .{ .signals = &.{ .TERM, .TSTP, .CONT } } });
     defer sig_fd.deinit();
 
     const spec = try task.readSpec(gpa, alloc, io);
@@ -88,7 +88,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
         return try task.writeStatus(gpa, io, .done);
     }
 
-    log(.supervisor_supervise, .debug, "task directories and active link ready", .{});
+    log.debug("task directories and active link ready", .{});
 
     const workspace = task.getWorkspace();
     const uid = try workspace.uid(gpa, io);
@@ -101,13 +101,13 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     while (sig_fd.readSignal()) |sig|
         if (sig == .TERM) {
-            log(.supervisor_supervise, .info, "task killed before spawn", .{});
+            log.info("task killed before spawn", .{});
             return try task.writeStatus(gpa, io, .killed);
         };
 
     var harvested = false;
     if (skip)
-        log(.supervisor_supervise, .info, "task skipped", .{})
+        log.info("task skipped", .{})
     else {
         var supervisor: Supervisor = try .init(gpa, io, cwd, task, &spec, isolate, sig_fd, uid);
         defer supervisor.deinit(gpa, io);
@@ -127,5 +127,5 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
     }
 
     try task.writeStatus(gpa, io, if (skip) .skipped else .done);
-    log(.supervisor_supervise, .info, "task completed and outputs harvested", .{});
+    log.info("task completed and outputs harvested", .{});
 }

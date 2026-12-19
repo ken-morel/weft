@@ -36,6 +36,7 @@ pub fn deinit(self: *@This(), io: std.Io) void {
         walker.deinit(io);
     if (self.handle) |handle|
         handle.close(io);
+    self.* = undefined;
 }
 
 pub fn get(self: *@This(), io: std.Io, buffer: []u8) !?Pack {

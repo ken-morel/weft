@@ -34,6 +34,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
 
 pub fn deinit(self: *@This(), gpa: std.mem.Allocator, _: std.Io) void {
     gpa.free(self.buffer);
+    self.* = undefined;
 }
 
 pub inline fn writer(self: *@This()) *std.Io.Writer {

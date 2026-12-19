@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const domain = @import("../../domain/domain.zig");
-const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Workspace = @import("../../domain/Workspace.zig");
@@ -11,6 +10,7 @@ const transfer = @import("../../wire/transfer.zig");
 const Daemon = @import("../Daemon.zig");
 
 pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.has.Res) {
+    const log = std.log.scoped(.handle_cache_has);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -27,7 +27,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
     };
     if (!perms.has(.cache_pull) and !perms.has(.cache_push))
         return error.Unauthorized;
-    log(.handle_cache_has, .debug, "has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
+    log.debug("has cache {s}/{s}?", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
     return if (std.Io.Dir.cwd().access(io, cache_path, .{})) |_|
@@ -39,6 +39,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
 }
 
 pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.pull.Res) {
+    const log = std.log.scoped(.handle_cache_pull);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -54,7 +55,7 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     if (!can_pull)
         return error.Unauthorized;
 
-    log(.handle_cache_pull, .info, "pulling cache {s}/{s}", .{ req.id.workspace, req.id.name });
+    log.info("pulling cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
     try std.Io.Dir.cwd().access(
@@ -67,6 +68,7 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
 }
 
 pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.cache.push.Res) {
+    const log = std.log.scoped(.handle_cache_push);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -85,7 +87,7 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     if (!try (Workspace{ .name = req.id.workspace }).exists(gpa, daemon.io) and !perms.has(.create))
         return error.Unauthorized;
 
-    log(.handle_cache_push, .info, "pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
+    log.info("pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
     var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), cache_path);

@@ -97,8 +97,9 @@ pub fn init(gpa: std.mem.Allocator, name: []const u8) !@This() {
     return .initAbsoluteTake(try std.fs.path.join(gpa, &.{ cgroup_root, name }));
 }
 
-pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
+pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
     gpa.free(self.path);
+    self.* = undefined;
 }
 
 pub fn create(self: @This(), io: std.Io) !void {

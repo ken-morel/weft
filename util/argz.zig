@@ -99,8 +99,9 @@ pub const Args = struct {
         return self.takeFlag(key) orelse self.takePositional();
     }
 
-    pub fn deinit(self: @This(), alloc: std.mem.Allocator) void {
+    pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
         alloc.free(self.items);
+        self.* = undefined;
     }
     fn isFlag(str: []const u8) bool {
         if (str.len == 0 or str[0] != '-')

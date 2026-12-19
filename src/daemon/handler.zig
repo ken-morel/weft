@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const formatDuration = @import("sizes").formatDuration;
@@ -8,6 +7,7 @@ const Warp = @import("Warp");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Daemon = @import("Daemon.zig");
+const log = std.log.scoped(.client_server);
 
 const handlers = struct {
     const artifact = @import("./handler/artifact.zig");
@@ -24,7 +24,7 @@ fn reply(
     const res = result catch |err| err: {
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace);
-        log(.client_server, .err, name ++ " failed: {any}", .{err});
+        log.err(name ++ " failed: {any}", .{err});
         break :err err;
     };
     try conn.sendObject(response_buf, @TypeOf(res), res);
@@ -39,7 +39,7 @@ pub fn handle(daemon: *Daemon, client_permits: *std.Io.Semaphore, worker_permits
     _run(daemon, worker_permits, stream) catch |err| {
         if (err == error.EndOfStream or err == error.Canceled)
             return;
-        log(.client_server, .err, "worker error: {any}", .{err});
+        log.err("worker error: {any}", .{err});
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace);
     };
@@ -119,7 +119,7 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
 
         const t_start = std.Io.Clock.now(.real, daemon.io);
         if (request != .task_poll)
-            log(.client_server, .debug, "request: {any}", .{request});
+            log.debug("request: {any}", .{request});
 
         switch (request) {
             .artifact_push => try reply(&conn, &response_buf, "artifact_push", handlers.artifact.push(daemon, client_key, &conn)),
@@ -138,7 +138,7 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
                     break :can client.daemon.has(.monitor);
                 };
                 if (!can_monitor) {
-                    log(.client_server, .warn, "rejecting system_stats: client lacks monitor permission", .{});
+                    log.warn("rejecting system_stats: client lacks monitor permission", .{});
                     return error.Unauthorized;
                 }
                 try daemon.stats_server.serveListener(&daemon.clients, &conn, client_key, req.from);
@@ -148,7 +148,7 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
             _ => {
                 const hash = request.hash();
                 const req = request.req();
-                log(.client_server, .err, "Received invalid {any} request with hash {d}", .{ req, hash });
+                log.err("Received invalid {any} request with hash {d}", .{ req, hash });
                 return error.ProtocolMismatch;
             },
         }
@@ -157,7 +157,7 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
             const elapsed_ns: u64 = @intCast(@max(0, t_start.untilNow(daemon.io, .real).nanoseconds));
             var dur_buf: [32]u8 = undefined;
             if (request != .task_poll)
-                log(.client_server, .debug, "request {any} done in {s}", .{ request, formatDuration(&dur_buf, elapsed_ns) });
+                log.debug("request {any} done in {s}", .{ request, formatDuration(&dur_buf, elapsed_ns) });
         }
     }
 }

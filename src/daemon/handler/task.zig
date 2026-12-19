@@ -2,7 +2,6 @@ const std = @import("std");
 
 const Deployment = @import("../../client/Deployment.zig");
 const domain = @import("../../domain/domain.zig");
-const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
@@ -117,6 +116,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
 }
 
 pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.kill.Res) {
+    const log = std.log.scoped(.handle_task_kill);
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -131,14 +131,14 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     };
     if (!can_kill)
         return error.Unauthorized;
-    log(.handle_task_kill, .info, "killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
+    log.info("killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
         .pipeline = req.pipeline,
         .workspace = req.workspace,
     } };
     try task.kill(alloc, daemon.io);
-    log(.handle_task_kill, .debug, "kill request complete", .{});
+    log.debug("kill request complete", .{});
     return .{};
 }
 
@@ -179,6 +179,7 @@ fn pruneArtifact(
     keep_artifacts: usize,
     active_deps: []const Deployment.Id,
 ) !void {
+    const log = std.log.scoped(.task_retention);
     const artifact_path = try gpa.print(paths.artifact, .{ workspace, artifact_name, current_dep });
     defer gpa.free(artifact_path);
     const parent_path = std.fs.path.dirname(artifact_path) orelse unreachable;
@@ -213,13 +214,14 @@ fn pruneArtifact(
                 continue;
 
             const name = old_id.toString();
-            log(.task_retention, .debug, "pruning old artifact dir {s}{s}", .{ parent_path, &name });
+            log.debug("pruning old artifact dir {s}{s}", .{ parent_path, &name });
             parent_dir.deleteTree(io, &name) catch |err|
-                log(.task_retention, .warn, "failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
+                log.warn("failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
         };
 }
 
 fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention: DaemonInstall.Retention) !void {
+    const log = std.log.scoped(.task_retention);
     const cwd: std.Io.Dir = .cwd();
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -271,9 +273,9 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
                     continue;
 
                 const name = old_id.toString();
-                log(.task_retention, .debug, "pruning old task dir {s}{s}", .{ task_dir_path, &name });
+                log.debug("pruning old task dir {s}{s}", .{ task_dir_path, &name });
                 parent_dir.deleteTree(io, &name) catch |err|
-                    log(.task_retention, .warn, "failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
+                    log.warn("failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
                 old_task.deleteActiveLink(gpa, io);
             };
     }
@@ -289,6 +291,7 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
 }
 
 pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {
+    const log = std.log.scoped(.handle_task_spawn);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -349,7 +352,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     const task: Task = .{ .id = spec.id };
 
-    log(.handle_task_spawn, .info, "notifying plugins for spawn task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log.info("notifying plugins for spawn task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
     try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
     try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
@@ -357,7 +360,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);
     try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
-    log(.handle_task_spawn, .debug, "created task dir {s}", .{task_dir});
+    log.debug("created task dir {s}", .{task_dir});
 
     const status_path = try gpa.print(paths.task_status, task.id.wpd());
     defer gpa.free(status_path);

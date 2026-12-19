@@ -4,7 +4,6 @@ const ClientInstall = @import("../client/ClientInstall.zig");
 const Deployment = @import("../client/Deployment.zig");
 const domain = @import("../domain/domain.zig");
 const read_only_user_permissions = domain.read_only_user_permissions;
-const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Compermit = @import("compermit").Compermit;
@@ -70,6 +69,7 @@ pub const Config = struct {
     retention: Retention = .{},
 
     pub fn fromTemplate(spec: ?[]const u8) !@This() {
+        const log = std.log.scoped(.config);
         var cfg: @This() = .{};
         const s = spec orelse return cfg;
         var it = std.mem.splitScalar(u8, s, '-');
@@ -83,9 +83,7 @@ pub const Config = struct {
             else if (std.fmt.parseInt(u16, part, 10) catch null) |p|
                 cfg.port = p
             else {
-                log(
-                    .config,
-                    .err,
+                log.err(
                     "unknown template component '{s}'. Valid isolates: kvm, lxc, vz. Valid scales: atomic, tiny, small, large. Or a valid u16 port number",
                     .{part},
                 );
@@ -179,17 +177,19 @@ pub const InitSystem = enum {
         _ = try _do(io, cmd);
     }
     pub fn _do(io: std.Io, cmd: []const []const u8) !std.process.Child.Term {
+        const log = std.log.scoped(.init_system_manager);
         var child = try std.process.spawn(io, .{
             .argv = cmd,
         });
         const term = try child.wait(io);
         if (term != .exited or term.exited != 0) {
-            log(.init_system_manager, .err, "Error spawning task: {any}", .{term});
+            log.err("Error spawning task: {any}", .{term});
             return error.CallFailed;
         }
         return term;
     }
     pub fn setupWeftSvc(self: @This(), io: std.Io) !void {
+        const log = std.log.scoped(.init_system);
         const cwd: std.Io.Dir = .cwd();
         switch (self) {
             .systemd => {
@@ -219,7 +219,7 @@ pub const InitSystem = enum {
                 _ = try _do(io, &.{ "systemctl", "restart", "weft.service" });
             },
             .runit => {
-                log(.init_system, .info, "Creating sv folder", .{});
+                log.info("Creating sv folder", .{});
                 try cwd.createDirPath(io, "/etc/sv/weft");
                 try cwd.writeFile(io, .{ .data =
                     \\#!/usr/bin/sh
@@ -281,13 +281,14 @@ pub const InitSystem = enum {
 };
 
 pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void {
+    const log = std.log.scoped(.daemon_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     const cwd = std.Io.Dir.cwd();
 
     const pid1: InitSystem = try InitSystem.detect(io) orelse {
-        log(.daemon_install, .err, "No supported init system found", .{});
+        log.err("No supported init system found", .{});
         return error.NoInitSystemFound;
     };
 
@@ -298,7 +299,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
 
     if (should_stop)
         pid1.stop(io, "weft") catch |err|
-            log(.daemon_install, .info, "Could not stop existing service: {any}", .{err});
+            log.info("Could not stop existing service: {any}", .{err});
 
     install_exe: {
         const exe_path = try std.process.executablePathAlloc(io, alloc);
@@ -309,7 +310,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         break :install_exe;
     }
 
-    log(.daemon_install, .debug, "installed binary to {s}", .{paths.weft_binary});
+    log.debug("installed binary to {s}", .{paths.weft_binary});
 
     write_config: {
         var config = try Config.fromTemplate(template);
@@ -332,7 +333,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         try config_writer.interface.flush();
 
         try config_file.replace(io);
-        log(.daemon_install, .info, "wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}, bin={}; scale: max_workers={d})", .{
+        log.info("wrote daemon config to {s} (isolate: cgroups={}, mount={}, pid={}, net={}, bin={}; scale: max_workers={d})", .{
             paths.weft_config_file,
             config.isolate.cgroups,
             config.isolate.mount,
@@ -344,10 +345,10 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         break :write_config;
     }
     try paths.ensureDirs(io);
-    log(.daemon_install, .info, "configuring service with init system: {s}", .{@tagName(pid1)});
+    log.info("configuring service with init system: {s}", .{@tagName(pid1)});
     try pid1.setupWeftSvc(io);
     try setupBin(gpa, io);
-    log(.daemon_install, .info, "weft daemon successfully installed and started", .{});
+    log.info("weft daemon successfully installed and started", .{});
 }
 
 const allowed_tools =
@@ -391,11 +392,12 @@ pub fn setupBin(gpa: std.mem.Allocator, io: std.Io) !void {
 }
 
 pub fn readConfig(gpa: std.mem.Allocator, io: std.Io) !Config {
+    const log = std.log.scoped(.config);
     const cwd = std.Io.Dir.cwd();
 
     var file = cwd.openFile(io, paths.weft_config_file, .{}) catch |err| {
         if (err == error.AccessDenied)
-            log(.config, .err, "cannot read {s}: permission denied (must be run as root)", .{paths.weft_config_file});
+            log.err("cannot read {s}: permission denied (must be run as root)", .{paths.weft_config_file});
         return err;
     };
     defer file.close(io);
@@ -403,7 +405,7 @@ pub fn readConfig(gpa: std.mem.Allocator, io: std.Io) !Config {
     const stat = try file.stat(io);
 
     if ((stat.permissions.toMode() & 0o777) != read_only_user_permissions.toMode()) {
-        log(.config, .err, "{s} has insecure permissions, must be 0600", .{paths.weft_config_file});
+        log.err("{s} has insecure permissions, must be 0600", .{paths.weft_config_file});
         return error.InsecurePermissions;
     }
     var buff: [4 << 10]u8 = undefined;

@@ -1,11 +1,11 @@
 const std = @import("std");
 
 const DaemonInstall = @import("../../daemon/DaemonInstall.zig");
-const log = @import("../../domain/log.zig").log;
 const Task = @import("../../domain/Task.zig");
 const Weft = @import("../../domain/Weft.zig");
 const CGroup2 = @import("CGroup2");
 const EventFd = @import("EventFd");
+const log = std.log.scoped(.supervisor_supervise);
 
 const default_max_pids = 256;
 
@@ -24,7 +24,7 @@ pub fn start(
     if (isolate.pid) {
         if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWPID)) != .SUCCESS)
             return error.UnsharePidFailed;
-        log(.supervisor_supervise, .debug, "unshared pid namespace", .{});
+        log.debug("unshared pid namespace", .{});
     }
 
     var cgroup = if (isolate.cgroups)
@@ -60,7 +60,7 @@ pub fn start(
     }
 
     const pid_fd: EventFd = try .init(.{ .pid = .{ .pid = child_pid } });
-    log(.supervisor_supervise, .debug, "task running in sandbox (pid {d})", .{child_pid});
+    log.debug("task running in sandbox (pid {d})", .{child_pid});
 
     return .{
         .cgroup = cgroup,
@@ -80,6 +80,7 @@ pub fn deinit(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
         _ = std.os.linux.kill(-self.child_pid, .KILL);
         _ = std.os.linux.kill(self.child_pid, .KILL);
     }
+    self.* = undefined;
 }
 
 pub fn kill(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
@@ -88,11 +89,12 @@ pub fn kill(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
             gpa,
             io,
         ) catch |err|
-            log(.supervisor_supervise, .warn, "failed to kill cgroup: {s}", .{@errorName(err)})
+            log.warn("failed to kill cgroup: {s}", .{@errorName(err)})
     else {
         _ = std.os.linux.kill(-self.child_pid, .KILL);
         _ = std.os.linux.kill(self.child_pid, .KILL);
     }
+    self.* = undefined;
 }
 
 pub fn freeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
@@ -102,7 +104,7 @@ pub fn freeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
             io,
             true,
         ) catch |err|
-            log(.supervisor_supervise, .warn, "failed to freeze cgroup: {s}", .{@errorName(err)})
+            log.warn("failed to freeze cgroup: {s}", .{@errorName(err)})
     else {
         _ = std.os.linux.kill(-self.child_pid, .STOP);
         _ = std.os.linux.kill(self.child_pid, .STOP);
@@ -116,7 +118,7 @@ pub fn unfreeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
             io,
             false,
         ) catch |err|
-            log(.supervisor_supervise, .warn, "failed to unfreeze cgroup: {s}", .{@errorName(err)})
+            log.warn("failed to unfreeze cgroup: {s}", .{@errorName(err)})
     else {
         _ = std.os.linux.kill(-self.child_pid, .CONT);
         _ = std.os.linux.kill(self.child_pid, .CONT);
@@ -133,7 +135,7 @@ pub fn wait(self: *const @This(), killed: bool) !?std.process.Child.Term {
         if (killed)
             .{ .signal = .KILL }
         else wait_err: {
-            log(.supervisor_supervise, .err, "waitpid error: {s}", .{@tagName(err)});
+            log.err("waitpid error: {s}", .{@tagName(err)});
             break :wait_err error.TaskFailed;
         }
     else if (std.os.linux.W.IFEXITED(child_status))
@@ -158,8 +160,8 @@ fn setupCgroup(
     try cgroup.create(io);
     errdefer cgroup.destroy(io) catch {};
 
-    log(.supervisor_supervise, .debug, "Configuring cgroup: {s}", .{cgroup.path});
-    log(.supervisor_supervise, .debug, "cgroup created", .{});
+    log.debug("Configuring cgroup: {s}", .{cgroup.path});
+    log.debug("cgroup created", .{});
 
     if ((tune.cpu.quota orelse tune.cpu.max) != null)
         try cgroup.cpuMaxSet(gpa, io, tune.cpu.quota, tune.cpu.max);
@@ -172,6 +174,6 @@ fn setupCgroup(
     if (tune.mem.swap.max) |s|
         try cgroup.memorySwapMaxSet(gpa, io, s);
     try cgroup.pidsMaxSet(gpa, io, tune.io.pids_max orelse default_max_pids);
-    log(.supervisor_supervise, .debug, "cgroup configured", .{});
+    log.debug("cgroup configured", .{});
     return cgroup;
 }

@@ -93,7 +93,7 @@ const CpuTicks = struct {
 pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
     if (self.cpu_model) |m|
         gpa.free(m);
-    self.cpu_model = null;
+    self.* = undefined;
 }
 
 pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io, daemon_in: Stats.Daemon) !Stats {

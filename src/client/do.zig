@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
@@ -10,6 +9,7 @@ const Project = @import("Project.zig");
 const runner = @import("runner.zig");
 const src = @import("src.zig");
 const Step = @import("Step.zig");
+const log = std.log.scoped(.cmd_do);
 
 pub fn run(
     gpa: std.mem.Allocator,
@@ -36,11 +36,11 @@ pub fn run(
             const config = try project.getConfigLeaky(alloc, io);
             const deployment = try Deployment.init(io, config, owned_targets);
             try deployment.save(io, project);
-            log(.cmd_do, .info, "starting deployment {s}", .{&deployment.id.toString()});
+            log.info("starting deployment {s}", .{&deployment.id.toString()});
             break :blk deployment;
         },
         .retry => |id| blk: {
-            log(.cmd_do, .info, "resuming deployment {s}", .{&id.toString()});
+            log.info("resuming deployment {s}", .{&id.toString()});
             var deployment = try project.loadDeploymentLeaky(gpa, alloc, io, id);
             deployment.config = try project.getConfigLeaky(alloc, io);
             break :blk deployment;

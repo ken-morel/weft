@@ -30,6 +30,7 @@ pub fn release(self: *@This()) void {
 
 pub fn deinit(self: *@This()) void {
     self.close() catch self.release();
+    self.* = undefined;
 }
 
 pub fn send(self: *@This(), buffer: []const u8) !void {

@@ -147,6 +147,7 @@ pub fn deinit(self: *@This(), io: std.Io) void {
     for (self.ports) |*port|
         self.drainQueue(io, port);
     self.arena.deinit();
+    self.* = undefined;
 }
 
 pub fn shutdown(self: *@This(), io: std.Io) void {

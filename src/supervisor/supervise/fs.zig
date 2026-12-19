@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const domain = @import("../../domain/domain.zig");
-const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const Task = @import("../../domain/Task.zig");
 
@@ -40,6 +39,7 @@ pub fn prepareWorkspace(
     spec: *const Task.Spec,
     uid: u32,
 ) !void {
+    const log = std.log.scoped(.supervisor_supervise);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -63,7 +63,7 @@ pub fn prepareWorkspace(
         try cwd.createDirPath(io, keep_host);
         try domain.chown(cwd, keep_host, uid, uid);
     }
-    log(.supervisor_supervise, .debug, "prepared home/cwd/outputs/keep directories", .{});
+    log.debug("prepared home/cwd/outputs/keep directories", .{});
 }
 
 pub fn createEmptyArtifacts(
@@ -73,11 +73,12 @@ pub fn createEmptyArtifacts(
     task: Task,
     output_names: []const []const u8,
 ) !void {
+    const log = std.log.scoped(.supervisor_supervise);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    log(.supervisor_supervise, .debug, "Creating empty outputs for pipeline", .{});
+    log.debug("Creating empty outputs for pipeline", .{});
     for (output_names) |output| {
         defer _ = arena.reset(.free_all);
 
@@ -100,14 +101,15 @@ pub fn harvestArtifacts(
     task: Task,
     output_names: []const []const u8,
 ) !void {
+    const log = std.log.scoped(.supervisor_supervise);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    log(.supervisor_supervise, .info, "harvesting {d} output(s)", .{output_names.len});
+    log.info("harvesting {d} output(s)", .{output_names.len});
     for (output_names) |output| {
         defer _ = arena.reset(.free_all);
-        log(.supervisor_supervise, .debug, "harvesting output {s}", .{output});
+        log.debug("harvesting output {s}", .{output});
         const out_sub = try alloc.printSentinel(paths.scratch_output, task.id.wpd_(output), 0);
 
         {
@@ -133,8 +135,9 @@ pub fn harvestArtifacts(
 }
 
 fn freezeDir(io: std.Io, dir: std.Io.Dir, depth: u8) !void {
+    const log = std.log.scoped(.supervisor_freeze_dir);
     if (depth > max_freeze_depth) {
-        log(.supervisor_freeze_dir, .err, "Artifact directory too nested to freeze. Limit={d}", .{max_freeze_depth});
+        log.err("Artifact directory too nested to freeze. Limit={d}", .{max_freeze_depth});
         return error.FreezeTooDeep;
     }
 

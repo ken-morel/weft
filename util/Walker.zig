@@ -37,6 +37,7 @@ pub fn init(
 pub fn deinit(self: *@This(), io: std.Io, arena: *std.heap.ArenaAllocator) void {
     self.ignore_list.deinit(arena.allocator());
     self.walker.deinit(io);
+    self.* = undefined;
 }
 
 const Entry = union(enum) {

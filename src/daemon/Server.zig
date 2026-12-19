@@ -22,4 +22,5 @@ pub fn accept(self: *@This(), io: std.Io) !std.Io.net.Stream {
 
 pub fn deinit(self: *@This(), io: std.Io) void {
     self.listener.deinit(io);
+    self.* = undefined;
 }

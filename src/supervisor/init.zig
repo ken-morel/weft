@@ -3,10 +3,10 @@ const std = @import("std");
 const DaemonInstall = @import("../daemon/DaemonInstall.zig");
 const domain = @import("../domain/domain.zig");
 const chown = domain.chown;
-const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const mount = @import("mount.zig");
+const log = std.log.scoped(.supervisor_init);
 
 fn bringUpLoopback() !void {
     const linux = std.os.linux;
@@ -43,7 +43,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
     const balloc = barena.allocator();
 
     const spec = try task.readSpec(gpa, alloc, io);
-    log(.supervisor_init, .info, "spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log.info("spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
     const workspace = task.getWorkspace();
     const uid = try workspace.uid(alloc, io);
     const username = try alloc.print("weft-{s}", .{workspace.name});
@@ -73,14 +73,14 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             return error.UnshareFailed;
         if (isolate.net and spec.tune.net.private)
             try bringUpLoopback();
-        log(.supervisor_init, .debug, "unshared namespaces", .{});
+        log.debug("unshared namespaces", .{});
 
         try mount.isolate();
         try mount.mountFs("tmpfs", rootfs_path, "tmpfs", "size=16m,mode=0755", true);
         if (std.os.linux.errno(std.os.linux.chdir(rootfs_path.ptr)) != .SUCCESS)
             return error.ChdirFailed;
 
-        log(.supervisor_init, .debug, "rootfs tmpfs mounted", .{});
+        log.debug("rootfs tmpfs mounted", .{});
 
         {
             var rootfs_dir = try cwd.openDir(io, rootfs_path, .{});
@@ -89,9 +89,9 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             const user_home_rel = try gpa.printSentinel("home/{s}", .{username}, 0);
             defer gpa.free(user_home_rel);
             for ([_][]const u8{
-                "nix/store", "bin",           "usr/local/bin", "run/weft",
-                "proc",      "tmp",           "dev/shm",       "etc",
-                "work",      "in",            "out",           user_home_rel,
+                "nix/store", "bin", "usr/local/bin", "run/weft",
+                "proc",      "tmp", "dev/shm",       "etc",
+                "work",      "in",  "out",           user_home_rel,
             }) |dir|
                 try rootfs_dir.createDirPath(io, dir);
 
@@ -112,7 +112,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                 if (stat.kind == .directory) {
                     try rootfs_dir.createDirPath(io, m[1..]);
                     h.* = true;
-                } else log(.supervisor_init, .warn, "stat on {s} reported kind {any}", .{ m, stat.kind });
+                } else log.warn("stat on {s} reported kind {any}", .{ m, stat.kind });
             };
 
             const script = spec.script orelse unreachable;
@@ -324,7 +324,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             }
         }
 
-        log(.supervisor_init, .debug, "sandbox filesystem ready", .{});
+        log.debug("sandbox filesystem ready", .{});
         try mount.lockReadOnly(".");
         try mount.pivotRoot(".");
         if (std.os.linux.errno(std.os.linux.chdir("/work")) != .SUCCESS)
@@ -457,7 +457,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
         break :env_map env_map;
     };
     defer env_map.deinit();
-    log(.supervisor_init, .debug, "environment ready, launching spawner", .{});
+    log.debug("environment ready, launching spawner", .{});
 
     const entry = if (isolate.mount)
         "/entry"
@@ -490,16 +490,16 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             continue;
         if (err != .SUCCESS)
             return error.WaitFailed;
-        log(.supervisor_init, .debug, "reaped pid {d}", .{done});
+        log.debug("reaped pid {d}", .{done});
         if (done == child_pid) {
             const code: u8 = if (std.os.linux.W.IFEXITED(status))
                 std.os.linux.W.EXITSTATUS(status)
             else
                 128 + @as(u8, @truncate(@backingInt(std.os.linux.W.TERMSIG(status))));
             if (code != 0)
-                log(.supervisor_init, .err, "task exited with code {d}", .{code})
+                log.err("task exited with code {d}", .{code})
             else
-                log(.supervisor_init, .info, "task exited successfully", .{});
+                log.info("task exited successfully", .{});
             std.os.linux.exit_group(code);
         }
     }

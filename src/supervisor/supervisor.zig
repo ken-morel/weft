@@ -4,7 +4,7 @@ const DaemonInstall = @import("../daemon/DaemonInstall.zig");
 const spawnDetach = @import("../domain/domain.zig").spawnDetach;
 const Task = @import("../domain/Task.zig");
 const World = @import("../daemon/World.zig");
-const log = @import("../domain/log.zig").log;
+const log = std.log.scoped(.spawnSupervisor);
 pub const init = @import("init.zig");
 pub const mount = @import("mount.zig");
 pub const spawn = @import("spawn.zig");
@@ -32,5 +32,5 @@ pub fn spawnSupervisor(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, isolate:
             nix_dl_arg,
         },
     });
-    log(.spawnSupervisor, .debug, "spawned: {s} supervisor supervise {s} {s} {s} {s} {s}", .{ path, id.workspace, id.pipeline, &id.deployment.toString(), isolate_arg, nix_dl_arg });
+    log.debug("spawned: {s} supervisor supervise {s} {s} {s} {s} {s}", .{ path, id.workspace, id.pipeline, &id.deployment.toString(), isolate_arg, nix_dl_arg });
 }

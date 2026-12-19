@@ -8,8 +8,8 @@ const builtin = @import("builtin");
 
 const ClientInstall = @import("../client/ClientInstall.zig");
 const domain = @import("../domain/domain.zig");
-const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
+const log = std.log.scoped(.identity);
 
 seed: [seed_length]u8,
 key_pair: Ed25519.KeyPair,
@@ -69,7 +69,7 @@ pub fn create(io: std.Io, dir: std.Io.Dir, filename: []const u8) !@This() {
     defer file.close(io);
 
     try file.writePositionalAll(io, &identity.seed, 0);
-    log(.identity, .warn, "New keys generated in {s}", .{filename});
+    log.warn("New keys generated in {s}", .{filename});
     return identity;
 }
 

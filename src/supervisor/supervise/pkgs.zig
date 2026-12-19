@@ -1,10 +1,10 @@
 const std = @import("std");
 
-const log = @import("../../domain/log.zig").log;
 const spawn = @import("../../domain/spawn.zig").spawn;
 const Task = @import("../../domain/Task.zig");
 const nix = @import("../../nix/nix.zig");
 const EventFd = @import("EventFd");
+const log = std.log.scoped(.supervisor_supervise);
 
 pub fn prepare(
     gpa: std.mem.Allocator,
@@ -17,14 +17,14 @@ pub fn prepare(
     if (pkg_list.len == 0)
         return false;
 
-    log(.supervisor_supervise, .info, "preparing {d} nix package(s)...", .{pkg_list.len});
+    log.info("preparing {d} nix package(s)...", .{pkg_list.len});
     var client: std.http.Client = .{
         .io = io,
         .allocator = gpa,
     };
     defer client.deinit();
 
-    const done_ev: EventFd = try .init(.{ .manual = .{} });
+    var done_ev: EventFd = try .init(.{ .manual = .{} });
     defer done_ev.deinit();
 
     var group: std.Io.Group = .init;
@@ -36,7 +36,7 @@ pub fn prepare(
         _ = try spawn(io, struct {
             fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), sem: *std.Io.Semaphore) !void {
                 defer ev.notify(1) catch {};
-                log(.supervisor_supervise, .debug, "installing nix package {s}", .{p});
+                log.debug("installing nix package {s}", .{p});
                 nix.installPackage(
                     g,
                     i,
@@ -62,7 +62,7 @@ pub fn prepare(
         if (ready.isReadable(1))
             while (sig_fd.readSignal()) |sig|
                 if (sig == .TERM) {
-                    log(.supervisor_supervise, .warn, "task killed while fetching nix packages", .{});
+                    log.warn("task killed while fetching nix packages", .{});
                     group.cancel(io);
                     try task.writeStatus(gpa, io, .killed);
                     return true;
@@ -76,7 +76,7 @@ pub fn prepare(
     return if (err_code != 0)
         @errorFromInt(err_code)
     else installed: {
-        log(.supervisor_supervise, .info, "all nix packages installed", .{});
+        log.info("all nix packages installed", .{});
         break :installed false;
     };
 }

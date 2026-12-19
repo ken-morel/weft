@@ -58,8 +58,9 @@ fn val(prefix: []const u8, line: []const u8) ?[]const u8 {
         return null;
     return std.mem.trim(u8, line[prefix.len..], " \r");
 }
-pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
+pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
     gpa.free(self.raw);
+    self.* = undefined;
 }
 
 pub fn fetch(gpa: std.mem.Allocator, client: *std.http.Client, hash: []const u8) !@This() {

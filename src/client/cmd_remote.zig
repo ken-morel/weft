@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const argz = @import("argz");
@@ -51,6 +50,7 @@ pub fn install(
     ssh_target: []const u8,
     extra_args: []const []const u8,
 ) !void {
+    const log = std.log.scoped(.remote_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -58,7 +58,7 @@ pub fn install(
     const target = try parseTargetLeaky(alloc, ssh_target);
     const exe_path = try std.process.executablePathAlloc(io, alloc);
 
-    log(.remote_install, .info, "uploading weft binary to {s}...", .{target.ssh_dest});
+    log.info("uploading weft binary to {s}...", .{target.ssh_dest});
     const scp_dst = try alloc.print("{s}:/tmp/weft", .{target.ssh_dest});
 
     const scp_argv: []const []const u8 = if (target.port) |p|
@@ -74,11 +74,11 @@ pub fn install(
     });
     const scp_term = try scp_child.wait(io);
     if (scp_term != .exited or scp_term.exited != 0) {
-        log(.remote_install, .err, "failed to copy binary to remote (exit code {any})", .{scp_term});
+        log.err("failed to copy binary to remote (exit code {any})", .{scp_term});
         return error.ScpFailed;
     }
 
-    log(.remote_install, .info, "installing weft daemon on {s}...", .{target.ssh_dest});
+    log.info("installing weft daemon on {s}...", .{target.ssh_dest});
     var install_argv: std.ArrayList([]const u8) = .empty;
     try install_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -92,16 +92,14 @@ pub fn install(
         .argv = install_argv.items,
     });
     if (setup_res.term != .exited or setup_res.term.exited != 0) {
-        log(
-            .remote_install,
-            .err,
+        log.err(
             "remote setup failed (exit {any}):\nstderr: {s}\nstdout: {s}",
             .{ setup_res.term, setup_res.stderr, setup_res.stdout },
         );
         return error.RemoteInstallFailed;
     }
 
-    log(.remote_install, .info, "running daemon install on {s}...", .{target.ssh_dest});
+    log.info("running daemon install on {s}...", .{target.ssh_dest});
     var daemon_argv: std.ArrayList([]const u8) = .empty;
     try daemon_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
@@ -118,16 +116,14 @@ pub fn install(
         .argv = daemon_argv.items,
     });
     if (daemon_res.term != .exited or daemon_res.term.exited != 0) {
-        log(
-            .remote_install,
-            .err,
+        log.err(
             "remote installation failed (exit {any}):\nstderr: {s}\nstdout: {s}",
             .{ daemon_res.term, daemon_res.stderr, daemon_res.stdout },
         );
         return error.RemoteInstallFailed;
     }
     if (daemon_res.stdout.len > 0)
-        log(.remote_install, .info, "daemon output:\n{s}", .{daemon_res.stdout});
+        log.info("daemon output:\n{s}", .{daemon_res.stdout});
 }
 
 const MonitorRow = struct {
@@ -207,8 +203,9 @@ fn connectStats(
     remote: Remote,
     from: std.Io.Timestamp,
 ) !Client.Connection {
+    const log = std.log.scoped(.monitor_connect);
     var conn = clients.connect(io, remote.address) catch |err| {
-        log(.monitor_connect, .err, "failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
+        log.err("failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
         return err;
     };
     errdefer conn.deinit();
@@ -229,6 +226,7 @@ pub fn monitor(
     max_samples: ?u32,
     raw: bool,
 ) !void {
+    const log = std.log.scoped(.monitor);
     var clients: *Client.Manager = try .create(gpa, inst.identity, inst.env);
     defer clients.destroy(io);
 
@@ -288,7 +286,7 @@ pub fn monitor(
             const stats = zoto.deserialize(frame_arena.allocator(), &parse_slice, Monitor.Stats, .{ .header = true, .hash = true }) catch |err| {
                 if (err == error.BufferTooSmall or err == error.EndOfStream)
                     break;
-                log(.monitor, .err, "failed to decode stats packet: {any}", .{err});
+                log.err("failed to decode stats packet: {any}", .{err});
                 return err;
             };
 

@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const domain = @import("../../domain/domain.zig");
-const log = @import("../../domain/log.zig").log;
 const paths = @import("../../domain/paths.zig");
 const proto = @import("../../domain/proto.zig");
 const Task = @import("../../domain/Task.zig");
@@ -18,6 +17,7 @@ const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
 
 pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.has.Res) {
+    const log = std.log.scoped(.handle_artifact_has);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -34,7 +34,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
     };
     if (!perms.has(.artifact_pull) and !perms.has(.artifact_push))
         return error.Unauthorized;
-    log(.handle_artifact_has, .debug, "has {s}/{s}/{d}?", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.debug("has {s}/{s}/{d}?", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     return if (std.Io.Dir.cwd().access(
         io,
@@ -49,6 +49,7 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
 }
 
 pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.pull.Res) {
+    const log = std.log.scoped(.handle_artifact_pull);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -64,7 +65,7 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     if (!can_pull)
         return error.Unauthorized;
 
-    log(.handle_artifact_pull, .debug, "pulling artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.debug("pulling artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     const artifact_path = try alloc.print(paths.artifact, req.id.wpd());
     try std.Io.Dir.cwd().access(
@@ -77,6 +78,7 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
 }
 
 pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.push.Res) {
+    const log = std.log.scoped(.handle_artifact_push);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -95,7 +97,7 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     if (!try (Workspace{ .name = req.id.workspace }).exists(gpa, daemon.io) and !perms.has(.create))
         return error.Unauthorized;
 
-    log(.handle_artifact_push, .info, "pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.info("pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     const artifact_path = try alloc.print(paths.artifact, req.id.wpd());
     var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), artifact_path);

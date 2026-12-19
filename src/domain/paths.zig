@@ -1,6 +1,5 @@
 const std = @import("std");
-
-const log = @import("log.zig").log;
+const log = std.log.scoped(.paths);
 
 pub const weft_lib = "/var/lib/weft/";
 pub const weft_config = "/etc/weft/";
@@ -133,7 +132,7 @@ pub fn ensureDirs(io: std.Io) !void {
     inline for (sys_paths) |p|
         std.Io.Dir.cwd().createDirPath(io, p) catch |err|
             if (err == error.NotDir)
-                log(.paths, .warn, "Not a directory: {s}", .{p})
+                log.warn("Not a directory: {s}", .{p})
             else
                 return err;
 }

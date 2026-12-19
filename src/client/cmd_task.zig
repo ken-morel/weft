@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
@@ -33,6 +32,7 @@ pub fn resolveTargetLeaky(
     deployment_spec: ?[]const u8,
     workspace_override: ?[]const u8,
 ) !ResolvedTarget {
+    const log = std.log.scoped(.task);
     if (project) |proj| {
         const parsed_dep: ?Deployment.Id = if (deployment_spec) |d|
             if (d.len == 8)
@@ -76,7 +76,7 @@ pub fn resolveTargetLeaky(
                     for (remotes) |rem|
                         if (std.mem.eql(u8, rem.name, remote_name))
                             break :remote rem;
-                    log(.task, .err, "remote '{s}' not found", .{remote_name});
+                    log.err("remote '{s}' not found", .{remote_name});
                     return error.RemoteNotFound;
                 }
                 break :remote .{
@@ -110,7 +110,7 @@ pub fn resolveTargetLeaky(
                     for (remotes) |rem|
                         if (std.mem.eql(u8, rem.name, remote_name))
                             break :remote rem;
-                    log(.task, .err, "remote '{s}' not found", .{remote_name});
+                    log.err("remote '{s}' not found", .{remote_name});
                     return error.RemoteNotFound;
                 }
                 break :remote .{
@@ -136,11 +136,11 @@ pub fn resolveTargetLeaky(
     }
 
     const workspace = workspace_override orelse {
-        log(.task, .err, "not in a weft project; pass --workspace", .{});
+        log.err("not in a weft project; pass --workspace", .{});
         return error.MissingWorkspace;
     };
     const dep_str = deployment_spec orelse {
-        log(.task, .err, "not in a weft project; pass --deployment", .{});
+        log.err("not in a weft project; pass --deployment", .{});
         return error.MissingDeployment;
     };
     const dep_id = try Deployment.Id.parse(dep_str);
@@ -152,7 +152,7 @@ pub fn resolveTargetLeaky(
             for (remotes) |rem|
                 if (std.mem.eql(u8, rem.name, remote_name))
                     break :remote rem;
-            log(.task, .err, "remote '{s}' not found", .{remote_name});
+            log.err("remote '{s}' not found", .{remote_name});
             return error.RemoteNotFound;
         }
         break :remote .{
@@ -184,6 +184,7 @@ pub fn spawn(
     follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
+    const log = std.log.scoped(.spawn);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -192,12 +193,12 @@ pub fn spawn(
 
     const dep_id = if (deployment_spec) |dep_str|
         project.findDeploymentId(io, dep_str) catch |err| {
-            log(.spawn, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
+            log.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
         try project.latestDeploymentId(io) orelse {
-            log(.spawn, .err, "no deployments found in weft/do", .{});
+            log.err("no deployments found in weft/do", .{});
             return error.NoDeployments;
         };
 
@@ -263,6 +264,7 @@ pub fn monitor(
     raw: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
+    const log = std.log.scoped(.task_monitor);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -273,7 +275,7 @@ pub fn monitor(
     defer clients.destroy(io);
 
     var conn = clients.connect(io, target.remote.address) catch |err| {
-        log(.task_monitor, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
+        log.err("connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
         return err;
     };
     defer conn.deinit();
@@ -487,6 +489,7 @@ pub fn kill(
     workspace_override: ?[]const u8,
     env: ?*std.process.Environ.Map,
 ) !void {
+    const log = std.log.scoped(.kill);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -497,7 +500,7 @@ pub fn kill(
     defer clients.destroy(io);
 
     var conn = clients.connect(io, target.remote.address) catch |err| {
-        log(.kill, .err, "could not reach remote '{s}': {any}", .{ target.remote.name, err });
+        log.err("could not reach remote '{s}': {any}", .{ target.remote.name, err });
         return err;
     };
     defer conn.deinit();
@@ -511,7 +514,7 @@ pub fn kill(
     });
 
     const res = conn.recvObject(alloc, proto.R(proto.task.kill.Res)) catch |err| {
-        log(.kill, .err, "remote failed to kill task: {any}", .{err});
+        log.err("remote failed to kill task: {any}", .{err});
         return err;
     };
     _ = try res;
@@ -528,6 +531,7 @@ pub fn logs(
     from: u64,
     env: ?*std.process.Environ.Map,
 ) !void {
+    const log = std.log.scoped(.follow);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -541,7 +545,7 @@ pub fn logs(
     defer clients.destroy(io);
 
     var conn = clients.connect(io, target.remote.address) catch |e| {
-        log(.follow, .err, "connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
+        log.err("connection to remote '{s}' failed: {any}", .{ target.remote.name, e });
         return e;
     };
     defer conn.deinit();
@@ -570,12 +574,12 @@ pub fn logs(
         });
 
         const res = conn.recvObject(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
-            log(.follow, .err, "failed to receive poll reply: {any}", .{e});
+            log.err("failed to receive poll reply: {any}", .{e});
             return e;
         };
 
         const data = res catch |e| {
-            log(.follow, .err, "poll error from remote: {any}", .{e});
+            log.err("poll error from remote: {any}", .{e});
             return e;
         };
 
@@ -611,7 +615,7 @@ pub fn logs(
             try alloc.print("#.killed {s}", .{target.key}),
         ),
         .running, .serving, .preparing => {
-            log(.follow, .err, "Task still running", .{});
+            log.err("Task still running", .{});
             return error.TaskStillRunning;
         },
         .frozen => try stdout.writeStreamingAll(

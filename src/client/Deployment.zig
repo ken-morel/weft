@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const domain = @import("../domain/domain.zig");
-const log = @import("../domain/log.zig").log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
@@ -115,6 +114,7 @@ pub fn nextTarget(self: @This()) ?Step {
 }
 
 pub fn nextStep(self: @This(), term: *Term) !?Step {
+    const log = std.log.scoped(.nextStep);
     var prev_done = true;
     return target: for (self.targets) |*target| {
         if (target.barrier and !prev_done)
@@ -128,11 +128,11 @@ pub fn nextStep(self: @This(), term: *Term) !?Step {
             .needs => |n| blk: {
                 const needed = self.config.getPipeline(n) orelse return error.InvalidPipeline;
                 const r = self.config.findRemote(target.remote) orelse {
-                    log(.nextStep, .err, "remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
+                    log.err("remote '{s}' not found for pipeline '{s}'", .{ target.remote, n });
                     return error.InvalidRemote;
                 };
                 if (!needed.matchesRemote(r)) {
-                    log(.nextStep, .err, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
+                    log.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ n, target.remote });
                     return error.InvalidRemote;
                 }
 
@@ -167,6 +167,7 @@ pub const StepStatus = union(enum) {
 const resolve_pipeline_max_depth: u16 = 100;
 
 pub fn resolveStep(self: @This(), term: *Term, pipeline_name: []const u8, depth: u16) !StepStatus {
+    const log = std.log.scoped(.pipeline_resolve);
     if (depth >= resolve_pipeline_max_depth)
         return error.CyclicPipeline;
     const pipeline = self.config.getPipeline(pipeline_name) orelse return error.InvalidPipeline;
@@ -189,7 +190,7 @@ pub fn resolveStep(self: @This(), term: *Term, pipeline_name: []const u8, depth:
         if (Weft.isSourceArtifact(in))
             continue :input;
         const producer = self.config.getProducer(in) orelse {
-            log(.pipeline_resolve, .err, "Pipeline {s} has input {s} not provided by any other pipeline", .{ pipeline_name, in });
+            log.err("Pipeline {s} has input {s} not provided by any other pipeline", .{ pipeline_name, in });
 
             return error.InvalidInput;
         };

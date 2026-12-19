@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const Weft = @import("../domain/Weft.zig");
 const ClientInstall = @import("ClientInstall.zig");
 const Project = @import("Project.zig");
@@ -76,6 +75,7 @@ pub fn resolveSingleRemoteLeaky(
     inst: ?ClientInstall,
     project: ?Project,
 ) !@This() {
+    const log = std.log.scoped(.resolve_remote);
     const raw_addr = if (r.address) |addr|
         addr
     else if (inst) |i|
@@ -97,7 +97,7 @@ pub fn resolveSingleRemoteLeaky(
             .groups = r.groups,
         };
     } else {
-        log(.resolve_remote, .err, "remote '{s}' has no specified address", .{r.name});
+        log.err("remote '{s}' has no specified address", .{r.name});
         return error.InvalidRemote;
     }
 }
@@ -127,11 +127,11 @@ pub const Address = union(enum) {
     }
 
     pub fn resolveLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, addr_str: []const u8, inst: ?ClientInstall, proj: ?Project) !@This() {
-        log(.remote_address_resolve, .trace, "resolving remote address '{s}'", .{addr_str});
+        const log = std.log.scoped(.remote_address_resolve);
         if (addr_str.len > 0 and (addr_str[0] == '!' or addr_str[0] == '~')) {
             const cmd = try parseCmd(gpa, addr_str[1..]);
             if (cmd.len == 0) {
-                log(.remote_address_resolve, .err, "empty command in remote address '{s}'", .{addr_str});
+                log.err("empty command in remote address '{s}'", .{addr_str});
                 return error.EmptyCommand;
             }
             cmd[0] = script: {
@@ -146,10 +146,9 @@ pub const Address = union(enum) {
                         break :script try ara.dupe(u8, path);
                     };
 
-                log(.remote_address_resolve, .err, "Could not resolve location of script '{s}' from remote address", .{cmd[0]});
+                log.err("Could not resolve location of script '{s}' from remote address", .{cmd[0]});
                 return error.ScriptNotFound;
             };
-            log(.remote_address_resolve, .trace, "resolved {s} script '{s}'", .{ if (addr_str[0] == '!') "stdio" else "provider", cmd[0] });
             return if (addr_str[0] == '!')
                 .{ .stdio = cmd }
             else
@@ -164,7 +163,6 @@ pub const Address = union(enum) {
                 host,
                 port,
             ) catch blk: {
-                log(.remote_address_resolve, .trace, "looking up hostname '{s}:{d}'", .{ host, port });
                 var results: [16]std.Io.net.HostName.LookupResult = undefined;
                 var queue: std.Io.Queue(std.Io.net.HostName.LookupResult) = .init(&results);
                 const host_name: std.Io.net.HostName = try .init(host);
@@ -173,7 +171,6 @@ pub const Address = union(enum) {
                 break :blk result: while (queue.getOne(io)) |result|
                     switch (result) {
                         .address => |addr| {
-                            log(.remote_address_resolve, .trace, "resolved '{s}:{d}' to {any}", .{ host, port, addr });
                             break :result addr;
                         },
                         .canonical_name => {},
@@ -193,8 +190,8 @@ pub const Address = union(enum) {
             .provided => |cmd| return .{ .provided = try dupeCmd(gpa, cmd) },
         }
     }
-    pub fn deinit(self: @This(), gpa: std.mem.Allocator) void {
-        switch (self) {
+    pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+        switch (self.*) {
             .stdio, .provided => |cmd| {
                 for (cmd) |c|
                     gpa.free(c);
@@ -202,6 +199,7 @@ pub const Address = union(enum) {
             },
             .ip => {},
         }
+        self.* = undefined;
     }
     pub fn dupeCmd(gpa: std.mem.Allocator, cmd: []const []const u8) ![]const []const u8 {
         var list: std.ArrayList([]const u8) = try .initCapacity(gpa, cmd.len);

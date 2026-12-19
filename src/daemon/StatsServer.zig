@@ -1,11 +1,11 @@
 const std = @import("std");
 
-const log = @import("../domain/log.zig").log;
 const Monitor = @import("Monitor.zig");
 const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const ClientManager = @import("ClientManager.zig");
+const log = std.log.scoped(.stats_server);
 
 const StatsServer = @This();
 pub const history_capacity: usize = 1000;
@@ -70,6 +70,7 @@ pub fn deinit(self: *@This()) void {
             stat.free(self.gpa);
     }
     self.gpa.free(self.stats_history);
+    self.* = undefined;
 }
 
 pub fn setLimits(self: *@This(), max_warps: u16, max_zockets: u16) void {
@@ -103,7 +104,7 @@ pub fn serveListener(
     key: Crypt.Key,
     timestamp: std.Io.Timestamp,
 ) !void {
-    log(.stats_server, .info, "new listener connected, catchup from timestamp {d}", .{timestamp.nanoseconds});
+    log.info("new listener connected, catchup from timestamp {d}", .{timestamp.nanoseconds});
 
     const send_buffer = try self.gpa.alloc(u8, Connection.max_packet_size);
     defer self.gpa.free(send_buffer);
@@ -119,7 +120,7 @@ pub fn serveListener(
             break :authorized client.daemon.has(.monitor);
         };
         if (!authorized) {
-            log(.stats_server, .info, "listener lost monitor permission, disconnecting", .{});
+            log.info("listener lost monitor permission, disconnecting", .{});
             return;
         }
 
@@ -154,12 +155,12 @@ pub fn serveListener(
                     self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
                     try self.appendSerialized(send_buffer, &pending, stats);
                     last_ns = stats.time.nanoseconds;
-                } else |err| log(.stats_server, .err, "initial fetch error: {any}", .{err});
+                } else |err| log.err("initial fetch error: {any}", .{err});
             }
         }
 
         if (first_pass) {
-            log(.stats_server, .info, "sent {d} catchup samples to listener", .{pending.items.len});
+            log.info("sent {d} catchup samples to listener", .{pending.items.len});
             first_pass = false;
         }
 
@@ -167,7 +168,7 @@ pub fn serveListener(
             conn.send(
                 pkt,
             ) catch |err| {
-                log(.stats_server, .info, "listener disconnected ({any}), stopping", .{err});
+                log.info("listener disconnected ({any}), stopping", .{err});
                 return;
             };
 
@@ -182,7 +183,7 @@ pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
             if (err == error.Canceled)
                 return error.Canceled
             else {
-                log(.stats_server, .err, "run error: {any}", .{err});
+                log.err("run error: {any}", .{err});
                 if (@errorReturnTrace()) |trace|
                     std.debug.dumpErrorReturnTrace(trace);
             }
@@ -191,11 +192,11 @@ pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
 }
 
 fn _run(self: *@This()) !void {
-    log(.stats_server, .info, "started background sampling loop", .{});
+    log.info("started background sampling loop", .{});
 
     while (true) {
         const stats = self.monitor.fetch(self.gpa, self.io, self.daemonStats()) catch |err| {
-            log(.stats_server, .err, "fetch error: {any}", .{err});
+            log.err("fetch error: {any}", .{err});
             try std.Io.sleep(self.io, .fromSeconds(2), .awake);
             continue;
         };

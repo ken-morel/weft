@@ -2,7 +2,6 @@ const UUIDv7 = @import("UUIDv7");
 const Task = @import("../domain/Task.zig");
 const std = @import("std");
 const paths = @import("../domain/paths.zig");
-const log = @import("../domain/log.zig").log;
 
 uuid: UUIDv7,
 
@@ -39,14 +38,16 @@ pub inline fn binary(self: @This(), gpa: std.mem.Allocator) ![:0]const u8 {
 }
 
 pub inline fn lock(io: std.Io) !std.Io.File {
-    log(.world, .info, "aquiring lock on {s}", .{paths.weft_world_lock});
+    const log = std.log.scoped(.world);
+    log.info("aquiring lock on {s}", .{paths.weft_world_lock});
     return try std.Io.Dir.cwd().createFile(io, paths.weft_world_lock, .{ .lock = .exclusive });
 }
 
 pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
+    const log = std.log.scoped(.world_cleanup);
     var worlds = try iterate(io);
     defer worlds.deinit(io);
-    log(.world_cleanup, .info, "Running world gc", .{});
+    log.info("Running world gc", .{});
     while (try worlds.next(io)) |world| { //PERF: O(n^2)
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
@@ -57,15 +58,16 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         } else {
             const path = try world.binary(gpa);
             defer gpa.free(path);
-            log(.world_cleanup, .info, "GC collecting world {s}", .{path});
+            log.info("GC collecting world {s}", .{path});
             std.Io.Dir.cwd().deleteFile(io, path) catch |err| {
-                log(.world_cleanup, .err, "Could not drop world {s}: {any}", .{ path, err });
+                log.err("Could not drop world {s}: {any}", .{ path, err });
             };
         }
     }
-    log(.world_cleanup, .info, "GC done", .{});
+    log.info("GC done", .{});
 }
 pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
+    const log = std.log.scoped(.world_snapshot);
     const world_id: UUIDv7 = try .now(io);
     const cwd: std.Io.Dir = .cwd();
 
@@ -75,7 +77,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
     const bin = try gpa.print(paths.weft_world_exe, .{&world_id.toString()});
     defer gpa.free(bin);
 
-    log(.world_snapshot, .info, "Snapshoting current executable {s} into world {s}", .{ exe_path, bin });
+    log.info("Snapshoting current executable {s} into world {s}", .{ exe_path, bin });
 
     cwd.hardLink(
         exe_path,
@@ -84,7 +86,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
         io,
         .{ .follow_symlinks = true },
     ) catch |err| {
-        log(.world_snapshot, .warn, "Could not hard link {s} to {s}({any}). Falling back to a copy...", .{ exe_path, bin, err });
+        log.warn("Could not hard link {s} to {s}({any}). Falling back to a copy...", .{ exe_path, bin, err });
         try cwd.copyFile(
             exe_path,
             .cwd(),
@@ -114,8 +116,9 @@ pub const Iterator = struct {
         else
             null;
     }
-    pub fn deinit(self: @This(), io: std.Io) void {
+    pub fn deinit(self: *@This(), io: std.Io) void {
         self.dir.close(io);
+        self.* = undefined;
     }
 };
 pub fn iterate(io: std.Io) !Iterator {

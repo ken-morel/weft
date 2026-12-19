@@ -4,7 +4,6 @@ const ClientInstall = @import("client/ClientInstall.zig");
 const Deployment = @import("client/Deployment.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
 const domain = @import("domain/domain.zig");
-const log = @import("domain/log.zig").log;
 const proto = @import("domain/proto.zig");
 const Task = @import("domain/Task.zig");
 const Weft = @import("domain/Weft.zig");
@@ -296,9 +295,10 @@ pub fn encodeStream(
     type_override: ?[]const u8,
     header_override: ?bool,
 ) !void {
+    const log = std.log.scoped(.zoto_encode);
     const fixed_type: ?[]const u8 = if (type_override) |name|
         resolveTypeName(name) orelse {
-            log(.zoto_encode, .err, "unknown zoto type '{s}'", .{name});
+            log.err("unknown zoto type '{s}'", .{name});
             return error.UnknownType;
         }
     else
@@ -344,7 +344,7 @@ pub fn encodeStream(
             if (fixed_type == null) {
                 if (meta.type_name) |name| {
                     active_type = resolveTypeName(name) orelse {
-                        log(.zoto_encode, .err, "unknown zoto type '{s}'", .{name});
+                        log.err("unknown zoto type '{s}'", .{name});
                         return error.UnknownType;
                     };
                 }
@@ -355,7 +355,7 @@ pub fn encodeStream(
             }
 
             const type_name = active_type orelse {
-                log(.zoto_encode, .err, "missing zoto type; add '// zoto: <type>' header or pass --type", .{});
+                log.err("missing zoto type; add '// zoto: <type>' header or pass --type", .{});
                 return error.MissingType;
             };
             const has_header = active_header orelse true;
@@ -482,6 +482,7 @@ pub fn runEdit(
     file: []const u8,
     env: *std.process.Environ.Map,
 ) !void {
+    const log = std.log.scoped(.zoto_edit);
     const is_stdio = std.mem.eql(u8, file, "-");
 
     var zoton_buf: std.Io.Writer.Allocating = .init(gpa);
@@ -527,11 +528,11 @@ pub fn runEdit(
         const term = try child.wait(io);
         switch (term) {
             .exited => |code| if (code != 0) {
-                log(.zoto_edit, .err, "editor exited with code {d}", .{code});
+                log.err("editor exited with code {d}", .{code});
                 return error.EditorFailed;
             },
             else => {
-                log(.zoto_edit, .err, "editor terminated abnormally", .{});
+                log.err("editor terminated abnormally", .{});
                 return error.EditorFailed;
             },
         }
@@ -550,7 +551,7 @@ pub fn runEdit(
             null,
             null,
         ) catch |err| {
-            log(.zoto_edit, .err, "failed to encode edited ZOTON: {any}", .{err});
+            log.err("failed to encode edited ZOTON: {any}", .{err});
             if (promptReopen(io))
                 continue
             else

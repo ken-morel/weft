@@ -1,6 +1,5 @@
 const std = @import("std");
 const domain = @import("../domain/domain.zig");
-const log = @import("../domain/log.zig").log;
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
@@ -42,14 +41,16 @@ pub fn deinit(self: *@This()) void {
     self.stats_server.deinit();
     self.config_arena.deinit();
     self.clients.deinit(self.io);
+    self.* = undefined;
 }
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: World) !@This() {
+    const log = std.log.scoped(.daemon);
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer config_arena.deinit();
     const config = try DaemonInstall.readConfig(config_arena.allocator(), io);
 
-    log(.daemon, .info, "{any}", .{config});
+    log.info("{any}", .{config});
 
     var server = try Server.init(
         io,
@@ -82,6 +83,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
 }
 
 pub fn reload(self: *@This()) !void {
+    const log = std.log.scoped(.daemon);
     var new_config_arena: std.heap.ArenaAllocator = .init(self.gpa);
     errdefer new_config_arena.deinit();
 
@@ -93,13 +95,14 @@ pub fn reload(self: *@This()) !void {
     self.config = new_config;
     self.stats_server.setLimits(new_config.scale.max_clients, new_config.scale.max_workers);
 
-    log(.daemon, .info, "reloaded config: {any}", .{self.config});
+    log.info("reloaded config: {any}", .{self.config});
 
     try self.clients.reload(self.io, self.gpa);
 }
 
 pub fn runClientServer(self: *@This()) !void {
-    log(.client_server, .info, "listening on TCP :{d}", .{self.config.port});
+    const log = std.log.scoped(.client_server);
+    log.info("listening on TCP :{d}", .{self.config.port});
 
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
@@ -114,7 +117,7 @@ pub fn runClientServer(self: *@This()) !void {
             break :req self.server.accept(self.io) catch |err| {
                 if (err == error.Canceled)
                     return;
-                log(.client_server, .err, "accept error: {any}", .{err});
+                log.err("accept error: {any}", .{err});
                 try std.Io.sleep(self.io, .fromMilliseconds(100), .awake);
                 continue :req;
             };
@@ -124,6 +127,7 @@ pub fn runClientServer(self: *@This()) !void {
 }
 
 pub fn runSystemServer(self: *@This()) !void {
+    const log = std.log.scoped(.system_server);
     while (true) {
         self._runSystemServer() catch |err| {
             if (err == error.Canceled)
@@ -131,12 +135,13 @@ pub fn runSystemServer(self: *@This()) !void {
             else {
                 if (@errorReturnTrace()) |trace|
                     std.debug.dumpErrorReturnTrace(trace);
-                log(.system_server, .err, "system server recoverable error: {any}", .{err});
+                log.err("system server recoverable error: {any}", .{err});
             }
         };
     }
 }
 pub fn _runSystemServer(self: *@This()) !void {
+    const log = std.log.scoped(.system_server);
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
 
@@ -161,7 +166,7 @@ pub fn _runSystemServer(self: *@This()) !void {
         done,
         invalid_request: []const u8,
     };
-    log(.system_server, .info, "listening on socket {s}", .{paths.weft_socket});
+    log.info("listening on socket {s}", .{paths.weft_socket});
     var req_arena: std.heap.ArenaAllocator = .init(self.gpa);
     defer req_arena.deinit();
     run: switch (@as(Run, .accept)) {
@@ -182,17 +187,17 @@ pub fn _runSystemServer(self: *@This()) !void {
                 proto.DaemonMsg,
                 .{ .header = true },
             );
-            log(.system_server, .info, "received command: {any}", .{cmd});
+            log.info("received command: {any}", .{cmd});
             switch (cmd) {
                 .reload => {
                     self.reload() catch |err|
-                        log(.system_server, .err, "failed to reload keys: {any}", .{err});
+                        log.err("failed to reload keys: {any}", .{err});
                     continue :run .done;
                 },
             }
         },
         .invalid_request => |msg| {
-            log(.system_server, .err, "invalid request: {s}", .{msg});
+            log.err("invalid request: {s}", .{msg});
             conn.close(self.io);
         },
         .done => {
@@ -204,11 +209,13 @@ pub fn _runSystemServer(self: *@This()) !void {
 }
 
 fn handleSignal(sig: std.posix.SIG) callconv(.c) void {
-    log(.handleSignal, .info, "received {s}, shutting down", .{@tagName(sig)});
+    const log = std.log.scoped(.handleSignal);
+    log.info("received {s}, shutting down", .{@tagName(sig)});
     std.process.exit(0);
 }
 
 fn recoverActiveTasks(self: *@This()) !void {
+    const log = std.log.scoped(.respawn_active);
     var tasks = Task.iterate(self.io) catch |err|
         if (err == error.FileNotFound) return else return err;
     defer tasks.deinit(self.io);
@@ -223,14 +230,14 @@ fn recoverActiveTasks(self: *@This()) !void {
         const id = try alloc.print("{s}/{s}/{d}", task.id.wpd());
 
         const status = task.readStatus(self.gpa, self.io) catch |err| {
-            log(.respawn_active, .warn, "removing dead active task '{s}' (status unreadable: {any})", .{ id, err });
+            log.warn("removing dead active task '{s}' (status unreadable: {any})", .{ id, err });
             task.deleteActiveLink(self.gpa, self.io);
             continue;
         };
 
         switch (status) {
             .done, .skipped, .failed, .killed, .not_found => {
-                log(.respawn_active, .info, "removing dead active symlink '{s}' (status: {s})", .{ id, @tagName(status) });
+                log.info("removing dead active symlink '{s}' (status: {s})", .{ id, @tagName(status) });
                 task.deleteActiveLink(self.gpa, self.io);
             },
             .preparing, .running, .serving, .harvesting, .frozen => {
@@ -239,18 +246,18 @@ fn recoverActiveTasks(self: *@This()) !void {
                     continue;
 
                 const spec = task.readSpec(self.gpa, alloc, self.io) catch |err| {
-                    log(.respawn_active, .warn, "task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ id, err });
+                    log.warn("task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ id, err });
                     task.writeStatus(self.gpa, self.io, .killed) catch {};
                     task.deleteActiveLink(self.gpa, self.io);
                     continue;
                 };
                 const world = task.readWorld(self.gpa, self.io) catch |err| {
-                    log(.respawn_active, .warn, "couldn't read world of task {s}: {any}", .{ id, err });
+                    log.warn("couldn't read world of task {s}: {any}", .{ id, err });
                     continue;
                 };
 
                 if (spec.restartable) {
-                    log(.respawn_active, .info, "respawning inactive restartable task {s}", .{id});
+                    log.info("respawning inactive restartable task {s}", .{id});
                     supervisor.spawnSupervisor(
                         self.gpa,
                         self.io,
@@ -259,9 +266,9 @@ fn recoverActiveTasks(self: *@This()) !void {
                         self.config.scale.max_nix_downloads,
                         .{ .uuid = world },
                     ) catch |err|
-                        log(.respawn_active, .err, "failed to respawn task {s}: {any}", .{ id, err });
+                        log.err("failed to respawn task {s}: {any}", .{ id, err });
                 } else {
-                    log(.respawn_active, .info, "task {s} is inactive and not restartable; marking killed and removing symlink", .{id});
+                    log.info("task {s} is inactive and not restartable; marking killed and removing symlink", .{id});
                     task.writeStatus(self.gpa, self.io, .killed) catch {};
                     task.deleteActiveLink(self.gpa, self.io);
                 }
@@ -288,7 +295,8 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
         const path = try world.binary(gpa);
         defer gpa.free(path);
 
-        log(.daemon_start, .info, "Spawning `{s} daemon run`", .{path});
+        const log = std.log.scoped(.daemon_start);
+        log.info("Spawning `{s} daemon run`", .{path});
 
         const argv = [_:null]?[*:0]const u8{ path, "daemon", "run" };
         const envp = [_:null]?[*:0]const u8{};
@@ -297,13 +305,14 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
 
         const errno = std.os.linux.errno(rc);
         if (errno != .SUCCESS) {
-            log(.start_daemon, .err, "execve failed with errno: {any}", .{errno});
+            log.err("execve failed with errno: {any}", .{errno});
             return error.DaemonSpawnFailed;
         }
     }
 }
 
 pub fn run(self: *@This()) !void {
+    const log = std.log.scoped(.daemon);
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 10);
     const cwd: std.Io.Dir = .cwd();
     const pid = std.os.linux.getpid();
@@ -314,7 +323,7 @@ pub fn run(self: *@This()) !void {
     defer std.Io.Dir.cwd().deleteFile(self.io, paths.weft_pid) catch {};
 
     DaemonInstall.setupBin(self.gpa, self.io) catch |err|
-        log(.daemon, .warn, "could not setup bin dir: {any}", .{err});
+        log.warn("could not setup bin dir: {any}", .{err});
 
     if (self.config.isolate.cgroups) init_cgroup: {
         var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
@@ -324,7 +333,7 @@ pub fn run(self: *@This()) !void {
         var weft_cg = CGroup2.init(self.gpa, "weft") catch break :init_cgroup;
         defer weft_cg.deinit(self.gpa);
         weft_cg.create(self.io) catch |err|
-            log(.daemon, .warn, "could not create /sys/fs/cgroup/weft: {any}", .{err});
+            log.warn("could not create /sys/fs/cgroup/weft: {any}", .{err});
         for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
             try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
     }
@@ -336,13 +345,14 @@ pub fn run(self: *@This()) !void {
     _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
     _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
 
-    log(.daemon, .info, "starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
-    defer log(.daemon, .info, "stopped", .{});
+    log.info("starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
+    defer log.info("stopped", .{});
 
     try group.await(self.io);
 }
 
 pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {
+    const log = std.log.scoped(.client_server);
     var hello: Crypt.ClientHello = undefined;
     try reader.readSliceAll(std.mem.asBytes(&hello));
     if (!std.mem.eql(u8, &hello.magic, &Crypt.magick))
@@ -353,7 +363,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     if (try self.clients.lock(self.io, .{ .key = client_key }, true)) |_| {
         self.clients.release(self.io);
     } else {
-        log(.client_server, .warn, "rejecting client: key not authorized", .{});
+        log.warn("rejecting client: key not authorized", .{});
         var reject_msg: Crypt.ServerChallenge = .{
             .status = .unauthorized,
             .challenge = undefined,

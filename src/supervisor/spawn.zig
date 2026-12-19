@@ -1,6 +1,5 @@
 const std = @import("std");
-
-const log = @import("../domain/log.zig").log;
+const log = std.log.scoped(.supervisor_spawn);
 
 pub fn doSpawn(
     gpa: std.mem.Allocator,
@@ -12,7 +11,7 @@ pub fn doSpawn(
 ) !void {
     _ = std.os.linux.syscall3(.setpriority, 0, 0, 0);
     _ = io;
-    log(.supervisor_spawn, .debug, "spawning {s}", .{entry});
+    log.debug("spawning {s}", .{entry});
 
     if (cgroup_fd) |fd| {
         const self_pid = "0\n";
@@ -24,7 +23,7 @@ pub fn doSpawn(
                 continue;
             if (err != .SUCCESS) {
                 _ = std.os.linux.close(fd);
-                log(.supervisor_spawn, .err, "failed to attach to cgroup: {s}", .{@tagName(err)});
+                log.err("failed to attach to cgroup: {s}", .{@tagName(err)});
                 return error.CGroupAttachFailed;
             }
             written += rc;
@@ -33,14 +32,14 @@ pub fn doSpawn(
 
         if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWCGROUP)) != .SUCCESS)
             return error.UnshareCgroupFailed;
-        log(.supervisor_spawn, .debug, "attached to cgroup and unshared cgroup namespace", .{});
+        log.debug("attached to cgroup and unshared cgroup namespace", .{});
     }
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    log(.supervisor_spawn, .debug, "dropping privileges to uid {d}", .{uid});
+    log.debug("dropping privileges to uid {d}", .{uid});
     if (std.os.linux.errno(std.os.linux.syscall2(.setgroups, 0, 0)) != .SUCCESS)
         return error.SetGroupsFailed;
     if (std.os.linux.errno(std.os.linux.setresgid(uid, uid, uid)) != .SUCCESS)
@@ -58,6 +57,6 @@ pub fn doSpawn(
     const exec_rc = std.os.linux.execve(entry_z, &.{ entry_z, null }, envp.ptr);
     const errno = std.os.linux.errno(exec_rc);
 
-    log(.supervisor_spawn, .err, "Could not execute child entry: {any}", .{errno});
+    log.err("Could not execute child entry: {any}", .{errno});
     return error.ExecFailed;
 }

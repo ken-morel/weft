@@ -112,9 +112,10 @@ pub fn init(init_opts: Opts) !@This() {
     };
 }
 
-pub fn deinit(self: @This()) void {
+pub fn deinit(self: *@This()) void {
     if (self.owned)
         _ = std.os.linux.close(self.fd);
+    self.* = undefined;
 }
 
 pub fn notify(self: @This(), count: u64) !void {

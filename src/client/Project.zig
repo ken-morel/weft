@@ -1,11 +1,11 @@
 const std = @import("std");
 
 const DotEnv = @import("../domain/DotEnv.zig");
-const log = @import("../domain/log.zig").log;
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
 const Deployment = @import("Deployment.zig");
+const log = std.log.scoped(.resolve_deployment);
 
 dir: std.Io.Dir,
 env: DotEnv,
@@ -20,12 +20,12 @@ pub fn openLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
 pub fn resolveDeploymentId(self: @This(), io: std.Io, spec: ?[]const u8) !Deployment.Id {
     return if (spec) |dep_str|
         self.findDeploymentId(io, dep_str) catch |err| {
-            log(.resolve_deployment, .err, "deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
+            log.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
     else
         try self.latestDeploymentId(io) orelse {
-            log(.resolve_deployment, .err, "no deployments found", .{});
+            log.err("no deployments found", .{});
             return error.NoDeployments;
         };
 }

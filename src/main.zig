@@ -24,7 +24,6 @@ const clinternal = @import("daemon/clinternal.zig");
 const ClientManager = @import("daemon/ClientManager.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
-const log = @import("domain/log.zig").log;
 pub const Task = @import("domain/Task.zig");
 pub const Term = @import("domain/Term.zig");
 pub const Weft = @import("domain/Weft.zig");
@@ -32,6 +31,7 @@ const nix = @import("nix/nix.zig");
 const supervisor = @import("supervisor/supervisor.zig");
 const argz = @import("argz");
 const sizes = @import("sizes");
+const log = std.log.scoped(.default);
 pub const Identity = @import("wire/Identity.zig");
 
 const include_daemon = builtin.target.os.tag == .linux;
@@ -48,6 +48,8 @@ const version_desc = std.fmt.comptimePrint(
 );
 pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
+    .log_level = .debug,
+    .logFn = @import("domain/log.zig").logFn,
     .http_enable_ssl_key_log_file = false,
 };
 const Argz = union(enum) {
@@ -614,7 +616,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     }
 
     const parsed = argz.parse(Argz, alloc, io, args[1..]) catch |err| {
-        log(.default, .err, "failed to parse arguments: {any}; run `weft help` for help", .{err});
+        log.err("failed to parse arguments: {any}; run `weft help` for help", .{err});
         return err;
     };
 
@@ -734,12 +736,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
             const resume_id = if (cmd.deployment) |dep_arg|
                 project.findDeploymentId(io, dep_arg) catch {
-                    log(.default, .err, "deployment '{s}' not found or ambiguous", .{dep_arg});
+                    log.err("deployment '{s}' not found or ambiguous", .{dep_arg});
                     return error.InvalidDeploymentId;
                 }
             else
                 try project.latestDeploymentId(io) orelse {
-                    log(.default, .err, "no deployments found in weft/do", .{});
+                    log.err("no deployments found in weft/do", .{});
                     return error.NoDeployments;
                 };
 
@@ -840,7 +842,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = try Project.openLeaky(alloc, io, project_dir);
 
                 const target: Step = Step.parseTarget(s.step, "default") catch |e| {
-                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, s.step });
+                    log.err("Invalid target: {any}: '{s}':", .{ e, s.step });
                     return e;
                 };
 
@@ -862,7 +864,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
                 const target: Step = Step.parseTarget(k.step, "default") catch |e| {
-                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, k.step });
+                    log.err("Invalid target: {any}: '{s}':", .{ e, k.step });
                     return e;
                 };
 
@@ -873,7 +875,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
                 const target: Step = Step.parseTarget(l.step, "default") catch |e| {
-                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, l.step });
+                    log.err("Invalid target: {any}: '{s}':", .{ e, l.step });
                     return e;
                 };
 
@@ -884,7 +886,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const project = Project.openLeaky(alloc, io, .cwd()) catch null;
 
                 const target: Step = Step.parseTarget(m.step, "default") catch |e| {
-                    log(.default, .err, "Invalid target: {any}: '{s}':", .{ e, m.step });
+                    log.err("Invalid target: {any}: '{s}':", .{ e, m.step });
                     return e;
                 };
 
@@ -934,7 +936,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                         .groups = "",
                     };
 
-                    log(.default, .err, "Remote '{s}' not found", .{remote_name});
+                    log.err("Remote '{s}' not found", .{remote_name});
                     return error.RemoteNotFound;
                 };
                 return try cmd_remote.monitor(
@@ -1015,7 +1017,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
                 const res = nix.devbox.queryPackage(gpa, &client, q.name) catch |err| {
                     if (err == error.PackageNotFound)
-                        log(.default, .err, "package '{s}' not found on devbox", .{q.name});
+                        log.err("package '{s}' not found on devbox", .{q.name});
                     return err;
                 };
                 defer res.deinit();
@@ -1039,7 +1041,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .info => |i| {
                 var size_buf: [32]u8 = undefined;
                 if (i.pkg.len < 32) {
-                    log(.default, .err, "invalid package id '{s}': expected at least a 32 character hash", .{i.pkg});
+                    log.err("invalid package id '{s}': expected at least a 32 character hash", .{i.pkg});
                     return error.InvalidHash;
                 }
                 var client: std.http.Client = .{
@@ -1048,13 +1050,13 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 };
                 defer client.deinit();
 
-                const info = nix.NarInfo.fetch(
+                var info = nix.NarInfo.fetch(
                     gpa,
                     &client,
                     i.pkg[0..32],
                 ) catch |err| {
                     if (err == error.InvalidHttpResponse)
-                        log(.default, .err, "no narinfo found for '{s}' on cache.nixos.org", .{i.pkg[0..32]});
+                        log.err("no narinfo found for '{s}' on cache.nixos.org", .{i.pkg[0..32]});
                     return err;
                 };
                 defer info.deinit(gpa);
