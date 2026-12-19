@@ -321,6 +321,12 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     for (spec.outputs) |out|
         if (!domain.isValidName(out, false))
             return error.InvalidName;
+
+    for (spec.call.items) |call| {
+        const resp = try daemon.plugins.pluginCall(alloc, daemon.io, call.call, call.args, spec);
+        std.debug.print("response: {any}", .{resp});
+    }
+
     for (spec.keep) |k| {
         if (!domain.isValidName(k.@"0", false))
             return error.InvalidName;

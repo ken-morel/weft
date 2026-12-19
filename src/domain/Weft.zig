@@ -75,6 +75,12 @@ pub const Pipeline = struct {
         } = .start,
     };
 
+    pub const PluginCall = struct {
+        bind: []const u8,
+        call: []const u8,
+        args: zoto.n.Map([]const u8) = .{},
+    };
+
     name: []const u8,
     in: []const Input = &.{},
     out: ?[]const Output = null,
@@ -87,6 +93,7 @@ pub const Pipeline = struct {
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
     keep: zoto.n.Map([]const u8) = .{},
+    call: zoto.n.NamedMap(.bind, PluginCall) = .{},
     on: ?[]const []const u8 = null,
 
     env: struct {

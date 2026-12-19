@@ -35,7 +35,6 @@ arena: std.heap.ArenaAllocator,
 
 ports: []Port,
 foreign: []?u16,
-accept_queue: std.Io.Queue(Zocket),
 queue_size: u8,
 dead: std.atomic.Value(bool),
 ports_lock: std.Io.Mutex,
@@ -73,6 +72,9 @@ pub const Zocket = struct {
             }
         }
         return item;
+    }
+    pub fn free(self: *@This(), data: []const u8) void {
+        self.warp.gpa.free(data);
     }
 
     pub fn close(self: *@This(), io: std.Io) !void {
@@ -119,7 +121,6 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, r: *std.Io.Reader, w: *std.Io.Wr
         .arena = arena,
         .ports = ports,
         .foreign = foreign,
-        .accept_queue = .init(try alloc.alloc(Zocket, n_ports)),
         .queue_size = queue_size,
         .dead = .init(false),
         .ports_lock = .init,
@@ -152,7 +153,6 @@ pub fn shutdown(self: *@This(), io: std.Io) void {
     if (self.dead.swap(true, .acq_rel))
         return;
     self.ports_lock.lockUncancelable(io);
-    self.accept_queue.close(io);
     for (self.ports) |*port| {
         port.peer_closed.store(true, .release);
         port.queue.close(io);
@@ -213,17 +213,6 @@ fn resolvePortLocked(self: *@This(), header: Header, clear_foreign: bool) !?*Por
 }
 
 pub fn accept(self: *@This(), io: std.Io) !Zocket {
-    return self.accept_queue.getOne(
-        io,
-    ) catch |err| switch (err) {
-        error.Closed => error.EndOfStream,
-        error.Canceled => error.Canceled,
-    };
-}
-
-pub fn run(self: *@This(), io: std.Io) !void {
-    defer self.shutdown(io);
-
     while (true) {
         const header: Header = @fromBackingInt(try self.reader.takeInt(u64, .little));
         switch (header.kind) {
@@ -238,8 +227,8 @@ pub fn run(self: *@This(), io: std.Io) !void {
                     self.resetPort(port, header.generation, header.port);
                     self.foreign[header.port] = port.id;
                     const zocket: Zocket = .{ .warp = self, .port = port };
-                    _ = self.accept_queue.putUncancelable(io, &.{zocket}, 0) catch {};
                     self.ports_lock.unlock(io);
+                    return zocket;
                 } else {
                     self.ports_lock.unlock(io);
                     self.writeHeader(io, .{
@@ -290,6 +279,16 @@ pub fn run(self: *@This(), io: std.Io) !void {
                 } else self.gpa.free(data);
             },
         }
+    }
+}
+pub fn run(self: *@This(), io: std.Io, queue: ?*std.Io.Queue(Zocket)) !void {
+    while (true) {
+        var zocket = try self.accept(io);
+        errdefer zocket.close(io) catch {};
+        if (queue) |q|
+            try q.putOne(io, zocket)
+        else
+            zocket.close(io) catch {};
     }
 }
 

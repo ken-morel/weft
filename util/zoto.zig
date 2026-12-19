@@ -126,8 +126,8 @@ pub fn serialize(writer: *std.Io.Writer, comptime T: type, value: T, opts: Optio
         try writeInt(writer, u64, comptime hashType(T));
     try serializeValue(writer, T, value);
 }
-pub fn serializeAlloc(gpa: std.mem.Allocator, comptime T: type, value: T, opts: Options) (std.Io.Writer.Error || std.mem.Allocator.Error)![]const u8 {
-    var allocating: std.Io.Writer.Allocating = .init(gpa);
+pub fn serializeAlloc(ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) (std.Io.Writer.Error || std.mem.Allocator.Error)![]const u8 {
+    var allocating: std.Io.Writer.Allocating = .init(ara);
     errdefer allocating.deinit();
     try serialize(&allocating.writer, T, value, opts);
     return try allocating.toOwnedSlice();

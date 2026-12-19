@@ -129,7 +129,7 @@ fn createTake(
     );
     errdefer self.warp.deinit(io);
 
-    _ = try spawn(io, Warp.run, .{ &self.warp, io }, .{ .group = &self.pump_group });
+    _ = try spawn(io, Warp.run, .{ &self.warp, io, null }, .{ .group = &self.pump_group });
     return self;
 }
 

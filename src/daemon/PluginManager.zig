@@ -54,7 +54,7 @@ pub const Plugin = struct {
         try self.reader.interface.readSliceAll(@ptrCast(&manifest));
 
         self.warp = try .init(gpa, io, &self.reader.interface, &self.writer.interface, manifest.ports, manifest.queue_size);
-        self.warp_task = try spawn(io, Warp.run, .{ &self.warp, io }, .{}) orelse unreachable;
+        self.warp_task = try spawn(io, Warp.run, .{ &self.warp, io, null }, .{}) orelse unreachable;
         return self;
     }
     pub fn destroy(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
@@ -108,11 +108,10 @@ pub fn unload(self: *@This(), io: std.Io, name: []const u8) !void {
 
 pub fn lockPlugin(self: *@This(), io: std.Io, name: []const u8) !?*Plugin {
     try self.lock.lockShared(io);
-    errdefer self.lock.unlockShared(io);
-    const plugin = self.plugins.getPtr(name) orelse return null;
-    try plugin.lock(io);
-    errdefer plugin.release(io);
-    return plugin;
+    return self.plugins.get(name) orelse blk: {
+        self.lock.unlockShared(io);
+        break :blk null;
+    };
 }
 pub fn releasePlugin(self: *@This(), io: std.Io) void {
     self.lock.unlockShared(io);
@@ -128,11 +127,44 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
             std.log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
             const plugin = entry.value_ptr.*;
             var zocket = try plugin.warp.connect(io);
-            errdefer zocket.close(io) catch {};
-            const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{ .header = true });
+            defer zocket.close(io) catch |err| {
+                log(.plugin_manager, .err, "Error closing zocket: {any}", .{err});
+            };
+            const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
             defer self.gpa.free(payload);
             try zocket.send(io, payload);
-            try zocket.close(io);
         }
     }
+}
+
+pub fn pluginCall(self: *@This(), ara: std.mem.Allocator, io: std.Io, method: []const u8, args: zoto.n.Map([]const u8), task: Task.Spec) !proto.plugin.call.Res {
+    var iter = std.mem.splitScalar(u8, method, ':');
+    const name = iter.next() orelse unreachable;
+    const call = iter.rest();
+
+    const plugin = try self.lockPlugin(io, name) orelse return error.PluginNotLoaded;
+    defer self.releasePlugin(io);
+    var zocket = try plugin.warp.connect(io);
+    errdefer zocket.close(io) catch {};
+
+    {
+        const payload = try zoto.serializeAlloc(
+            self.gpa,
+            proto.plugin.DaemonRequest,
+            .{ .plugin_call = .{
+                .method = call,
+                .args = args,
+                .task = task,
+            } },
+            .{},
+        );
+        defer self.gpa.free(payload);
+        try zocket.send(io, payload);
+    }
+    return obj: {
+        const reply = try zocket.recv(io) orelse return error.PluginCallError;
+        defer zocket.free(reply);
+        var ptr: []const u8 = try ara.dupe(u8, reply);
+        break :obj try try zoto.deserialize(ara, &ptr, proto.plugin.call.Error!proto.plugin.call.Res, .{});
+    };
 }

@@ -220,5 +220,16 @@ pub const plugin = struct {
         notify_task_spawn: struct {
             spec: Task.Spec,
         },
+        plugin_call: call.Req,
+    };
+
+    pub const call = struct {
+        pub const Error = error{ InvalidArgument, GenericError };
+        pub const Req = struct {
+            method: []const u8,
+            args: zoto.n.Map([]const u8),
+            task: Task.Spec,
+        };
+        pub const Res = struct {};
     };
 };

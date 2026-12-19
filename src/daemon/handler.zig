@@ -81,8 +81,6 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
 
-    _ = try spawn(daemon.io, Warp.run, .{ &warp, daemon.io }, .{ .group = &zocket_group });
-
     while (true) {
         const zocket = warp.accept(daemon.io) catch |err| {
             if (err == error.EndOfStream or err == error.Canceled)

@@ -19,6 +19,9 @@ pub fn handle_task_spawn(self: *@This(), spec: weft.Task.Spec) !void {
     _ = spec;
 }
 
-pub fn handle_plugin_call(self: *@This()) !void {
+pub fn handle_plugin_call(self: *@This(), ara: std.mem.Allocator, call: weft.proto.plugin.call.Req) weft.proto.plugin.call.Error!weft.proto.plugin.call.Res {
+    _ = call;
+    _ = ara;
     _ = self;
+    return .{};
 }

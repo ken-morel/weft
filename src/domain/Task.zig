@@ -499,6 +499,8 @@ pub const Spec = struct {
     tune: Tune,
     mode: []const u8,
     restartable: bool = false,
+    //TODO: make this more serial
+    call: zoto.n.NamedMap(.bind, Weft.Pipeline.PluginCall) = .{},
 
     pub const Env = struct {
         vars: []const struct { []const u8, []const u8 } = &.{},
@@ -657,6 +659,7 @@ pub const Spec = struct {
             .tune = pipeline.tune,
             .mode = mode,
             .restartable = pipeline.restart,
+            .call = pipeline.call,
         };
     }
 };

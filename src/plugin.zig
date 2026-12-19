@@ -48,18 +48,18 @@ pub fn Plugin(comptime T: type) type {
             };
         }
         fn handle(self: *@This(), io: std.Io, _zocket: Warp.Zocket) !void {
+            var zocket = _zocket;
+            defer zocket.close(io) catch {};
+
             var arena: std.heap.ArenaAllocator = .init(self.gpa);
             defer arena.deinit();
             const alloc = arena.allocator();
-
-            var zocket = _zocket;
-            defer zocket.close(io) catch {};
 
             const raw = try zocket.recv(io) orelse return;
             defer self.warp.gpa.free(raw);
 
             var slice: []const u8 = raw;
-            const req = try zoto.deserialize(alloc, &slice, proto.plugin.DaemonRequest, .{ .header = true });
+            const req = try zoto.deserialize(alloc, &slice, proto.plugin.DaemonRequest, .{});
 
             std.log.info("Received request: {any}", .{req});
 
@@ -67,12 +67,21 @@ pub fn Plugin(comptime T: type) type {
                 .notify_task_spawn => |spec| {
                     try T.handle_task_spawn(&self.inner, spec.spec);
                 },
+                .plugin_call => |call| {
+                    const reply = T.handle_plugin_call(&self.inner, alloc, call);
+                    const data = try zoto.serializeAlloc(
+                        alloc,
+                        proto.plugin.call.Error!proto.plugin.call.Res,
+                        reply,
+                        .{},
+                    );
+                    try zocket.send(io, data);
+                },
             }
         }
         pub fn run(self: *@This(), io: std.Io) !void {
             var group: std.Io.Group = .init;
             defer group.cancel(io);
-            _ = try spawn(io, Warp.run, .{ &self.warp, io }, .{ .group = &group });
 
             var arena: std.heap.ArenaAllocator = .init(self.gpa);
             defer arena.deinit();

@@ -52,6 +52,11 @@
                     .@"pages:BASE_PATH" = "/weft",
                 },
             },
+            .call = .{
+                .port = .{
+                    .call = "port",
+                },
+            },
         },
         .site_run = .{
             .in = .{"site_build"},
