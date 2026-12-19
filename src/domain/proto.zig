@@ -5,6 +5,7 @@ const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
 const World = @import("../daemon/World.zig");
+const walue = @import("walue.zig");
 
 pub fn R(comptime T: type) type {
     return anyerror!T;
@@ -230,6 +231,8 @@ pub const plugin = struct {
             args: zoto.n.Map([]const u8),
             task: Task.Spec,
         };
-        pub const Res = struct {};
+        pub const Res = struct {
+            namespace: walue.Namespace,
+        };
     };
 };

@@ -142,7 +142,7 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     return .{};
 }
 
-fn _cmpDeploymentGt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
+fn cmpDeploymentGt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
     return a.gt(b);
 }
 
@@ -202,7 +202,7 @@ fn pruneArtifact(
         try ids.append(alloc, dep_id);
     }
 
-    std.mem.sort(Deployment.Id, ids.items, {}, _cmpDeploymentGt);
+    std.mem.sort(Deployment.Id, ids.items, {}, cmpDeploymentGt);
 
     if (ids.items.len > keep_artifacts)
         for (ids.items[keep_artifacts..]) |old_id| {
@@ -260,7 +260,7 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
             try ids.append(alloc, dep_id);
         }
 
-        std.mem.sort(Deployment.Id, ids.items, {}, _cmpDeploymentGt);
+        std.mem.sort(Deployment.Id, ids.items, {}, cmpDeploymentGt);
 
         if (ids.items.len > keep_count)
             for (ids.items[keep_count..]) |old_id| {

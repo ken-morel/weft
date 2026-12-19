@@ -55,7 +55,6 @@ pub fn Map(comptime V: type) type {
             } else null;
         }
 
-        pub const __zoton_map = {};
         pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
@@ -129,7 +128,6 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             } else null;
         }
 
-        pub const __zoton_map = {};
         pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
@@ -257,7 +255,7 @@ fn writeJsonStruct(
 fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
     if (comptime hasDecl(T, "Zoto"))
         return try writeJsonValue(jw, T.Zoto, T.zotoFrom(val));
-    if (comptime hasDecl(T, "__zoton_map"))
+    if (comptime hasDecl(T, "_jsonSerialize"))
         return try val._jsonSerialize(jw);
 
     switch (@typeInfo(T)) {
@@ -372,7 +370,7 @@ fn serializeStruct(
 pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
     if (comptime hasDecl(T, "Zoto"))
         return try serializeValue(T.Zoto, T.zotoFrom(val), out, depth);
-    if (comptime hasDecl(T, "__zoton_map"))
+    if (comptime hasDecl(T, "_zotonSerialize"))
         return try val._zotonSerialize(out, depth);
 
     switch (@typeInfo(T)) {
@@ -623,7 +621,7 @@ fn fromZoirLeaky(
         else
             res;
     }
-    if (comptime hasDecl(T, "__zoton_map"))
+    if (comptime hasDecl(T, "_zotonDeserializeLeaky"))
         return try T._zotonDeserializeLeaky(ara, ctx, node_idx);
 
     const zoir = ctx.zoir;
