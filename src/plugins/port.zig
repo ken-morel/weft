@@ -12,7 +12,6 @@ pub const Argz = union(enum) {
     pub const doc = "Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying";
     pub const doc_run = "Run the plugin process over stdin/stdout (invoked by the daemon)";
     pub const doc_install = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
-    pub const doc_uninstall = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
     pub const doc_state = "Display saved port allocations, bindings, and proxies from the state file";
 
     run: struct {
@@ -20,9 +19,6 @@ pub const Argz = union(enum) {
     },
     install: struct {
         pub const doc = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
-    },
-    uninstall: struct {
-        pub const doc = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
     },
     state: struct {
         pub const doc = "Display saved port allocations, bindings, and proxies from the state file";
@@ -103,7 +99,7 @@ pub const Zoto = struct {
     proxies: []const SavedProxy,
 };
 
-const save_path = "/var/lib/weft/plugin/port/state";
+const save_path = "/var/lib/weft/plugin/builtin.port/state.zoto";
 
 gpa: std.mem.Allocator,
 io: std.Io,

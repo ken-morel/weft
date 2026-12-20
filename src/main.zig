@@ -42,7 +42,7 @@ pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
 
 const version_desc = std.fmt.comptimePrint(
     "Weft v{s}.{s}",
-    .{ // so that we can inspect this directly from binary
+    .{
         version_str,
         @tagName(builtin.mode),
     },

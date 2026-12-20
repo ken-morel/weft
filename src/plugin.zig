@@ -13,7 +13,6 @@ pub fn DefaultArgz(comptime description: []const u8) type {
         pub const doc = description;
         pub const doc_run = "Run the plugin process over stdin/stdout (invoked by the daemon)";
         pub const doc_install = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
-        pub const doc_uninstall = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
 
         run: struct {
             pub const doc = "Run the plugin process over stdin/stdout (invoked by the daemon)";
@@ -21,18 +20,17 @@ pub fn DefaultArgz(comptime description: []const u8) type {
         install: struct {
             pub const doc = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
         },
-        uninstall: struct {
-            pub const doc = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
-        },
     };
 }
 
 pub fn install(gpa: std.mem.Allocator, io: std.Io, name: []const u8) !void {
-    const dir_path = try gpa.print(paths.plugin, .{name});
+    const full_name = try std.mem.join(gpa, ".", &.{ "builtin", name });
+    defer gpa.free(full_name);
+    const dir_path = try gpa.print(paths.plugin, .{full_name});
     defer gpa.free(dir_path);
-    const run_path = try gpa.print(paths.plugin_run, .{name});
+    const run_path = try gpa.print(paths.plugin_run, .{full_name});
     defer gpa.free(run_path);
-    const script = try gpa.print("#!/bin/sh\nexec {s}$WEFT_WORLD plugin {s} run\n", .{ paths.weft_world_exe_prefix, name });
+    const script = try gpa.print("#!/bin/sh\nexec {s}\"$2\" plugin {s} run\n", .{ paths.weft_world_exe_prefix, name });
     defer gpa.free(script);
 
     const cwd: std.Io.Dir = .cwd();
@@ -42,15 +40,6 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, name: []const u8) !void {
         .data = script,
         .flags = .{ .permissions = .executable_file },
     });
-}
-
-pub fn uninstall(gpa: std.mem.Allocator, io: std.Io, name: []const u8) !void {
-    const run_path = try gpa.print(paths.plugin_run, .{name});
-    defer gpa.free(run_path);
-
-    std.Io.Dir.cwd().deleteFile(io, run_path) catch |err|
-        if (err != error.FileNotFound)
-            return err;
 }
 
 pub const Context = struct {
@@ -92,8 +81,6 @@ pub fn Plugin(comptime T: type) type {
             std.mem.Allocator.Error || error{})!@This() {
             var warp: Warp = try .init(gpa, io, reader, writer, 5, 2);
             errdefer warp.deinit(io);
-
-            std.debug.print("Writing manifest: {d}\n", .{@backingInt(manifest)});
 
             try writer.writeAll(@ptrCast(&@backingInt(manifest)));
             try writer.flush();

@@ -24,14 +24,10 @@ pub const Plugin = struct {
 
         log.info("Launching plugin {s} from {s}", .{ name, run });
 
-        var env: std.process.Environ.Map = .init(gpa);
-        defer env.deinit();
-        try env.put("WEFT_WORLD", &world.uuid.toString());
-
+        const world_id = world.uuid.toString();
         var child = try std.process.spawn(io, .{
-            .argv = &.{run},
+            .argv = &.{ run, name, &world_id },
             .cwd = .{ .path = dir },
-            .environ_map = &env,
             .stderr = .inherit,
             .stdin = .pipe,
             .stdout = .pipe,
