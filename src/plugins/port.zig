@@ -4,7 +4,10 @@ const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 const plugin = @import("../plugin.zig");
 const zoto = @import("zoto");
+const zoton = @import("zoton");
+const domain = @import("../domain/domain.zig");
 
+const log = std.log.scoped(.plugin_port);
 pub const Argz = plugin.DefaultArgz("Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying");
 
 pub const manifest: plugin.Manifest = .{
@@ -40,27 +43,195 @@ const Proxy = struct {
     created_at: std.Io.Timestamp,
 };
 
+const SavedProxy = struct {
+    host: []const u8,
+    listen_port: u16,
+    workspace: []const u8,
+    pipeline: []const u8,
+    active_port: u16,
+    active_task: Task.Id,
+    created_at: std.Io.Timestamp,
+};
+
+pub const Zoto = struct {
+    allocations: []const Allocation,
+    bindings: []const Binding,
+    proxies: []const SavedProxy,
+};
+
+const save_path = "/var/lib/weft/plugin/port/state";
+
 gpa: std.mem.Allocator,
+io: std.Io,
 lock: std.Io.Mutex = .init,
 allocations: std.ArrayList(Allocation) = .empty,
 bindings: std.ArrayList(Binding) = .empty,
 proxies: std.ArrayList(*Proxy) = .empty,
 
-pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
-    _ = io;
-    return .{
+const zoto_options: zoto.Options = .{
+    .hash = true,
+    .header = true,
+};
+
+pub fn load(gpa: std.mem.Allocator, io: std.Io) !@This() {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var data: []const u8 = try std.Io.Dir.cwd().readFileAlloc(io, save_path, arena.allocator(), .unlimited);
+
+    const saved = try zoto.deserialize(arena.allocator(), &data, Zoto, zoto_options);
+    var self: @This() = .{
         .gpa = gpa,
+        .io = io,
     };
+    errdefer self.deinit(gpa);
+
+    try self.allocations.ensureTotalCapacity(gpa, saved.allocations.len);
+    for (saved.allocations) |a| {
+        const owned_task = try a.task.dupe(gpa);
+        errdefer owned_task.freeDuped(gpa);
+        self.allocations.appendAssumeCapacity(.{
+            .port = a.port,
+            .task = owned_task,
+            .created_at = a.created_at,
+        });
+    }
+
+    try self.bindings.ensureTotalCapacity(gpa, saved.bindings.len);
+    for (saved.bindings) |b| {
+        const owned_ws = try gpa.dupe(u8, b.workspace);
+        errdefer gpa.free(owned_ws);
+        const owned_name = try gpa.dupe(u8, b.name);
+        errdefer gpa.free(owned_name);
+        const owned_task = try b.task.dupe(gpa);
+        errdefer owned_task.freeDuped(gpa);
+        self.bindings.appendAssumeCapacity(.{
+            .workspace = owned_ws,
+            .name = owned_name,
+            .port = b.port,
+            .task = owned_task,
+            .created_at = b.created_at,
+        });
+    }
+
+    try self.proxies.ensureTotalCapacity(gpa, saved.proxies.len);
+    for (saved.proxies) |p| {
+        if (isTaskDead(gpa, io, p.active_task, p.created_at))
+            continue;
+
+        const addr = std.Io.net.IpAddress.parse(
+            p.host,
+            p.listen_port,
+        ) catch |err| {
+            log.err("failed to parse saved proxy address {s}:{d}: {any}", .{ p.host, p.listen_port, err });
+            continue;
+        };
+        var srv = addr.listen(
+            io,
+            .{ .reuse_address = true },
+        ) catch |err| {
+            log.err("failed to bind saved proxy {s}:{d}: {any}", .{ p.host, p.listen_port, err });
+            continue;
+        };
+        errdefer srv.deinit(io);
+
+        const owned_host = try gpa.dupe(u8, p.host);
+        errdefer gpa.free(owned_host);
+        const owned_ws = try gpa.dupe(u8, p.workspace);
+        errdefer gpa.free(owned_ws);
+        const owned_pipe = try gpa.dupe(u8, p.pipeline);
+        errdefer gpa.free(owned_pipe);
+        const owned_task = try p.active_task.dupe(gpa);
+        errdefer owned_task.freeDuped(gpa);
+
+        const proxy = try gpa.create(Proxy);
+        errdefer gpa.destroy(proxy);
+        proxy.* = .{
+            .host = owned_host,
+            .listen_port = p.listen_port,
+            .workspace = owned_ws,
+            .pipeline = owned_pipe,
+            .active_port = .init(p.active_port),
+            .server = srv,
+            .active_task = owned_task,
+            .created_at = p.created_at,
+        };
+
+        self.proxies.appendAssumeCapacity(proxy);
+        _ = try spawn(io, acceptLoop, .{ gpa, io, proxy }, .{});
+    }
+
+    return self;
+}
+
+pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
+    return load(gpa, io) catch |err| err: {
+        if (err != error.FileNotFound) {
+            log.err("Error loading saved state: {any}", .{err});
+            if (@errorReturnTrace()) |trace|
+                std.debug.dumpErrorReturnTrace(trace);
+        }
+        break :err .{
+            .gpa = gpa,
+            .io = io,
+        };
+    };
+}
+
+pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+    for (self.allocations.items) |a|
+        a.task.freeDuped(gpa);
+    self.allocations.deinit(gpa);
+
+    for (self.bindings.items) |b| {
+        gpa.free(b.workspace);
+        gpa.free(b.name);
+        b.task.freeDuped(gpa);
+    }
+    self.bindings.deinit(gpa);
+
+    for (self.proxies.items) |proxy| {
+        proxy.server.deinit(self.io);
+        gpa.free(proxy.host);
+        gpa.free(proxy.workspace);
+        gpa.free(proxy.pipeline);
+        proxy.active_task.freeDuped(gpa);
+        gpa.destroy(proxy);
+    }
+    self.proxies.deinit(gpa);
+    self.* = undefined;
+}
+
+pub fn save(self: *@This()) !void {
+    const saved_proxies = try self.gpa.alloc(SavedProxy, self.proxies.items.len);
+    defer self.gpa.free(saved_proxies);
+    for (self.proxies.items, saved_proxies) |p, *dst| {
+        dst.* = .{
+            .host = p.host,
+            .listen_port = p.listen_port,
+            .workspace = p.workspace,
+            .pipeline = p.pipeline,
+            .active_port = p.active_port.load(.acquire),
+            .active_task = p.active_task,
+            .created_at = p.created_at,
+        };
+    }
+
+    const data = try zoto.serializeAlloc(self.gpa, Zoto, .{
+        .allocations = self.allocations.items,
+        .bindings = self.bindings.items,
+        .proxies = saved_proxies,
+    }, zoto_options);
+    defer self.gpa.free(data);
+
+    try domain.writeFileAtomic(self.io, .cwd(), save_path, data, .{ .replace = true });
 }
 
 pub fn handle_plugin_call(
     self: *@This(),
-    gpa: std.mem.Allocator,
-    io: std.Io,
     ctx: *plugin.Context,
     call: proto.plugin.call.Req,
 ) proto.plugin.call.Error!proto.plugin.call.Res {
-    _ = gpa;
+    const io = self.io;
     const ara = ctx.ara;
     self.lock.lock(io) catch return error.GenericError;
     defer self.lock.unlock(io);
@@ -98,7 +269,7 @@ pub fn handle_plugin_call(
 }
 
 fn portResLeaky(ara: std.mem.Allocator, port: u16) !proto.plugin.call.Res {
-    var vars: zoto.n.Map([]const u8) = .empty;
+    var vars: zoton.Map([]const u8) = .empty;
     const port_str = try ara.print("{d}", .{port});
     try vars.set(ara, "port", port_str);
     return .{

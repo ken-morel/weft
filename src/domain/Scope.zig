@@ -1,5 +1,5 @@
 const std = @import("std");
-const zoto = @import("zoto");
+const zoton = @import("zoton");
 
 pub const Ref = struct {
     raw: []const u8,
@@ -43,16 +43,16 @@ pub const Ref = struct {
 };
 
 pub const Links = struct {
-    vars: zoto.n.Map(Ref) = .empty,
+    vars: zoton.Map(Ref) = .empty,
     pkgs: []const []const u8 = &.{},
 
     pub const empty: @This() = .{};
 };
 
 pub const Namespace = struct {
-    vars: zoto.n.Map([]const u8) = .empty,
+    vars: zoton.Map([]const u8) = .empty,
     pkgs: []const []const u8 = &.{},
-    artifacts: zoto.n.Map([]const u8) = .empty,
+    artifacts: zoton.Map([]const u8) = .empty,
 
     pub const empty: @This() = .{};
 };
@@ -80,7 +80,7 @@ pub fn applyLinksLeaky(
     base: Namespace,
     links: Links,
 ) !Namespace {
-    var vars: zoto.n.Map([]const u8) = try base.vars.clone(ara);
+    var vars: zoton.Map([]const u8) = try base.vars.clone(ara);
     for (links.vars.items) |entry| {
         const ref = entry.@"1";
         const ns_name = ref.ns() orelse return error.InvalidRef;

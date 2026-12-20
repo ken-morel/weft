@@ -1,4 +1,5 @@
 const std = @import("std");
+const zoto = @import("zoto");
 
 const log = std.log.scoped(.zoton);
 
@@ -118,7 +119,7 @@ pub fn Map(comptime V: type) type {
                 .{ .items = try gpa.dupe(Entry, self.items) };
         }
 
-        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -134,7 +135,7 @@ pub fn Map(comptime V: type) type {
             }
         }
 
-        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) JsonSerializeError(V)!void {
             try jw.beginObject();
             for (self.items) |entry| {
                 try jw.objectField(entry.@"0");
@@ -191,7 +192,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             } else null;
         }
 
-        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
+        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -207,7 +208,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             }
         }
 
-        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) std.Io.Writer.Error!void {
+        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) JsonSerializeError(V)!void {
             try jw.beginObject();
             for (self.items) |item| {
                 try jw.objectField(@field(item, key_name));
@@ -240,11 +241,12 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
     };
 }
 
-fn hasDecl(comptime T: type, comptime name: []const u8) bool {
-    return switch (@typeInfo(T)) {
-        .@"struct", .@"union", .@"enum" => @hasDecl(T, name),
-        else => false,
-    };
+pub fn SerializeError(comptime T: type) type {
+    return std.Io.Writer.Error || zoto.CustomErrorSet(T, "zotoFrom", "_zotonSerialize");
+}
+
+pub fn JsonSerializeError(comptime T: type) type {
+    return std.Io.Writer.Error || zoto.CustomErrorSet(T, "zotoFrom", "_jsonSerialize");
 }
 
 fn isHiddenField(comptime name: []const u8) bool {
@@ -287,11 +289,11 @@ fn isAmbiguousErrorUnionPayload(comptime P: type) bool {
     };
 }
 
-pub fn serialize(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
+pub fn serialize(out: *std.Io.Writer, comptime T: type, val: T) SerializeError(T)!void {
     try serializeValue(T, val, out, 0);
 }
 
-pub fn serializeJson(out: *std.Io.Writer, comptime T: type, val: T) std.Io.Writer.Error!void {
+pub fn serializeJson(out: *std.Io.Writer, comptime T: type, val: T) JsonSerializeError(T)!void {
     var jw: std.json.Stringify = .{ .writer = out };
     try writeJsonValue(&jw, T, val);
 }
@@ -301,7 +303,7 @@ fn writeJsonStruct(
     comptime T: type,
     val: T,
     comptime omit_field: ?[]const u8,
-) std.Io.Writer.Error!void {
+) JsonSerializeError(T)!void {
     const s = @typeInfo(T).@"struct";
     try jw.beginObject();
     inline for (s.field_names, s.field_types) |f_name, f_type| {
@@ -315,10 +317,14 @@ fn writeJsonStruct(
     try jw.endObject();
 }
 
-fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) std.Io.Writer.Error!void {
-    if (comptime hasDecl(T, "Zoto"))
-        return try writeJsonValue(jw, T.Zoto, T.zotoFrom(val));
-    if (comptime hasDecl(T, "_jsonSerialize"))
+fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSerializeError(T)!void {
+    if (comptime zoto.hasRepr(T)) {
+        const repr = if (comptime zoto.methodReturnsError(T, "zotoFrom"))
+            try T.zotoFrom(val)
+        else
+            T.zotoFrom(val);
+        return try writeJsonValue(jw, T.Zoto, repr);
+    } else if (comptime zoto.hasDecl(T, "_jsonSerialize"))
         return try val._jsonSerialize(jw);
 
     switch (@typeInfo(T)) {
@@ -396,7 +402,7 @@ fn serializeStruct(
     out: *std.Io.Writer,
     depth: usize,
     comptime omit_field: ?[]const u8,
-) std.Io.Writer.Error!void {
+) SerializeError(T)!void {
     const s = @typeInfo(T).@"struct";
     const visible_count = comptime count: {
         var n: usize = 0;
@@ -430,10 +436,15 @@ fn serializeStruct(
     }
 }
 
-pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {
-    if (comptime hasDecl(T, "Zoto"))
-        return try serializeValue(T.Zoto, T.zotoFrom(val), out, depth);
-    if (comptime hasDecl(T, "_zotonSerialize"))
+pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) SerializeError(T)!void {
+    if (comptime zoto.hasRepr(T)) {
+        const repr = if (comptime zoto.methodReturnsError(T, "zotoFrom"))
+            try T.zotoFrom(val)
+        else
+            T.zotoFrom(val);
+        return try serializeValue(T.Zoto, repr, out, depth);
+    }
+    if (comptime zoto.hasDecl(T, "_zotonSerialize"))
         return try val._zotonSerialize(out, depth);
 
     switch (@typeInfo(T)) {
@@ -673,7 +684,7 @@ fn fromZoirLeaky(
     node_idx: std.zig.Zoir.Node.Index,
     comptime T: type,
 ) Error!T {
-    if (comptime hasDecl(T, "Zoto")) {
+    if (comptime zoto.hasDecl(T, "Zoto")) {
         const repr = try fromZoirLeaky(ara, ctx, node_idx, T.Zoto);
         const res = T.zotoTo(ara, repr);
         return if (comptime @typeInfo(@TypeOf(res)) == .error_union)
@@ -684,7 +695,7 @@ fn fromZoirLeaky(
         else
             res;
     }
-    if (comptime hasDecl(T, "_zotonDeserializeLeaky"))
+    if (comptime zoto.hasDecl(T, "_zotonDeserializeLeaky"))
         return try T._zotonDeserializeLeaky(ara, ctx, node_idx);
 
     const zoir = ctx.zoir;

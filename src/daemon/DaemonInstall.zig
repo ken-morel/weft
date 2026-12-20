@@ -8,7 +8,7 @@ const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Compermit = @import("compermit").Compermit;
 const Glob = @import("Glob");
-const zoto = @import("zoto");
+const zoton = @import("zoton");
 const Crypt = @import("../wire/Crypt.zig");
 const Workspace = @import("../domain/Workspace.zig");
 
@@ -329,7 +329,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         var write_buffer: [4 << 10]u8 = undefined;
         var config_writer = config_file.file.writer(io, &write_buffer);
 
-        try zoto.n.serialize(&config_writer.interface, Config, config);
+        try zoton.serialize(&config_writer.interface, Config, config);
         try config_writer.interface.flush();
 
         try config_file.replace(io);
@@ -420,5 +420,5 @@ pub fn readConfig(gpa: std.mem.Allocator, io: std.Io) !Config {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    return try zoto.n.deserializeLeaky(gpa, arena.allocator(), content, Config);
+    return try zoton.deserializeLeaky(gpa, arena.allocator(), content, Config);
 }

@@ -61,14 +61,19 @@ pub const Context = struct {
 pub fn Plugin(comptime T: type) type {
     const manifest = @as(Manifest, T.manifest);
     const handle_task_spawn = if (@hasDecl(T, "handle_task_spawn"))
-        @as(?fn (*T, std.mem.Allocator, std.Io, *Context, Task.Spec) proto.plugin.call.Error!void, T.handle_task_spawn)
+        @as(?fn (*T, *Context, Task.Spec) proto.plugin.call.Error!void, T.handle_task_spawn)
     else
         null;
     const handle_plugin_call =
         if (@hasDecl(T, "handle_plugin_call"))
-            @as(?fn (*T, std.mem.Allocator, std.Io, *Context, proto.plugin.call.Req) proto.plugin.call.Error!proto.plugin.call.Res, T.handle_plugin_call)
+            @as(?fn (*T, *Context, proto.plugin.call.Req) proto.plugin.call.Error!proto.plugin.call.Res, T.handle_plugin_call)
         else
             null;
+
+    const init_error = @typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?).error_union.error_set;
+
+    const plugin_init =
+        @as(fn (std.mem.Allocator, std.Io) init_error!T, T.init);
 
     return struct {
         warp: Warp,
@@ -81,11 +86,10 @@ pub fn Plugin(comptime T: type) type {
             io: std.Io,
             reader: *std.Io.Reader,
             writer: *std.Io.Writer,
-        ) (@typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?).error_union.error_set ||
+        ) (init_error ||
             std.Io.Writer.Error ||
             std.Io.Reader.Error ||
-            std.mem.Allocator.Error ||
-            error{})!@This() {
+            std.mem.Allocator.Error || error{})!@This() {
             var warp: Warp = try .init(gpa, io, reader, writer, 5, 2);
             errdefer warp.deinit(io);
 
@@ -97,7 +101,7 @@ pub fn Plugin(comptime T: type) type {
             var config: proto.plugin.Config = undefined;
             try reader.readSliceAll(@ptrCast(&config));
 
-            const plugin: T = try .init(gpa, io);
+            const plugin: T = try plugin_init(gpa, io);
             return .{
                 .io = io,
                 .gpa = gpa,
@@ -105,15 +109,15 @@ pub fn Plugin(comptime T: type) type {
                 .inner = plugin,
             };
         }
-        fn handle(self: *@This(), io: std.Io, _zocket: Warp.Zocket) !void {
+        fn handle(self: *@This(), _zocket: Warp.Zocket) !void {
             var zocket = _zocket;
-            defer zocket.close(io) catch {};
+            defer zocket.close(self.io) catch {};
 
             var arena: std.heap.ArenaAllocator = .init(self.gpa);
             defer arena.deinit();
             const alloc = arena.allocator();
 
-            const raw = try zocket.recv(io) orelse return;
+            const raw = try zocket.recv(self.io) orelse return;
             defer self.warp.gpa.free(raw);
 
             var slice: []const u8 = raw;
@@ -128,16 +132,16 @@ pub fn Plugin(comptime T: type) type {
 
             switch (req) {
                 .notify_task_spawn => |spec| if (comptime handle_task_spawn) |func|
-                    try func(&self.inner, self.gpa, io, &ctx, spec.spec),
+                    try func(&self.inner, &ctx, spec.spec),
                 .plugin_call => |call| if (comptime handle_plugin_call) |func| {
-                    const reply = func(&self.inner, self.gpa, io, &ctx, call);
+                    const reply = func(&self.inner, &ctx, call);
                     const data = try zoto.serializeAlloc(
                         alloc,
                         proto.plugin.call.Error!proto.plugin.call.Res,
                         reply,
                         .{},
                     );
-                    try zocket.send(io, data);
+                    try zocket.send(self.io, data);
                 },
             }
         }

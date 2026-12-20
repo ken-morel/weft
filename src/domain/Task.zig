@@ -10,6 +10,7 @@ const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const CGroup2 = @import("CGroup2");
 const zoto = @import("zoto");
+const zoton = @import("zoton");
 const UUIDv7 = @import("UUIDv7");
 
 const Task = @This();
@@ -543,7 +544,7 @@ pub const Spec = struct {
     };
 
     pub fn toNamespaceLeaky(self: @This(), ara: std.mem.Allocator) !Scope.Namespace {
-        var vars: zoto.n.Map([]const u8) = .empty;
+        var vars: zoton.Map([]const u8) = .empty;
         for (self.vars) |kv|
             try vars.set(ara, kv.@"0", kv.@"1");
 
@@ -574,18 +575,18 @@ pub const Plan = struct {
         bind: []const u8,
         call: []const u8,
         literal: Scope.Namespace = .empty,
-        vars: zoto.n.Map(Scope.Ref) = .empty,
+        vars: zoton.Map(Scope.Ref) = .empty,
 
         pub fn dupeLeaky(self: @This(), ara: std.mem.Allocator) !@This() {
-            var lit_vars: zoto.n.Map([]const u8) = .empty;
+            var lit_vars: zoton.Map([]const u8) = .empty;
             for (self.literal.vars.items) |kv|
                 try lit_vars.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
 
-            var lit_arts: zoto.n.Map([]const u8) = .empty;
+            var lit_arts: zoton.Map([]const u8) = .empty;
             for (self.literal.artifacts.items) |kv|
                 try lit_arts.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
 
-            var link_vars: zoto.n.Map(Scope.Ref) = .empty;
+            var link_vars: zoton.Map(Scope.Ref) = .empty;
             for (self.vars.items) |kv|
                 try link_vars.set(ara, try ara.dupe(u8, kv.@"0"), try kv.@"1".dupe(ara));
 
@@ -663,7 +664,7 @@ pub const Plan = struct {
         io: std.Io,
         mode: []const u8,
         envs: []const Weft.Env,
-        all_calls: zoto.n.NamedMap(.bind, Weft.PluginCall),
+        all_calls: zoton.NamedMap(.bind, Weft.PluginCall),
         dotenv: DotEnv,
         env: Weft.Env,
         inputs: ?[]const []const u8,
@@ -675,7 +676,7 @@ pub const Plan = struct {
         const resolved = try _resolveEnvLeaky(gpa, alloc, io, mode, envs, all_calls, dotenv, env, inputs, 0);
 
         var static_vars: std.ArrayList(struct { []const u8, []const u8 }) = .empty;
-        var var_links: zoto.n.Map(Scope.Ref) = .empty;
+        var var_links: zoton.Map(Scope.Ref) = .empty;
         for (resolved.vars) |entry| switch (entry.@"1") {
             .literal => |val| try static_vars.append(ara, .{ try ara.dupe(u8, entry.@"0"), try ara.dupe(u8, val) }),
             .ref => |ref| try var_links.set(ara, try ara.dupe(u8, entry.@"0"), try ref.dupe(ara)),
@@ -710,7 +711,7 @@ pub const Plan = struct {
         io: std.Io,
         mode: []const u8,
         envs: []const Weft.Env,
-        all_calls: zoto.n.NamedMap(.bind, Weft.PluginCall),
+        all_calls: zoton.NamedMap(.bind, Weft.PluginCall),
         dotenv: DotEnv,
         env: Weft.Env,
         inputs: ?[]const []const u8,
@@ -821,12 +822,12 @@ pub const Plan = struct {
                     return error.InvalidPluginCall;
                 }
 
-                var lit_vars: zoto.n.Map([]const u8) = .empty;
+                var lit_vars: zoton.Map([]const u8) = .empty;
                 for (call.vars.items) |kv|
                     if (Weft.stripMode(mode, kv.@"0")) |k|
                         try lit_vars.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, kv.@"1"));
 
-                var lit_arts: zoto.n.Map([]const u8) = .empty;
+                var lit_arts: zoton.Map([]const u8) = .empty;
                 for (call.artifacts.items) |kv|
                     if (Weft.stripMode(mode, kv.@"0")) |k| {
                         if (inputs) |in_list| {
@@ -845,7 +846,7 @@ pub const Plan = struct {
                         try lit_arts.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, kv.@"1"));
                     };
 
-                var link_vars: zoto.n.Map(Scope.Ref) = .empty;
+                var link_vars: zoton.Map(Scope.Ref) = .empty;
                 for (call.namespace.vars.items) |kv|
                     if (Weft.stripMode(mode, kv.@"0")) |k| {
                         const resolved_val = resolveVarRef(var_map, ns_vars, available_binds.items, kv.@"1") catch |err| {

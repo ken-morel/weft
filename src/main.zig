@@ -181,7 +181,7 @@ const Argz = union(enum) {
 
                 name: []const u8,
                 key: []const u8,
-                daemon: []const u8 = "none",
+                daemon: []const u8 = "default",
                 workspaces: [][]const u8 = &.{},
             },
             update: struct {

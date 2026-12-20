@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Glob = @import("Glob");
 const Scope = @import("Scope.zig");
-const zoto = @import("zoto");
+const zoton = @import("zoton");
 
 pub const Keep = struct {
     []const u8,
@@ -87,12 +87,12 @@ pub const Pipeline = struct {
 
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
-    keep: zoto.n.Map([]const u8) = .{},
+    keep: zoton.Map([]const u8) = .{},
     on: ?[]const []const u8 = null,
 
     env: struct {
         uses: []const []const u8 = &.{},
-        vars: zoto.n.Map(?[]const u8) = .{},
+        vars: zoton.Map(?[]const u8) = .{},
         pkgs: []const []const u8 = &.{},
         calls: []const []const u8 = &.{},
         namespace: Scope.Links = .{},
@@ -142,13 +142,13 @@ pub fn remoteHasGroup(remote: anytype, group: []const u8) bool {
 }
 
 modes: []const []const u8 = &.{"default"},
-environments: zoto.n.NamedMap(.name, Env) = .{},
-calls: zoto.n.NamedMap(.bind, PluginCall) = .{},
+environments: zoton.NamedMap(.name, Env) = .{},
+calls: zoton.NamedMap(.bind, PluginCall) = .{},
 workspace: []const u8,
-sources: zoto.n.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
+sources: zoton.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
 
-pipelines: zoto.n.NamedMap(.name, Pipeline) = .{},
-remotes: zoto.n.NamedMap(.name, Remote) = .{
+pipelines: zoton.NamedMap(.name, Pipeline) = .{},
+remotes: zoton.NamedMap(.name, Remote) = .{
     .items = &.{.{ .name = "local", .groups = "local" }},
 },
 
@@ -193,17 +193,17 @@ pub fn getEnvironment(self: @This(), name: []const u8) ?*const Env {
 pub const PluginCall = struct {
     bind: []const u8,
     call: []const u8,
-    vars: zoto.n.Map([]const u8) = .{},
-    artifacts: zoto.n.Map([]const u8) = .{},
+    vars: zoton.Map([]const u8) = .{},
+    artifacts: zoton.Map([]const u8) = .{},
     namespace: struct {
-        vars: zoto.n.Map(Scope.Ref) = .{},
+        vars: zoton.Map(Scope.Ref) = .{},
     } = .{},
 };
 
 pub const Env = struct {
     name: []const u8,
     uses: []const []const u8 = &.{},
-    vars: zoto.n.Map(?[]const u8) = .{},
+    vars: zoton.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
     calls: []const []const u8 = &.{},
     namespace: Scope.Links = .{},

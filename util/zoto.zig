@@ -2,8 +2,6 @@ const std = @import("std");
 
 const log = std.log.scoped(.zoto);
 
-pub const n = @import("zoton");
-
 const endian: std.lang.Endian = .little;
 
 /// Serialization and deserialization options
@@ -14,11 +12,113 @@ pub const Options = struct {
     hash: bool = true,
 };
 
-pub fn hasRepr(comptime T: type) bool {
+pub fn hasDecl(comptime T: type, comptime name: []const u8) bool {
     return switch (@typeInfo(T)) {
-        .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, "Zoto"),
+        .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(T, name),
         else => false,
     };
+}
+
+pub fn hasRepr(comptime T: type) bool {
+    return hasDecl(T, "Zoto");
+}
+
+pub fn methodErrUnion(comptime T: type, comptime field: []const u8) type {
+    return switch (@typeInfo(@typeInfo(@TypeOf(@field(T, field))).@"fn".return_type orelse unreachable)) {
+        .error_union => |u| u.error_set,
+        .error_set => |u| u,
+        else => error{},
+    };
+}
+
+pub fn methodReturnsError(comptime T: type, comptime field: []const u8) bool {
+    return switch (@typeInfo(@typeInfo(@TypeOf(@field(T, field))).@"fn".return_type orelse unreachable)) {
+        .error_union, .error_set => true,
+        else => false,
+    };
+}
+
+fn containsType(comptime seen: []const type, comptime T: type) bool {
+    return for (seen) |S| {
+        if (S == T)
+            break true;
+    } else false;
+}
+
+pub fn CustomErrorSet(
+    comptime T: type,
+    comptime repr_method: ?[]const u8,
+    comptime custom_method: ?[]const u8,
+) type {
+    @setEvalBranchQuota(100_000);
+    return customErrorSetSeen(T, repr_method, custom_method, &.{});
+}
+
+fn customErrorSetSeen(
+    comptime T: type,
+    comptime repr_method: ?[]const u8,
+    comptime custom_method: ?[]const u8,
+    comptime seen: []const type,
+) type {
+    switch (@typeInfo(T)) {
+        .@"struct", .@"union", .@"enum", .@"opaque", .optional, .pointer, .array, .error_union => {},
+        else => return error{},
+    }
+    return if (comptime containsType(seen, T))
+        error{}
+    else res: {
+        const next_seen = seen ++ &[_]type{T};
+
+        if (comptime hasRepr(T)) {
+            const self_err = if (comptime repr_method) |m|
+                if (comptime hasDecl(T, m))
+                    methodErrUnion(T, m)
+                else
+                    error{}
+            else
+                error{};
+            break :res self_err || customErrorSetSeen(T.Zoto, repr_method, custom_method, next_seen);
+        }
+
+        if (comptime custom_method) |m|
+            if (comptime hasDecl(T, m))
+                break :res methodErrUnion(T, m);
+
+        break :res switch (@typeInfo(T)) {
+            .@"struct" => |s| err_set: {
+                var E: type = error{};
+                for (s.field_types) |f_type|
+                    E = E || customErrorSetSeen(f_type, repr_method, custom_method, next_seen);
+                break :err_set E;
+            },
+            .@"union" => |u| err_set: {
+                var E: type = error{};
+                for (u.field_types) |f_type|
+                    E = E || customErrorSetSeen(f_type, repr_method, custom_method, next_seen);
+                break :err_set E;
+            },
+            .optional => |o| customErrorSetSeen(o.child, repr_method, custom_method, next_seen),
+            .pointer => |p| switch (p.size) {
+                .slice, .one => customErrorSetSeen(p.child, repr_method, custom_method, next_seen),
+                else => error{},
+            },
+            .array => |a| customErrorSetSeen(a.child, repr_method, custom_method, next_seen),
+            .error_union => |eu| customErrorSetSeen(eu.payload, repr_method, custom_method, next_seen),
+            else => error{},
+        };
+    };
+}
+
+pub fn SerializeError(comptime T: type) type {
+    return std.Io.Writer.Error || CustomErrorSet(T, "zotoFrom", null);
+}
+
+pub fn SerializeAllocError(comptime T: type) type {
+    return std.mem.Allocator.Error || SerializeError(T);
+}
+
+pub fn DeserializeErrorFor(comptime T: type) type {
+    return DeserializeError || CustomErrorSet(T, "zotoTo", null);
 }
 
 /// Get a 64-bit structural hash of type T
@@ -119,23 +219,28 @@ pub fn hashType(comptime T: type) u64 {
     return h;
 }
 
-pub fn serialize(writer: *std.Io.Writer, comptime T: type, value: T, opts: Options) std.Io.Writer.Error!void {
+pub fn serialize(writer: *std.Io.Writer, comptime T: type, value: T, opts: Options) SerializeError(T)!void {
     if (opts.header)
         try writer.writeAll("ZOTO");
     if (opts.hash)
         try writeInt(writer, u64, comptime hashType(T));
     try serializeValue(writer, T, value);
 }
-pub fn serializeAlloc(ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) (std.Io.Writer.Error || std.mem.Allocator.Error)![]const u8 {
+pub fn serializeAlloc(ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) SerializeAllocError(T)![]const u8 {
     var allocating: std.Io.Writer.Allocating = .init(ara);
     errdefer allocating.deinit();
     try serialize(&allocating.writer, T, value, opts);
     return try allocating.toOwnedSlice();
 }
 
-fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Writer.Error!void {
-    if (comptime hasRepr(T))
-        return try serializeValue(writer, T.Zoto, T.zotoFrom(value));
+fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeError(T)!void {
+    if (comptime hasRepr(T)) {
+        const repr = if (comptime methodReturnsError(T, "zotoFrom"))
+            try T.zotoFrom(value)
+        else
+            T.zotoFrom(value);
+        return try serializeValue(writer, T.Zoto, repr);
+    }
     const info = @typeInfo(T);
 
     switch (info) {
@@ -203,7 +308,7 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) std.Io.Wri
     }
 }
 
-pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, opts: Options) DeserializeError!T {
+pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, opts: Options) DeserializeErrorFor(T)!T {
     if (opts.header) {
         const header = try readSlice(src, 4);
         if (!std.mem.eql(u8, header, "ZOTO")) {
@@ -290,7 +395,6 @@ pub const DeserializeError = std.mem.Allocator.Error || error{
     AllocationRequired,
     InvalidHeader,
     TypeMismatch,
-    ZotoReprDeserializeError,
 };
 
 fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!struct { err: E } {
@@ -306,10 +410,13 @@ fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!stru
     } else .{ .err = @errorFromInt(try readInt(src, u16)) };
 }
 
-fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeError!T {
+fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeErrorFor(T)!T {
     if (comptime hasRepr(T)) {
         const repr = try deserializeValue(ara, src, T.Zoto);
-        return T.zotoTo(ara, repr) catch error.ZotoReprDeserializeError;
+        return if (comptime methodReturnsError(T, "zotoTo"))
+            try T.zotoTo(ara, repr)
+        else
+            T.zotoTo(ara, repr);
     }
     switch (@typeInfo(T)) {
         inline .int => return try readInt(src, T),

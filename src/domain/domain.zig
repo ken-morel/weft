@@ -130,7 +130,7 @@ pub fn writeFileAtomic(
         .permissions = opts.permissions,
     });
     defer atomic.deinit(io);
-    try atomic.file.writePositionalAll(io, content, 0);
+    try atomic.file.writeStreamingAll(io, content);
     if (opts.replace)
         try atomic.replace(io)
     else

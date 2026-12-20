@@ -424,8 +424,11 @@ pub const Permissions = Compermit(enum(u8) {
     workspace_system,
     /// Allow mounting arbitrary host paths via tune.io.mount
     host_mount,
+    /// Allow calling for plugins
+    plugin_call,
 }, struct {
     pub const monitor = &.{.monitor};
+    pub const default = &.{.plugin_call};
 }, struct {
     pub const sudo = &.{};
 });

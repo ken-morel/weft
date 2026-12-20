@@ -186,15 +186,13 @@ pub fn release(self: *@This(), io: std.Io) void {
 }
 
 fn formatFieldNames(comptime names: []const []const u8) []const u8 {
-    comptime {
-        var out: []const u8 = "";
-        for (names, 0..) |n, i| {
-            if (i > 0)
-                out = out ++ ", ";
-            out = out ++ n;
-        }
-        return out;
+    var out: []const u8 = "";
+    for (names, 0..) |n, i| {
+        if (i > 0)
+            out = out ++ ", ";
+        out = out ++ n;
     }
+    return out;
 }
 
 fn parseKeyHex(raw: []const u8) !struct { Crypt.Key, [64]u8 } {

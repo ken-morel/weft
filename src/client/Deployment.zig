@@ -5,7 +5,7 @@ const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const Weft = @import("../domain/Weft.zig");
 const crockford32 = @import("crockford32");
-const zoto = @import("zoto");
+const zoton = @import("zoton");
 const Project = @import("Project.zig");
 pub const Step = @import("Step.zig");
 
@@ -42,7 +42,7 @@ pub const Id = bitpack struct(u40) {
     }
 
     pub const Zoto = [8]u8;
-    pub inline fn zotoTo(_: ?std.mem.Allocator, z: Zoto) !@This() {
+    pub fn zotoTo(_: ?std.mem.Allocator, z: Zoto) !@This() {
         return parse(&z);
     }
     pub inline fn zotoFrom(s: @This()) Zoto {
@@ -296,7 +296,7 @@ pub fn save(self: @This(), io: std.Io, proj: Project) !void {
     });
     defer atomic.deinit(io);
     var writer = atomic.file.writer(io, &buffer);
-    try zoto.n.serialize(&writer.interface, @This(), self);
+    try zoton.serialize(&writer.interface, @This(), self);
     try writer.flush();
     try atomic.replace(io);
 }

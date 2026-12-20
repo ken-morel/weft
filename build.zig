@@ -107,21 +107,21 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const zoton = b.addModule("zoton", .{
-        .root_source_file = b.path("util/zoton.zig"),
+    const zoto = b.addModule("zoto", .{
+        .root_source_file = b.path("util/zoto.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
         .imports = &.{},
     });
 
-    const zoto = b.addModule("zoto", .{
-        .root_source_file = b.path("util/zoto.zig"),
+    const zoton = b.addModule("zoton", .{
+        .root_source_file = b.path("util/zoton.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
         .imports = &.{
-            .{ .name = "zoton", .module = zoton },
+            .{ .name = "zoto", .module = zoto },
         },
     });
 
