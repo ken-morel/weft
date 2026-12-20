@@ -155,8 +155,16 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io) !@This() {
 
     try self.proxies.ensureTotalCapacity(gpa, saved.proxies.len);
     for (saved.proxies) |p| {
-        if (isTaskDead(gpa, io, p.active_task, p.created_at))
+        if (isTaskDead(gpa, io, p.active_task, p.created_at)) {
+            log.info("skipping dead saved proxy {s}:{d} ({s}/{s}/{d})", .{
+                p.host,
+                p.listen_port,
+                p.active_task.workspace,
+                p.active_task.pipeline,
+                p.active_task.deployment,
+            });
             continue;
+        }
 
         const addr = std.Io.net.IpAddress.parse(
             p.host,
@@ -197,15 +205,32 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io) !@This() {
         };
 
         self.proxies.appendAssumeCapacity(proxy);
+        log.info("restored proxy {s}:{d} -> 127.0.0.1:{d} ({s}/{s}/{d})", .{
+            p.host,
+            p.listen_port,
+            p.active_port,
+            p.workspace,
+            p.pipeline,
+            p.active_task.deployment,
+        });
         _ = try spawn(io, acceptLoop, .{ gpa, io, proxy }, .{});
     }
+
+    log.info("loaded state from {s}: {d} allocation(s), {d} binding(s), {d} proxy(ies)", .{
+        save_path,
+        self.allocations.items.len,
+        self.bindings.items.len,
+        self.proxies.items.len,
+    });
 
     return self;
 }
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     return load(gpa, io) catch |err| err: {
-        if (err != error.FileNotFound) {
+        if (err == error.FileNotFound)
+            log.info("no saved state at {s}, starting empty", .{save_path})
+        else {
             log.err("Error loading saved state: {any}", .{err});
             if (@errorReturnTrace()) |trace|
                 std.debug.dumpErrorReturnTrace(trace);
@@ -264,6 +289,12 @@ pub fn save(self: *@This()) !void {
     defer self.gpa.free(data);
 
     try domain.writeFileAtomic(self.io, .cwd(), save_path, data, .{ .replace = true });
+    log.debug("saved state to {s}: {d} allocation(s), {d} binding(s), {d} proxy(ies)", .{
+        save_path,
+        self.allocations.items.len,
+        self.bindings.items.len,
+        self.proxies.items.len,
+    });
 }
 
 pub fn handle_plugin_call(
@@ -359,6 +390,12 @@ fn reapInactive(self: *@This(), io: std.Io) bool {
     while (i < self.allocations.items.len) {
         const item = self.allocations.items[i];
         if (isTaskDead(self.gpa, io, item.task, item.created_at)) {
+            log.info("reaped allocation port {d} ({s}/{s}/{d})", .{
+                item.port,
+                item.task.workspace,
+                item.task.pipeline,
+                item.task.deployment,
+            });
             item.task.freeDuped(self.gpa);
             _ = self.allocations.swapRemove(i);
             reaped = true;
@@ -369,6 +406,14 @@ fn reapInactive(self: *@This(), io: std.Io) bool {
     while (j < self.bindings.items.len) {
         const item = self.bindings.items[j];
         if (isTaskDead(self.gpa, io, item.task, item.created_at)) {
+            log.info("reaped binding {s}:{s} port {d} ({s}/{s}/{d})", .{
+                item.workspace,
+                item.name,
+                item.port,
+                item.task.workspace,
+                item.task.pipeline,
+                item.task.deployment,
+            });
             self.gpa.free(item.workspace);
             self.gpa.free(item.name);
             item.task.freeDuped(self.gpa);
@@ -408,6 +453,12 @@ fn allocPort(self: *@This(), io: std.Io, task_id: Task.Id) !u16 {
         .task = owned_task,
         .created_at = std.Io.Clock.now(.awake, io),
     });
+    log.info("allocated port {d} for {s}/{s}/{d}", .{
+        port,
+        task_id.workspace,
+        task_id.pipeline,
+        task_id.deployment,
+    });
     return port;
 }
 
@@ -422,6 +473,14 @@ fn bindPort(self: *@This(), io: std.Io, task_id: Task.Id, name: []const u8) !u16
             b.port = port;
             b.task = owned_task;
             b.created_at = now;
+            log.info("rebound {s}:{s} -> port {d} ({s}/{s}/{d})", .{
+                task_id.workspace,
+                name,
+                port,
+                task_id.workspace,
+                task_id.pipeline,
+                task_id.deployment,
+            });
             return port;
         };
 
@@ -438,6 +497,14 @@ fn bindPort(self: *@This(), io: std.Io, task_id: Task.Id, name: []const u8) !u16
         .port = port,
         .task = owned_task,
         .created_at = now,
+    });
+    log.info("bound {s}:{s} -> port {d} ({s}/{s}/{d})", .{
+        task_id.workspace,
+        name,
+        port,
+        task_id.workspace,
+        task_id.pipeline,
+        task_id.deployment,
     });
     return port;
 }
@@ -480,9 +547,25 @@ fn setupProxy(self: *@This(), io: std.Io, task_id: Task.Id, host: []const u8, li
                 proxy.active_task = owned_task;
                 proxy.created_at = now;
                 proxy.active_port.store(backend_port, .release);
+                log.info("proxy {s}:{d} switched immediately -> 127.0.0.1:{d} ({s}/{s}/{d})", .{
+                    proxy.host,
+                    proxy.listen_port,
+                    backend_port,
+                    task_id.workspace,
+                    task_id.pipeline,
+                    task_id.deployment,
+                });
             } else {
                 const watched = try task_id.dupe(self.gpa);
                 errdefer watched.freeDuped(self.gpa);
+                log.info("proxy {s}:{d} watching {s}/{s}/{d} (backend {d}) for swap", .{
+                    proxy.host,
+                    proxy.listen_port,
+                    task_id.workspace,
+                    task_id.pipeline,
+                    task_id.deployment,
+                    backend_port,
+                });
                 _ = try spawn(io, watchSwap, .{ self, io, proxy, watched, backend_port, now }, .{});
             }
             return backend_port;
@@ -515,6 +598,14 @@ fn setupProxy(self: *@This(), io: std.Io, task_id: Task.Id, host: []const u8, li
     };
 
     try self.proxies.append(self.gpa, proxy);
+    log.info("proxy listening on {s}:{d} -> 127.0.0.1:{d} ({s}/{s}/{d})", .{
+        host,
+        listen_port,
+        backend_port,
+        task_id.workspace,
+        task_id.pipeline,
+        task_id.deployment,
+    });
     _ = try spawn(io, acceptLoop, .{ self.gpa, io, proxy }, .{});
     return backend_port;
 }
@@ -543,11 +634,29 @@ fn watchSwap(
                 proxy.active_task = owned;
                 proxy.created_at = created_at;
                 proxy.active_port.store(new_port, .release);
+                log.info("proxy {s}:{d} swapped on serving -> 127.0.0.1:{d} ({s}/{s}/{d})", .{
+                    proxy.host,
+                    proxy.listen_port,
+                    new_port,
+                    new_task_id.workspace,
+                    new_task_id.pipeline,
+                    new_task_id.deployment,
+                });
                 self.save() catch |err|
                     log.err("failed to save state after proxy swap: {any}", .{err});
                 return;
             },
-            .done, .failed, .killed, .skipped => return,
+            .done, .failed, .killed, .skipped => {
+                log.info("proxy {s}:{d} canceled swap for {s}/{s}/{d} (status {s})", .{
+                    proxy.host,
+                    proxy.listen_port,
+                    new_task_id.workspace,
+                    new_task_id.pipeline,
+                    new_task_id.deployment,
+                    @tagName(status),
+                });
+                return;
+            },
             .preparing, .running, .harvesting, .frozen, .not_found => {},
         } else |_| {
             const now = std.Io.Clock.now(.awake, io);
@@ -570,6 +679,14 @@ fn watchSwap(
             proxy.active_task = owned;
             proxy.created_at = created_at;
             proxy.active_port.store(new_port, .release);
+            log.info("proxy {s}:{d} swapped after old task exited -> 127.0.0.1:{d} ({s}/{s}/{d})", .{
+                proxy.host,
+                proxy.listen_port,
+                new_port,
+                new_task_id.workspace,
+                new_task_id.pipeline,
+                new_task_id.deployment,
+            });
             self.save() catch |err|
                 log.err("failed to save state after proxy swap: {any}", .{err});
             return;

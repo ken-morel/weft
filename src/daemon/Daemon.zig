@@ -7,6 +7,7 @@ const Task = @import("../domain/Task.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const supervisor = @import("../supervisor/supervisor.zig");
 const CGroup2 = @import("CGroup2");
+const EventFd = @import("EventFd");
 const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
@@ -208,12 +209,6 @@ pub fn _runSystemServer(self: *@This()) !void {
     }
 }
 
-fn handleSignal(sig: std.posix.SIG) callconv(.c) void {
-    const log = std.log.scoped(.handleSignal);
-    log.info("received {s}, shutting down", .{@tagName(sig)});
-    std.process.exit(0);
-}
-
 fn recoverActiveTasks(self: *@This()) !void {
     const log = std.log.scoped(.respawn_active);
     var tasks = Task.iterate(self.io) catch |err|
@@ -339,6 +334,11 @@ pub fn run(self: *@This()) !void {
     }
     try self.recoverActiveTasks();
 
+    var sig_ev: EventFd = try .init(.{ .signal = .{
+        .signals = &.{ .INT, .TERM },
+    } });
+    defer sig_ev.deinit();
+
     var group: std.Io.Group = .init;
 
     _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
@@ -348,7 +348,13 @@ pub fn run(self: *@This()) !void {
     log.info("starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
     defer log.info("stopped", .{});
 
-    try group.await(self.io);
+    while (true)
+        if (try sig_ev.wait(null))
+            if (sig_ev.readSignal()) |sig| {
+                log.info("received {s}, shutting down", .{@tagName(sig)});
+                break;
+            };
+    group.cancel(self.io);
 }
 
 pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {
