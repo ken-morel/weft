@@ -23,7 +23,7 @@ pub fn hasRepr(comptime T: type) bool {
     return hasDecl(T, "Zoto");
 }
 
-pub fn methodErrUnion(comptime T: type, comptime field: []const u8) type {
+pub fn MethodErrUnion(comptime T: type, comptime field: []const u8) type {
     return switch (@typeInfo(@typeInfo(@TypeOf(@field(T, field))).@"fn".return_type orelse unreachable)) {
         .error_union => |u| u.error_set,
         .error_set => |u| u,
@@ -51,10 +51,10 @@ pub fn CustomErrorSet(
     comptime custom_method: ?[]const u8,
 ) type {
     @setEvalBranchQuota(100_000);
-    return customErrorSetSeen(T, repr_method, custom_method, &.{});
+    return CustomErrorSetSeen(T, repr_method, custom_method, &.{});
 }
 
-fn customErrorSetSeen(
+fn CustomErrorSetSeen(
     comptime T: type,
     comptime repr_method: ?[]const u8,
     comptime custom_method: ?[]const u8,
@@ -72,38 +72,38 @@ fn customErrorSetSeen(
         if (comptime hasRepr(T)) {
             const self_err = if (comptime repr_method) |m|
                 if (comptime hasDecl(T, m))
-                    methodErrUnion(T, m)
+                    MethodErrUnion(T, m)
                 else
                     error{}
             else
                 error{};
-            break :res self_err || customErrorSetSeen(T.Zoto, repr_method, custom_method, next_seen);
+            break :res self_err || CustomErrorSetSeen(T.Zoto, repr_method, custom_method, next_seen);
         }
 
         if (comptime custom_method) |m|
             if (comptime hasDecl(T, m))
-                break :res methodErrUnion(T, m);
+                break :res MethodErrUnion(T, m);
 
         break :res switch (@typeInfo(T)) {
             .@"struct" => |s| err_set: {
                 var E: type = error{};
                 for (s.field_types) |f_type|
-                    E = E || customErrorSetSeen(f_type, repr_method, custom_method, next_seen);
+                    E = E || CustomErrorSetSeen(f_type, repr_method, custom_method, next_seen);
                 break :err_set E;
             },
             .@"union" => |u| err_set: {
                 var E: type = error{};
                 for (u.field_types) |f_type|
-                    E = E || customErrorSetSeen(f_type, repr_method, custom_method, next_seen);
+                    E = E || CustomErrorSetSeen(f_type, repr_method, custom_method, next_seen);
                 break :err_set E;
             },
-            .optional => |o| customErrorSetSeen(o.child, repr_method, custom_method, next_seen),
+            .optional => |o| CustomErrorSetSeen(o.child, repr_method, custom_method, next_seen),
             .pointer => |p| switch (p.size) {
-                .slice, .one => customErrorSetSeen(p.child, repr_method, custom_method, next_seen),
+                .slice, .one => CustomErrorSetSeen(p.child, repr_method, custom_method, next_seen),
                 else => error{},
             },
-            .array => |a| customErrorSetSeen(a.child, repr_method, custom_method, next_seen),
-            .error_union => |eu| customErrorSetSeen(eu.payload, repr_method, custom_method, next_seen),
+            .array => |a| CustomErrorSetSeen(a.child, repr_method, custom_method, next_seen),
+            .error_union => |eu| CustomErrorSetSeen(eu.payload, repr_method, custom_method, next_seen),
             else => error{},
         };
     };

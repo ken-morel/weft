@@ -8,7 +8,51 @@ const zoton = @import("zoton");
 const domain = @import("../domain/domain.zig");
 
 const log = std.log.scoped(.plugin_port);
-pub const Argz = plugin.DefaultArgz("Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying");
+pub const Argz = union(enum) {
+    pub const doc = "Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying";
+    pub const doc_run = "Run the plugin process over stdin/stdout (invoked by the daemon)";
+    pub const doc_install = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
+    pub const doc_uninstall = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
+    pub const doc_state = "Display saved port allocations, bindings, and proxies from the state file";
+
+    run: struct {
+        pub const doc = "Run the plugin process over stdin/stdout (invoked by the daemon)";
+    },
+    install: struct {
+        pub const doc = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
+    },
+    uninstall: struct {
+        pub const doc = "Remove the plugin launcher from /var/lib/weft/plugin/ (requires root)";
+    },
+    state: struct {
+        pub const doc = "Display saved port allocations, bindings, and proxies from the state file";
+    },
+};
+
+pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state")) !void {
+    var stdout: std.Io.File = .stdout();
+    var write_buf: [4 << 10]u8 = undefined;
+    var writer = stdout.writer(io, &write_buf);
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    var data: []const u8 = std.Io.Dir.cwd().readFileAlloc(
+        io,
+        save_path,
+        arena.allocator(),
+        .unlimited,
+    ) catch |err|
+        if (err == error.FileNotFound) {
+            try writer.interface.print("No saved state at {s}\n", .{save_path});
+            return try writer.interface.flush();
+        } else return err;
+
+    const saved = try zoto.deserialize(arena.allocator(), &data, Zoto, zoto_options);
+    try zoton.serialize(&writer.interface, Zoto, saved);
+    try writer.interface.writeByte('\n');
+    try writer.interface.flush();
+}
 
 pub const manifest: plugin.Manifest = .{
     .ports = 16,
@@ -236,18 +280,25 @@ pub fn handle_plugin_call(
     self.lock.lock(io) catch return error.GenericError;
     defer self.lock.unlock(io);
 
-    self.reapInactive(io);
+    const reaped = self.reapInactive(io);
 
     if (std.mem.eql(u8, call.spec, "alloc")) {
         const port = self.allocPort(io, call.task) catch return error.GenericError;
+        self.save() catch |err|
+            log.err("failed to save state after alloc: {any}", .{err});
         return portResLeaky(ara, port) catch return error.GenericError;
     } else if (std.mem.startsWith(u8, call.spec, "bind:")) {
         const name = call.spec["bind:".len..];
         if (name.len == 0)
             return error.InvalidArgument;
         const port = self.bindPort(io, call.task, name) catch return error.GenericError;
+        self.save() catch |err|
+            log.err("failed to save state after bind: {any}", .{err});
         return portResLeaky(ara, port) catch return error.GenericError;
     } else if (std.mem.startsWith(u8, call.spec, "get:")) {
+        if (reaped)
+            self.save() catch |err|
+                log.err("failed to save state after reap: {any}", .{err});
         const name = call.spec["get:".len..];
         if (name.len == 0)
             return error.InvalidArgument;
@@ -259,13 +310,25 @@ pub fn handle_plugin_call(
         if (listen_port == 0)
             return error.InvalidArgument;
         const host = call.namespace.vars.get("host") orelse "127.0.0.1";
-        const port = self.setupProxy(io, call.task, host, listen_port) catch |err|
+        const port = self.setupProxy(
+            io,
+            call.task,
+            host,
+            listen_port,
+        ) catch |err|
             return if (err == error.PortInUseByOther)
                 error.InvalidArgument
             else
                 error.GenericError;
+        self.save() catch |err|
+            log.err("failed to save state after proxy: {any}", .{err});
         return portResLeaky(ara, port) catch return error.GenericError;
-    } else return error.InvalidArgument;
+    } else {
+        if (reaped)
+            self.save() catch |err|
+                log.err("failed to save state after reap: {any}", .{err});
+        return error.InvalidArgument;
+    }
 }
 
 fn portResLeaky(ara: std.mem.Allocator, port: u16) !proto.plugin.call.Res {
@@ -294,13 +357,15 @@ fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: std.I
     }
 }
 
-fn reapInactive(self: *@This(), io: std.Io) void {
+fn reapInactive(self: *@This(), io: std.Io) bool {
+    var reaped: bool = false;
     var i: usize = 0;
     while (i < self.allocations.items.len) {
         const item = self.allocations.items[i];
         if (isTaskDead(self.gpa, io, item.task, item.created_at)) {
             item.task.freeDuped(self.gpa);
             _ = self.allocations.swapRemove(i);
+            reaped = true;
         } else i += 1;
     }
 
@@ -312,8 +377,10 @@ fn reapInactive(self: *@This(), io: std.Io) void {
             self.gpa.free(item.name);
             item.task.freeDuped(self.gpa);
             _ = self.bindings.swapRemove(j);
+            reaped = true;
         } else j += 1;
     }
+    return reaped;
 }
 
 fn isPortAllocated(self: @This(), port: u16) bool {
@@ -420,7 +487,7 @@ fn setupProxy(self: *@This(), io: std.Io, task_id: Task.Id, host: []const u8, li
             } else {
                 const watched = try task_id.dupe(self.gpa);
                 errdefer watched.freeDuped(self.gpa);
-                _ = try spawn(io, watchSwap, .{ self.gpa, io, proxy, watched, backend_port, now }, .{});
+                _ = try spawn(io, watchSwap, .{ self, io, proxy, watched, backend_port, now }, .{});
             }
             return backend_port;
         };
@@ -457,19 +524,22 @@ fn setupProxy(self: *@This(), io: std.Io, task_id: Task.Id, host: []const u8, li
 }
 
 fn watchSwap(
-    gpa: std.mem.Allocator,
+    self: *@This(),
     io: std.Io,
     proxy: *Proxy,
     new_task_id: Task.Id,
     new_port: u16,
     created_at: std.Io.Timestamp,
 ) !void {
+    const gpa = self.gpa;
     defer new_task_id.freeDuped(gpa);
     const new_task: Task = .{ .id = new_task_id };
 
     while (true) {
         if (new_task.readStatus(gpa, io)) |status| switch (status) {
             .serving => {
+                try self.lock.lock(io);
+                defer self.lock.unlock(io);
                 try proxy.lock.lock(io);
                 defer proxy.lock.unlock(io);
                 const owned = try new_task_id.dupe(gpa);
@@ -477,6 +547,8 @@ fn watchSwap(
                 proxy.active_task = owned;
                 proxy.created_at = created_at;
                 proxy.active_port.store(new_port, .release);
+                self.save() catch |err|
+                    log.err("failed to save state after proxy swap: {any}", .{err});
                 return;
             },
             .done, .failed, .killed, .skipped => return,
@@ -493,6 +565,8 @@ fn watchSwap(
             break :old_dead isTaskDead(gpa, io, proxy.active_task, proxy.created_at);
         };
         if (old_dead) {
+            try self.lock.lock(io);
+            defer self.lock.unlock(io);
             try proxy.lock.lock(io);
             defer proxy.lock.unlock(io);
             const owned = try new_task_id.dupe(gpa);
@@ -500,6 +574,8 @@ fn watchSwap(
             proxy.active_task = owned;
             proxy.created_at = created_at;
             proxy.active_port.store(new_port, .release);
+            self.save() catch |err|
+                log.err("failed to save state after proxy swap: {any}", .{err});
             return;
         }
 

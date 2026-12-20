@@ -32,7 +32,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, name: []const u8) !void {
     defer gpa.free(dir_path);
     const run_path = try gpa.print(paths.plugin_run, .{name});
     defer gpa.free(run_path);
-    const script = try gpa.print("#!/bin/sh\nexec {s} plugin {s} run\n", .{ paths.weft_binary, name });
+    const script = try gpa.print("#!/bin/sh\nexec {s}$WEFT_WORLD plugin {s} run\n", .{ paths.weft_world_exe_prefix, name });
     defer gpa.free(script);
 
     const cwd: std.Io.Dir = .cwd();
@@ -162,7 +162,7 @@ pub fn Plugin(comptime T: type) type {
                 };
                 errdefer zocket.close(io) catch {};
 
-                _ = try spawn(io, handle, .{ self, io, zocket }, .{
+                _ = try spawn(io, handle, .{ self, zocket }, .{
                     .group = &group,
                 });
 

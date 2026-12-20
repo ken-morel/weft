@@ -12,6 +12,8 @@ const zoton = @import("zoton");
 const Crypt = @import("../wire/Crypt.zig");
 const Workspace = @import("../domain/Workspace.zig");
 
+pub const weft_binary = "/usr/local/bin/weft";
+
 pub const Isolate = bitpack struct(u8) {
     cgroups: bool,
     mount: bool,
@@ -153,7 +155,7 @@ pub const InitSystem = enum {
             .openrc => &.{ "rc-service", svc, "start" },
             .none => {
                 try domain.spawnDetach(io, .{
-                    .argv = &.{ "/bin/sh", "-c", "nohup " ++ paths.weft_binary ++ " daemon run &!" },
+                    .argv = &.{ "/bin/sh", "-c", "nohup " ++ weft_binary ++ " daemon run &!" },
                     .stdin = .ignore,
                     .stdout = .ignore,
                     .stderr = .ignore,
@@ -264,7 +266,7 @@ pub const InitSystem = enum {
                             \\command_args="daemon run"
                             \\command_background="yes"
                             \\pidfile="{s}"
-                        , .{ paths.weft_binary, paths.weft_pid }),
+                        , .{ weft_binary, paths.weft_pid }),
 
                         .sub_path = "/etc/init.d/weft",
                         .flags = .{
@@ -304,13 +306,13 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
     install_exe: {
         const exe_path = try std.process.executablePathAlloc(io, alloc);
 
-        if (!std.mem.eql(u8, exe_path, paths.weft_binary))
-            try cwd.copyFile(exe_path, cwd, paths.weft_binary, io, .{});
+        if (!std.mem.eql(u8, exe_path, weft_binary))
+            try cwd.copyFile(exe_path, cwd, weft_binary, io, .{});
 
         break :install_exe;
     }
 
-    log.debug("installed binary to {s}", .{paths.weft_binary});
+    log.debug("installed binary to {s}", .{weft_binary});
 
     write_config: {
         var config = try Config.fromTemplate(template);

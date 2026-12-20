@@ -205,16 +205,8 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             try mount.bind(host_home, user_home_rel, .{ .read_only = false, .allow_exec = true });
             try mount.bind(host_cwd, "work", .{ .read_only = false, .allow_exec = true });
 
-            var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-            const weft_exe: [:0]const u8 = if (cwd.readLink(io, "/proc/self/exe", &exe_buf)) |exe_len| blk: {
-                const resolved = exe_buf[0..exe_len];
-                break :blk if (std.mem.endsWith(u8, resolved, " (deleted)"))
-                    paths.weft_binary
-                else
-                    try balloc.dupeSentinel(u8, resolved, 0);
-            } else |_| paths.weft_binary;
             try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "usr/local/bin/weft" });
-            try mount.bind(weft_exe, "usr/local/bin/weft", .{ .read_only = true, .allow_exec = true });
+            try mount.bind("/proc/self/exe", "usr/local/bin/weft", .{ .read_only = true, .allow_exec = true });
 
             try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "run/weft/supervisor.sock" });
             try mount.bind(host_sock, "run/weft/supervisor.sock", .{ .read_only = false });

@@ -4,7 +4,6 @@ const log = std.log.scoped(.paths);
 pub const weft_lib = "/var/lib/weft/";
 pub const weft_config = "/etc/weft/";
 pub const weft_run = "/run/weft/";
-pub const weft_binary = "/usr/local/bin/weft";
 
 pub const weft_world = weft_lib ++ "worlds/";
 pub const weft_world_lock = weft_world ++ ".lock";

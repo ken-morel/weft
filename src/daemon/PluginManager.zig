@@ -6,6 +6,7 @@ const proto = @import("../domain/proto.zig");
 const Scope = @import("../domain/Scope.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
+const World = @import("World.zig");
 
 pub const Plugin = struct {
     child: std.process.Child,
@@ -14,7 +15,7 @@ pub const Plugin = struct {
     warp: Warp,
     warp_task: ?std.Io.Future(std.Io.Cancelable!void),
 
-    pub fn load(io: std.Io, gpa: std.mem.Allocator, name: []const u8) !*@This() {
+    pub fn load(io: std.Io, gpa: std.mem.Allocator, world: World, name: []const u8) !*@This() {
         const log = std.log.scoped(.plugin_load);
         const dir = try gpa.print(paths.plugin, .{name});
         defer gpa.free(dir);
@@ -23,9 +24,14 @@ pub const Plugin = struct {
 
         log.info("Launching plugin {s} from {s}", .{ name, run });
 
+        var env: std.process.Environ.Map = .init(gpa);
+        defer env.deinit();
+        try env.put("WEFT_WORLD", &world.uuid.toString());
+
         var child = try std.process.spawn(io, .{
             .argv = &.{run},
             .cwd = .{ .path = dir },
+            .environ_map = &env,
             .stderr = .inherit,
             .stdin = .pipe,
             .stdout = .pipe,
@@ -69,14 +75,15 @@ pub const Plugin = struct {
 
 lock: std.Io.RwLock,
 plugins: std.StringHashMapUnmanaged(*Plugin),
-
+world: World,
 gpa: std.mem.Allocator,
 
-pub inline fn init(gpa: std.mem.Allocator) !@This() {
+pub inline fn init(gpa: std.mem.Allocator, world: World) !@This() {
     return .{
         .lock = .init,
         .gpa = gpa,
         .plugins = .empty,
+        .world = world,
     };
 }
 pub fn loadAll(self: *@This(), io: std.Io) !void {
@@ -95,7 +102,7 @@ pub fn load(self: *@This(), io: std.Io, name: []const u8) !void {
         return error.PluginAlreadyLoaded;
     const owned_name = try self.gpa.dupe(u8, name);
     errdefer self.gpa.free(owned_name);
-    const plugin: *Plugin = try .load(io, self.gpa, name);
+    const plugin: *Plugin = try .load(io, self.gpa, self.world, name);
     errdefer plugin.destroy(self.gpa, io);
     try self.plugins.put(self.gpa, owned_name, plugin);
 }
