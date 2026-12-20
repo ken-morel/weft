@@ -30,6 +30,7 @@ stats_server: StatsServer,
 clients: ClientManager,
 plugins: PluginManager,
 world: World,
+sig_ev: EventFd,
 
 pub const AuthConn = struct {
     write_crypt: Crypt,
@@ -38,6 +39,7 @@ pub const AuthConn = struct {
 };
 
 pub fn deinit(self: *@This()) void {
+    self.sig_ev.deinit();
     self.server.deinit(self.io);
     self.stats_server.deinit();
     self.config_arena.deinit();
@@ -47,6 +49,11 @@ pub fn deinit(self: *@This()) void {
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: World) !@This() {
     const log = std.log.scoped(.daemon);
+    var sig_ev: EventFd = try .init(.{ .signal = .{
+        .signals = &.{ .INT, .TERM },
+    } });
+    errdefer sig_ev.deinit();
+
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer config_arena.deinit();
     const config = try DaemonInstall.readConfig(config_arena.allocator(), io);
@@ -80,6 +87,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
         .clients = clients,
         .plugins = plugins,
         .world = world,
+        .sig_ev = sig_ev,
     };
 }
 
@@ -276,6 +284,7 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
     try paths.ensureDirs(io);
     if (try World.locate(io, gpa)) |world| {
         var daemon: @This() = try .init(gpa, io, try .init(io), world);
+        defer daemon.deinit();
         try daemon.run();
     } else {
         const lock = try World.lock(io);
@@ -334,12 +343,8 @@ pub fn run(self: *@This()) !void {
     }
     try self.recoverActiveTasks();
 
-    var sig_ev: EventFd = try .init(.{ .signal = .{
-        .signals = &.{ .INT, .TERM },
-    } });
-    defer sig_ev.deinit();
-
     var group: std.Io.Group = .init;
+    defer group.cancel(self.io);
 
     _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
     _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
@@ -349,12 +354,11 @@ pub fn run(self: *@This()) !void {
     defer log.info("stopped", .{});
 
     while (true)
-        if (try sig_ev.wait(null))
-            if (sig_ev.readSignal()) |sig| {
+        if (try self.sig_ev.wait(null))
+            if (self.sig_ev.readSignal()) |sig| {
                 log.info("received {s}, shutting down", .{@tagName(sig)});
                 break;
             };
-    group.cancel(self.io);
 }
 
 pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {
