@@ -1,0 +1,89 @@
+.{
+    .workspace = "port_test",
+    .modes = .{"default"},
+    .remotes = .{
+        .local = .{ .groups = "local" },
+    },
+    .sources = .{
+        .public =
+        \\public/
+        ,
+    },
+    .calls = .{
+        .alloc_port = .{ .call = "builtin.port:alloc" },
+        .bind_web = .{ .call = "builtin.port:bind:web" },
+        .get_web = .{ .call = "builtin.port:get:web" },
+        .proxy_web = .{ .call = "builtin.port:proxy:8088" },
+    },
+    .environments = .{
+        .sws = .{
+            .pkgs = .{
+                "vk8qfk3ag9rkbxcnbk4f50kgz2s0ijww-static-web-server-2.44.0",
+            },
+        },
+    },
+    .pipelines = .{
+        .alloc_check = .{
+            .out = .{},
+            .run = .{ .file = "alloc_check" },
+            .env = .{
+                .namespace = .{
+                    .calls = .{"alloc_port"},
+                    .vars = .{
+                        .PORT = "alloc_port.port",
+                    },
+                },
+            },
+        },
+        .serve_bound = .{
+            .in = .{"@public"},
+            .out = .{},
+            .run = .{ .file = "serve_bound" },
+            .sibling = .{ .then = .kill },
+            .service = .{
+                .ready = .{ .after = 2 },
+            },
+            .env = .{
+                .uses = .{"sws"},
+                .namespace = .{
+                    .calls = .{"bind_web"},
+                    .vars = .{
+                        .PORT = "bind_web.port",
+                    },
+                },
+            },
+        },
+        .lookup_bound = .{
+            .out = .{},
+            .run = .{ .file = "lookup_bound" },
+            .env = .{
+                .namespace = .{
+                    .calls = .{"get_web"},
+                    .vars = .{
+                        .BOUND_PORT = "get_web.port",
+                    },
+                },
+            },
+        },
+        .serve_proxy = .{
+            .in = .{"@public"},
+            .out = .{},
+            .run = .{ .file = "serve_proxy" },
+            .sibling = .{ .then = .kill },
+            .service = .{
+                .ready = .{ .after = 15 },
+                .siblings = .ready,
+            },
+            .env = .{
+                .uses = .{"sws"},
+
+                .namespace = .{
+                    .calls = .{"proxy_web"},
+                    .vars = .{
+                        .PORT = "proxy_web.port",
+                    },
+                },
+            },
+        },
+    },
+}

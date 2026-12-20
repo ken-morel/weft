@@ -94,8 +94,7 @@ pub const Pipeline = struct {
         uses: []const []const u8 = &.{},
         vars: zoton.Map(?[]const u8) = .{},
         pkgs: []const []const u8 = &.{},
-        calls: []const []const u8 = &.{},
-        namespace: Scope.Links = .{},
+        namespace: Env.Namespace = .{},
     } = .{},
 
     pub fn environ(self: @This()) Env {
@@ -103,7 +102,6 @@ pub const Pipeline = struct {
             .uses = self.env.uses,
             .vars = self.env.vars,
             .pkgs = self.env.pkgs,
-            .calls = self.env.calls,
             .namespace = self.env.namespace,
             .name = self.name,
         };
@@ -201,12 +199,17 @@ pub const PluginCall = struct {
 };
 
 pub const Env = struct {
+    pub const Namespace = struct {
+        calls: []const []const u8 = &.{},
+        vars: zoton.Map(Scope.Ref) = .{},
+        pkgs: []const []const u8 = &.{},
+    };
+
     name: []const u8,
     uses: []const []const u8 = &.{},
     vars: zoton.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
-    calls: []const []const u8 = &.{},
-    namespace: Scope.Links = .{},
+    namespace: Namespace = .{},
 };
 pub fn hasMode(self: @This(), mode: []const u8) bool {
     return for (self.modes) |m| {

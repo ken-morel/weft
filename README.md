@@ -892,7 +892,7 @@ struct {
 - **Source inputs (`@<source>`)**: References an entry in `.sources` (e.g. `"@web"`, or `"@src"` for the default root source). Extracted directly into the task's working directory.
 - **Artifact inputs (`<artifact>`)**: References an output produced by another pipeline. Mounted read-only at `$IN/<artifact>/`.
 - **Outputs (`.out`)**: When `null` (default), the pipeline implicitly declares a single output named `<pipeline_name>` at `$OUT/<pipeline_name>/`. Set `.out = .{}` for tasks that produce no artifacts, or `.out = .{ "bin", "assets" }` for multiple named outputs.
-- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, `.env.vars` keys, `.env.calls` bind names, `.env.namespace.vars` keys, and `.env.namespace.pkgs` may be prefixed with `<mode>:` (e.g. `"prod:migrate"`, `.@"prod:LOG_LEVEL" = "info"`, or `.@"prod:http" = .{ .call = "port:alloc" }`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
+- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, `.env.vars` keys, `.env.namespace.calls` bind names, `.env.namespace.vars` keys, and `.env.namespace.pkgs` may be prefixed with `<mode>:` (e.g. `"prod:migrate"`, `.@"prod:LOG_LEVEL" = "info"`, or `.@"prod:http" = .{ .call = "builtin.port:alloc" }`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
 
 #### `.run`
 
@@ -1231,12 +1231,12 @@ Weft plugins are daemon-side extensions that dynamically contribute environment 
 
 ### Configuring Plugin Calls in `weft/weft.zon`
 
-Plugin calls are defined once in the top-level `.calls` map (guaranteeing globally unique namespace names with zero collisions) and referenced by name in `.env.calls` (both in reusable `.environments.<name>` and per-pipeline `.env`):
+Plugin calls are defined once in the top-level `.calls` map (guaranteeing globally unique namespace names with zero collisions) and referenced by name in `.env.namespace.calls` (both in reusable `.environments.<name>` and per-pipeline `.env`):
 
 ```zig
 .calls = .{
     .http = .{
-        .call = "port:bind:api", // "<plugin>:<spec>"
+        .call = "builtin.port:bind:api", // "<plugin>:<spec>"
         .vars = .{ .host = "127.0.0.1" }, // literal vars -> in.vars
     },
     .check = .{
@@ -1249,8 +1249,8 @@ Plugin calls are defined once in the top-level `.calls` map (guaranteeing global
 },
 .environments = .{
     .web_port = .{
-        .calls = .{"http"},
         .namespace = .{
+            .calls = .{"http"},
             .vars = .{ .PORT = "http.port" }, // pull `port` from `http` namespace
         },
     },
@@ -1260,11 +1260,11 @@ Plugin calls are defined once in the top-level `.calls` map (guaranteeing global
         .in = .{ "@api", "api_build" },
         .env = .{
             .uses = .{"web_port"},
-            .calls = .{"check"}, // mode prefixes work here too, e.g. "prod:check"
             .vars = .{
                 .PORT = null, // inherits `http.port` from `web_port`
             },
             .namespace = .{
+                .calls = .{"check"}, // mode prefixes work here too, e.g. "prod:check"
                 .pkgs = .{"check"}, // include package set returned by `check`
             },
         },

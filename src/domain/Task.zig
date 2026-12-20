@@ -805,7 +805,7 @@ pub const Plan = struct {
                 } else try ns_vars.put(alloc, name, entry.@"1");
             };
 
-        for (env.calls) |call_spec|
+        for (env.namespace.calls) |call_spec|
             if (Weft.stripMode(mode, call_spec)) |bind_name| {
                 if (hasBind(available_binds.items, bind_name))
                     continue;

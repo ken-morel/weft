@@ -12,7 +12,7 @@
     },
     .calls = .{
         .port = .{
-            .call = "port:alloc",
+            .call = "builtin.port:alloc",
         },
     },
     .environments = .{
@@ -56,13 +56,18 @@
                 .vars = .{
                     .@"pages:BASE_PATH" = "/weft",
                 },
-                .calls = .{"port"},
+                .namespace = .{
+                    .calls = .{"port"},
+                },
             },
         },
         .site_run = .{
             .in = .{"site_build"},
             .out = .{},
             .sibling = .{ .then = .kill },
+            .service = .{
+                .ready = .{ .after = 15 },
+            },
             .env = .{
                 .uses = .{"bun"},
                 .vars = .{
