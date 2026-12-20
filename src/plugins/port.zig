@@ -1,0 +1,383 @@
+const std = @import("std");
+const proto = @import("../domain/proto.zig");
+const spawn = @import("../domain/spawn.zig").spawn;
+const Task = @import("../domain/Task.zig");
+const plugin = @import("../plugin.zig");
+const zoto = @import("zoto");
+
+pub const Argz = plugin.DefaultArgz("Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying");
+
+pub const manifest: plugin.Manifest = .{
+    .ports = 16,
+    .queue_size = 4,
+};
+
+const grace_period_ns: i96 = 30 * std.time.ns_per_s;
+
+const Allocation = struct {
+    port: u16,
+    task: Task.Id,
+    created_at: std.Io.Timestamp,
+};
+
+const Binding = struct {
+    workspace: []const u8,
+    name: []const u8,
+    port: u16,
+    task: Task.Id,
+    created_at: std.Io.Timestamp,
+};
+
+const Proxy = struct {
+    host: []const u8,
+    listen_port: u16,
+    workspace: []const u8,
+    pipeline: []const u8,
+    active_port: std.atomic.Value(u16),
+    server: std.Io.net.Server,
+    lock: std.Io.Mutex = .init,
+    active_task: Task.Id,
+    created_at: std.Io.Timestamp,
+};
+
+gpa: std.mem.Allocator,
+lock: std.Io.Mutex = .init,
+allocations: std.ArrayList(Allocation) = .empty,
+bindings: std.ArrayList(Binding) = .empty,
+proxies: std.ArrayList(*Proxy) = .empty,
+
+pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
+    _ = io;
+    return .{
+        .gpa = gpa,
+    };
+}
+
+pub fn handle_plugin_call(
+    self: *@This(),
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    ctx: *plugin.Context,
+    call: proto.plugin.call.Req,
+) proto.plugin.call.Error!proto.plugin.call.Res {
+    _ = gpa;
+    const ara = ctx.ara;
+    self.lock.lock(io) catch return error.GenericError;
+    defer self.lock.unlock(io);
+
+    self.reapInactive(io);
+
+    if (std.mem.eql(u8, call.spec, "alloc")) {
+        const port = self.allocPort(io, call.task) catch return error.GenericError;
+        return portResLeaky(ara, port) catch return error.GenericError;
+    } else if (std.mem.startsWith(u8, call.spec, "bind:")) {
+        const name = call.spec["bind:".len..];
+        if (name.len == 0)
+            return error.InvalidArgument;
+        const port = self.bindPort(io, call.task, name) catch return error.GenericError;
+        return portResLeaky(ara, port) catch return error.GenericError;
+    } else if (std.mem.startsWith(u8, call.spec, "get:")) {
+        const name = call.spec["get:".len..];
+        if (name.len == 0)
+            return error.InvalidArgument;
+        const port = self.getBinding(call.task.workspace, name) orelse return error.InvalidArgument;
+        return portResLeaky(ara, port) catch return error.GenericError;
+    } else if (std.mem.startsWith(u8, call.spec, "proxy:")) {
+        const port_str = call.spec["proxy:".len..];
+        const listen_port = std.fmt.parseInt(u16, port_str, 10) catch return error.InvalidArgument;
+        if (listen_port == 0)
+            return error.InvalidArgument;
+        const host = call.namespace.vars.get("host") orelse "127.0.0.1";
+        const port = self.setupProxy(io, call.task, host, listen_port) catch |err|
+            return if (err == error.PortInUseByOther)
+                error.InvalidArgument
+            else
+                error.GenericError;
+        return portResLeaky(ara, port) catch return error.GenericError;
+    } else return error.InvalidArgument;
+}
+
+fn portResLeaky(ara: std.mem.Allocator, port: u16) !proto.plugin.call.Res {
+    var vars: zoto.n.Map([]const u8) = .empty;
+    const port_str = try ara.print("{d}", .{port});
+    try vars.set(ara, "port", port_str);
+    return .{
+        .namespace = .{
+            .vars = vars,
+        },
+    };
+}
+
+fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: std.Io.Timestamp) bool {
+    const task: Task = .{ .id = id };
+    if (task.readStatus(gpa, io)) |status|
+        return switch (status) {
+            .done, .failed, .killed, .skipped => true,
+            .preparing, .running, .serving, .harvesting, .frozen, .not_found => false,
+        }
+    else |_| {
+        const now = std.Io.Clock.now(.awake, io);
+        if (now.nanoseconds - created_at.nanoseconds < grace_period_ns)
+            return false;
+        return !(task.isActive(gpa, io) catch false);
+    }
+}
+
+fn reapInactive(self: *@This(), io: std.Io) void {
+    var i: usize = 0;
+    while (i < self.allocations.items.len) {
+        const item = self.allocations.items[i];
+        if (isTaskDead(self.gpa, io, item.task, item.created_at)) {
+            item.task.freeDuped(self.gpa);
+            _ = self.allocations.swapRemove(i);
+        } else i += 1;
+    }
+
+    var j: usize = 0;
+    while (j < self.bindings.items.len) {
+        const item = self.bindings.items[j];
+        if (isTaskDead(self.gpa, io, item.task, item.created_at)) {
+            self.gpa.free(item.workspace);
+            self.gpa.free(item.name);
+            item.task.freeDuped(self.gpa);
+            _ = self.bindings.swapRemove(j);
+        } else j += 1;
+    }
+}
+
+fn isPortAllocated(self: @This(), port: u16) bool {
+    return for (self.allocations.items) |a| {
+        if (a.port == port)
+            break true;
+    } else false;
+}
+
+fn pickFreePort(self: @This(), io: std.Io) !u16 {
+    var attempt: u8 = 0;
+    while (attempt < 64) : (attempt += 1) {
+        const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        var srv = try addr.listen(io, .{ .reuse_address = true });
+        const port = srv.socket.address.getPort();
+        srv.deinit(io);
+        if (port != 0 and !self.isPortAllocated(port))
+            return port;
+    }
+    return error.NoFreePort;
+}
+
+fn allocPort(self: *@This(), io: std.Io, task_id: Task.Id) !u16 {
+    const port = try self.pickFreePort(io);
+    const owned_task = try task_id.dupe(self.gpa);
+    errdefer owned_task.freeDuped(self.gpa);
+    try self.allocations.append(self.gpa, .{
+        .port = port,
+        .task = owned_task,
+        .created_at = std.Io.Clock.now(.awake, io),
+    });
+    return port;
+}
+
+fn bindPort(self: *@This(), io: std.Io, task_id: Task.Id, name: []const u8) !u16 {
+    const port = try self.allocPort(io, task_id);
+    const now = std.Io.Clock.now(.awake, io);
+
+    for (self.bindings.items) |*b|
+        if (std.mem.eql(u8, b.workspace, task_id.workspace) and std.mem.eql(u8, b.name, name)) {
+            const owned_task = try task_id.dupe(self.gpa);
+            b.task.freeDuped(self.gpa);
+            b.port = port;
+            b.task = owned_task;
+            b.created_at = now;
+            return port;
+        };
+
+    const owned_ws = try self.gpa.dupe(u8, task_id.workspace);
+    errdefer self.gpa.free(owned_ws);
+    const owned_name = try self.gpa.dupe(u8, name);
+    errdefer self.gpa.free(owned_name);
+    const owned_task = try task_id.dupe(self.gpa);
+    errdefer owned_task.freeDuped(self.gpa);
+
+    try self.bindings.append(self.gpa, .{
+        .workspace = owned_ws,
+        .name = owned_name,
+        .port = port,
+        .task = owned_task,
+        .created_at = now,
+    });
+    return port;
+}
+
+fn getBinding(self: @This(), workspace: []const u8, name: []const u8) ?u16 {
+    return for (self.bindings.items) |b| {
+        if (std.mem.eql(u8, b.workspace, workspace) and std.mem.eql(u8, b.name, name))
+            break b.port;
+    } else null;
+}
+
+fn setupProxy(self: *@This(), io: std.Io, task_id: Task.Id, host: []const u8, listen_port: u16) !u16 {
+    const backend_port = try self.allocPort(io, task_id);
+    const now = std.Io.Clock.now(.awake, io);
+
+    for (self.proxies.items) |proxy|
+        if (proxy.listen_port == listen_port) {
+            try proxy.lock.lock(io);
+            defer proxy.lock.unlock(io);
+
+            const same_owner = std.mem.eql(u8, proxy.workspace, task_id.workspace) and
+                std.mem.eql(u8, proxy.pipeline, task_id.pipeline);
+            const old_dead = isTaskDead(self.gpa, io, proxy.active_task, proxy.created_at);
+
+            if (!same_owner and !old_dead)
+                return error.PortInUseByOther;
+
+            if (old_dead or proxy.active_task.deployment.eql(task_id.deployment)) {
+                const owned_task = try task_id.dupe(self.gpa);
+                if (!same_owner) {
+                    const owned_ws = try self.gpa.dupe(u8, task_id.workspace);
+                    errdefer self.gpa.free(owned_ws);
+                    const owned_pipe = try self.gpa.dupe(u8, task_id.pipeline);
+                    self.gpa.free(proxy.workspace);
+                    self.gpa.free(proxy.pipeline);
+                    proxy.workspace = owned_ws;
+                    proxy.pipeline = owned_pipe;
+                }
+                proxy.active_task.freeDuped(self.gpa);
+                proxy.active_task = owned_task;
+                proxy.created_at = now;
+                proxy.active_port.store(backend_port, .release);
+            } else {
+                const watched = try task_id.dupe(self.gpa);
+                errdefer watched.freeDuped(self.gpa);
+                _ = try spawn(io, watchSwap, .{ self.gpa, io, proxy, watched, backend_port, now }, .{});
+            }
+            return backend_port;
+        };
+
+    const addr = try std.Io.net.IpAddress.parse(host, listen_port);
+    var srv = try addr.listen(io, .{ .reuse_address = true });
+    errdefer srv.deinit(io);
+
+    const owned_host = try self.gpa.dupe(u8, host);
+    errdefer self.gpa.free(owned_host);
+    const owned_ws = try self.gpa.dupe(u8, task_id.workspace);
+    errdefer self.gpa.free(owned_ws);
+    const owned_pipe = try self.gpa.dupe(u8, task_id.pipeline);
+    errdefer self.gpa.free(owned_pipe);
+    const owned_task = try task_id.dupe(self.gpa);
+    errdefer owned_task.freeDuped(self.gpa);
+
+    const proxy = try self.gpa.create(Proxy);
+    errdefer self.gpa.destroy(proxy);
+    proxy.* = .{
+        .host = owned_host,
+        .listen_port = listen_port,
+        .workspace = owned_ws,
+        .pipeline = owned_pipe,
+        .active_port = .init(backend_port),
+        .server = srv,
+        .active_task = owned_task,
+        .created_at = now,
+    };
+
+    try self.proxies.append(self.gpa, proxy);
+    _ = try spawn(io, acceptLoop, .{ self.gpa, io, proxy }, .{});
+    return backend_port;
+}
+
+fn watchSwap(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    proxy: *Proxy,
+    new_task_id: Task.Id,
+    new_port: u16,
+    created_at: std.Io.Timestamp,
+) !void {
+    defer new_task_id.freeDuped(gpa);
+    const new_task: Task = .{ .id = new_task_id };
+
+    while (true) {
+        if (new_task.readStatus(gpa, io)) |status| switch (status) {
+            .serving => {
+                try proxy.lock.lock(io);
+                defer proxy.lock.unlock(io);
+                const owned = try new_task_id.dupe(gpa);
+                proxy.active_task.freeDuped(gpa);
+                proxy.active_task = owned;
+                proxy.created_at = created_at;
+                proxy.active_port.store(new_port, .release);
+                return;
+            },
+            .done, .failed, .killed, .skipped => return,
+            .preparing, .running, .harvesting, .frozen, .not_found => {},
+        } else |_| {
+            const now = std.Io.Clock.now(.awake, io);
+            if (now.nanoseconds - created_at.nanoseconds > grace_period_ns and !(new_task.isActive(gpa, io) catch false))
+                return;
+        }
+
+        const old_dead = old_dead: {
+            try proxy.lock.lock(io);
+            defer proxy.lock.unlock(io);
+            break :old_dead isTaskDead(gpa, io, proxy.active_task, proxy.created_at);
+        };
+        if (old_dead) {
+            try proxy.lock.lock(io);
+            defer proxy.lock.unlock(io);
+            const owned = try new_task_id.dupe(gpa);
+            proxy.active_task.freeDuped(gpa);
+            proxy.active_task = owned;
+            proxy.created_at = created_at;
+            proxy.active_port.store(new_port, .release);
+            return;
+        }
+
+        try io.sleep(.fromMilliseconds(100), .awake);
+    }
+}
+
+fn acceptLoop(gpa: std.mem.Allocator, io: std.Io, proxy: *Proxy) !void {
+    while (true) {
+        const client = proxy.server.accept(io) catch |err|
+            if (err == error.Canceled)
+                return
+            else
+                continue;
+        const target_port = proxy.active_port.load(.acquire);
+        _ = spawn(io, forwardConn, .{ gpa, io, client, target_port }, .{}) catch {
+            client.close(io);
+        };
+    }
+}
+
+fn pipeHalf(io: std.Io, src: std.Io.net.Stream, dst: std.Io.net.Stream) !void {
+    defer dst.shutdown(io, .send) catch {};
+    var rbuf: [8 << 10]u8 = undefined;
+    var wbuf: [8 << 10]u8 = undefined;
+    var reader = src.reader(io, &rbuf);
+    var writer = dst.writer(io, &wbuf);
+    while (true) {
+        const data = reader.interface.peekGreedy(1) catch |err|
+            if (err == error.EndOfStream)
+                return
+            else
+                return err;
+        try writer.interface.writeAll(data);
+        try writer.interface.flush();
+        reader.interface.toss(data.len);
+    }
+}
+
+fn forwardConn(gpa: std.mem.Allocator, io: std.Io, client: std.Io.net.Stream, target_port: u16) !void {
+    _ = gpa;
+    defer client.close(io);
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", target_port);
+    const upstream = addr.connect(io, .{ .mode = .stream }) catch return;
+    defer upstream.close(io);
+
+    var group: std.Io.Group = .init;
+    defer group.cancel(io);
+    _ = try spawn(io, pipeHalf, .{ io, client, upstream }, .{ .group = &group });
+    _ = try spawn(io, pipeHalf, .{ io, upstream, client }, .{ .group = &group });
+    try group.await(io);
+}

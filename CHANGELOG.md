@@ -2,6 +2,12 @@
 
 ## v0.4.0
 
+- **Plugin System (`Scope`, `Task.Plan`, `weft plugin`)**:
+  - Added daemon-side plugin hosting (`src/daemon/PluginManager.zig`, `src/plugin.zig`) loading executables from `/var/lib/weft/plugin/<name>/run` over multiplexed `Warp` stdio sessions.
+  - Added `Scope` (`src/domain/Scope.zig`) with typed `Namespace` (`vars`, `pkgs`, `artifacts`), `Ref` (`"<ns>.<key>"` / `".<key>"`), and `Links` (`.namespace` bindings) for deterministic, interpolation-free plugin composition.
+  - Added top-level `.calls` definitions (`<plugin>:<spec>`, `.vars`, `.artifacts`, and `.namespace.vars`) referenced explicitly via `.env.calls` and `.env.namespace` (`vars`, `pkgs`) on `Weft.Env` and `Pipeline.env` (with `<mode>:` filtering and `.VAR = null` inheritance across `.environments`).
+  - Split client-to-daemon `Task.Plan` from concrete on-disk/supervisor `Task.Spec`: the client flattens environments, deduplicates shared `.calls`, collapses `.<key>` and `.VAR = null` variable links, and validates cycles/call ordering/artifacts in `weft check`; the daemon evaluates `plan.calls` sequentially into `Scope` and materializes a concrete `Task.Spec` before `notify_task_spawn` and `writeSpec`.
+  - Added built-in plugin CLI registration (`src/plugins.zig`, `src/plugins/port.zig`) under `weft plugin <name> run|install|uninstall`, allowing each built-in plugin to share standard `run`/`install`/`uninstall` handling while optionally declaring custom `argz` subcommands.
 - **Multiplexed Transport (`Warp.zig`) & Layered Encryption (`Crypt.Reader` / `Crypt.Writer`)**:
   - Added `src/util/Warp.zig`, a raw multiplexed stream transport (`Warp` + `Zocket`) with packed 64-bit headers, generation-tagged port reuse, credit-based per-port flow control (`.credit` frames preventing reader-loop head-of-line deadlocks), and clean disconnect/EOF propagation (`shutdown`).
   - Added `Crypt.Reader` and `Crypt.Writer` (`std.Io.Reader` / `std.Io.Writer` adapters in `src/wire/Crypt.zig`) encrypting 4 KiB XChaCha20-Poly1305 chunks underneath `Warp`, keeping `Warp` encryption-agnostic while authenticating and encrypting all multiplexed streams with a single handshake per remote.

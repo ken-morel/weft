@@ -403,7 +403,7 @@ pub fn run(
         for (config.pipelines.items) |*pipeline| {
             var p_arena: std.heap.ArenaAllocator = .init(gpa);
             defer p_arena.deinit();
-            _ = Task.Spec.resolveLeaky(
+            _ = Task.Plan.resolveLeaky(
                 gpa,
                 p_arena.allocator(),
                 io,
@@ -413,7 +413,9 @@ pub fn run(
                 mode,
                 project.env,
                 "",
-            ) catch undefined;
+            ) catch {
+                errors += 1;
+            };
         }
     }
 

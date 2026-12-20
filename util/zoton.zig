@@ -38,21 +38,84 @@ pub const Context = struct {
 pub fn Map(comptime V: type) type {
     return struct {
         pub const Entry = struct { []const u8, V };
+        pub const empty: @This() = .{};
 
         items: []const Entry = &.{},
 
-        pub fn get(self: @This(), key: []const u8) ?V {
-            return for (self.items) |entry| {
+        pub fn init() @This() {
+            return .empty;
+        }
+
+        pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+            gpa.free(self.items);
+            self.* = undefined;
+        }
+
+        pub fn indexOf(self: @This(), key: []const u8) ?usize {
+            return for (self.items, 0..) |entry, i| {
                 if (std.mem.eql(u8, entry.@"0", key))
-                    break entry.@"1";
+                    break i;
             } else null;
         }
 
+        pub fn contains(self: @This(), key: []const u8) bool {
+            return self.indexOf(key) != null;
+        }
+
+        pub fn get(self: @This(), key: []const u8) ?V {
+            return if (self.indexOf(key)) |i|
+                self.items[i].@"1"
+            else
+                null;
+        }
+
         pub fn getPtr(self: @This(), key: []const u8) ?*const V {
-            return for (self.items) |*entry| {
-                if (std.mem.eql(u8, entry.@"0", key))
-                    break &entry.@"1";
-            } else null;
+            return if (self.indexOf(key)) |i|
+                &self.items[i].@"1"
+            else
+                null;
+        }
+
+        pub fn getOrDefault(self: @This(), key: []const u8, default: V) V {
+            return self.get(key) orelse default;
+        }
+
+        pub fn set(self: *@This(), gpa: std.mem.Allocator, key: []const u8, value: V) std.mem.Allocator.Error!void {
+            if (self.indexOf(key)) |idx| {
+                const next = try gpa.dupe(Entry, self.items);
+                next[idx].@"1" = value;
+                gpa.free(self.items);
+                self.items = next;
+            } else {
+                const next = try gpa.alloc(Entry, self.items.len + 1);
+                @memcpy(next[0..self.items.len], self.items);
+                next[self.items.len] = .{ key, value };
+                gpa.free(self.items);
+                self.items = next;
+            }
+        }
+
+        pub fn remove(self: *@This(), gpa: std.mem.Allocator, key: []const u8) std.mem.Allocator.Error!?Entry {
+            const idx = self.indexOf(key) orelse return null;
+            const removed = self.items[idx];
+            if (self.items.len == 1) {
+                gpa.free(self.items);
+                self.items = &.{};
+            } else {
+                const next = try gpa.alloc(Entry, self.items.len - 1);
+                @memcpy(next[0..idx], self.items[0..idx]);
+                @memcpy(next[idx..], self.items[idx + 1 ..]);
+                gpa.free(self.items);
+                self.items = next;
+            }
+            return removed;
+        }
+
+        pub fn clone(self: @This(), gpa: std.mem.Allocator) std.mem.Allocator.Error!@This() {
+            return if (self.items.len == 0)
+                .empty
+            else
+                .{ .items = try gpa.dupe(Entry, self.items) };
         }
 
         pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) std.Io.Writer.Error!void {

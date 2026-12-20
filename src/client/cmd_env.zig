@@ -88,7 +88,7 @@ fn ensurePackages(
 
     try conn.sendObject(buffer, proto.Request, .task_spawn);
     try conn.sendObject(buffer, proto.task.spawn.Req, .{
-        .spec = spec,
+        .plan = .{ .base = spec },
     });
     _ = try try conn.recvObjectBuf(buffer, proto.R(proto.task.spawn.Res));
 
@@ -174,15 +174,19 @@ fn resolveEnvsLeaky(
             return error.EnvironNotFound;
         };
 
-        const resolved = try Task.Spec.resolveEnvLeaky(
+        const resolved = try Task.Plan.resolveEnvLeaky(
             gpa,
             ara,
             io,
             mode,
             config.environments.items,
+            config.calls,
             project.env,
             target_env,
+            null,
         );
+        if (resolved.calls.len > 0)
+            log.warn("environment '{s}' defines {d} plugin call(s) which are skipped by `weft env`", .{ env_name, resolved.calls.len });
 
         for (resolved.pkgs) |pkg|
             for (pkgs.items) |existing| {

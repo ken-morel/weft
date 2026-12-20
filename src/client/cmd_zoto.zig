@@ -1,22 +1,29 @@
 const std = @import("std");
 
-const ClientInstall = @import("client/ClientInstall.zig");
-const Deployment = @import("client/Deployment.zig");
-const DaemonInstall = @import("daemon/DaemonInstall.zig");
-const domain = @import("domain/domain.zig");
-const proto = @import("domain/proto.zig");
-const Task = @import("domain/Task.zig");
-const Weft = @import("domain/Weft.zig");
-const Monitor = @import("daemon/Monitor.zig");
+const ClientInstall = @import("../client/ClientInstall.zig");
+const Deployment = @import("../client/Deployment.zig");
+const DaemonInstall = @import("../daemon/DaemonInstall.zig");
+const domain = @import("../domain/domain.zig");
+const proto = @import("../domain/proto.zig");
+const Scope = @import("../domain/Scope.zig");
+const Task = @import("../domain/Task.zig");
+const Weft = @import("../domain/Weft.zig");
+const Monitor = @import("../daemon/Monitor.zig");
 const zoto = @import("zoto");
 
 pub const types = [_]type{
     Task.Status,
     Task.Spec,
+    Task.Plan,
+    Task.Plan.Call,
     Task.Usage,
     Task.Limits,
     Task,
     Task.Id,
+
+    Scope.Namespace,
+    Scope.Links,
+    Scope.Ref,
 
     Deployment,
     Weft,
@@ -53,6 +60,11 @@ pub const types = [_]type{
     proto.R(proto.task.kill.Res),
 
     proto.system.stats.Req,
+
+    proto.plugin.DaemonRequest,
+    proto.plugin.call.Req,
+    proto.plugin.call.Res,
+    proto.plugin.call.Error!proto.plugin.call.Res,
 
     proto.Pack,
 };

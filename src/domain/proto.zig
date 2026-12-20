@@ -5,7 +5,7 @@ const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
 const World = @import("../daemon/World.zig");
-const walue = @import("walue.zig");
+const Scope = @import("Scope.zig");
 
 pub fn R(comptime T: type) type {
     return anyerror!T;
@@ -85,7 +85,7 @@ pub const cache = struct {
 pub const task = struct {
     pub const spawn = struct {
         pub const Req = struct {
-            spec: Task.Spec,
+            plan: Task.Plan,
         };
         pub const Res = struct {};
         const hash = zoto.hashType(struct { Req, Res });
@@ -227,12 +227,12 @@ pub const plugin = struct {
     pub const call = struct {
         pub const Error = error{ InvalidArgument, GenericError };
         pub const Req = struct {
-            method: []const u8,
-            args: zoto.n.Map([]const u8),
-            task: Task.Spec,
+            task: Task.Id,
+            spec: []const u8,
+            namespace: Scope.Namespace,
         };
         pub const Res = struct {
-            namespace: walue.Namespace,
+            namespace: Scope.Namespace = .empty,
         };
     };
 };

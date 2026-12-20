@@ -5,6 +5,7 @@ const build = @import("build");
 pub const proto = @import("domain/proto.zig");
 
 pub const plugin = @import("plugin.zig");
+const plugins = @import("plugins.zig");
 
 const ClientInstall = @import("client/ClientInstall.zig");
 const cmd_artifact = @import("client/cmd_artifact.zig");
@@ -19,7 +20,7 @@ const cmd_do = @import("client/do.zig");
 const Project = @import("client/Project.zig");
 const Remote = @import("client/Remote.zig");
 const Step = @import("client/Step.zig");
-const cmd_zoto = @import("cmd_zoto.zig");
+const cmd_zoto = @import("client/cmd_zoto.zig");
 const clinternal = @import("daemon/clinternal.zig");
 const ClientManager = @import("daemon/ClientManager.zig");
 const Daemon = @import("daemon/Daemon.zig");
@@ -58,6 +59,7 @@ const Argz = union(enum) {
         \\https://github.com/ken-morel/weft
     ;
     pub const doc_daemon = "Install, run, reload, and manage the local daemon (requires root)";
+    pub const doc_plugin = "Run, install, or manage built-in weft plugins";
     pub const doc_supervised = "Communicate with the task supervisor from inside a running task";
     pub const doc_init = "Initialize a new weft project in the current directory";
     pub const doc_check = "Validate weft/weft.zon, scripts, dependencies, and env vars";
@@ -562,6 +564,7 @@ const Argz = union(enum) {
             file: []const u8 = "-",
         },
     },
+    plugin: plugins.Argz,
     argz_help: argz.Help("weft", Argz),
     nop: struct {
         pub const doc = "nop";
@@ -1106,6 +1109,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 &environ_map,
             ),
         },
+        .plugin => |p| if (include_daemon) try plugins.handle(gpa, io, p),
         .argz_help => |cmd| cmd.handle(),
         .nop => {},
     }

@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Glob = @import("Glob");
+const Scope = @import("Scope.zig");
 const zoto = @import("zoto");
 
 pub const Keep = struct {
@@ -75,12 +76,6 @@ pub const Pipeline = struct {
         } = .start,
     };
 
-    pub const PluginCall = struct {
-        bind: []const u8,
-        call: []const u8,
-        args: zoto.n.Map([]const u8) = .{},
-    };
-
     name: []const u8,
     in: []const Input = &.{},
     out: ?[]const Output = null,
@@ -93,13 +88,14 @@ pub const Pipeline = struct {
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
     keep: zoto.n.Map([]const u8) = .{},
-    call: zoto.n.NamedMap(.bind, PluginCall) = .{},
     on: ?[]const []const u8 = null,
 
     env: struct {
         uses: []const []const u8 = &.{},
         vars: zoto.n.Map(?[]const u8) = .{},
         pkgs: []const []const u8 = &.{},
+        calls: []const []const u8 = &.{},
+        namespace: Scope.Links = .{},
     } = .{},
 
     pub fn environ(self: @This()) Env {
@@ -107,6 +103,8 @@ pub const Pipeline = struct {
             .uses = self.env.uses,
             .vars = self.env.vars,
             .pkgs = self.env.pkgs,
+            .calls = self.env.calls,
+            .namespace = self.env.namespace,
             .name = self.name,
         };
     }
@@ -145,6 +143,7 @@ pub fn remoteHasGroup(remote: anytype, group: []const u8) bool {
 
 modes: []const []const u8 = &.{"default"},
 environments: zoto.n.NamedMap(.name, Env) = .{},
+calls: zoto.n.NamedMap(.bind, PluginCall) = .{},
 workspace: []const u8,
 sources: zoto.n.Map([]const u8) = .{ .items = &.{.{ "src", ".\n!/weft" }} },
 
@@ -191,11 +190,23 @@ pub fn getEnvironment(self: @This(), name: []const u8) ?*const Env {
     return self.environments.get(name);
 }
 
+pub const PluginCall = struct {
+    bind: []const u8,
+    call: []const u8,
+    vars: zoto.n.Map([]const u8) = .{},
+    artifacts: zoto.n.Map([]const u8) = .{},
+    namespace: struct {
+        vars: zoto.n.Map(Scope.Ref) = .{},
+    } = .{},
+};
+
 pub const Env = struct {
     name: []const u8,
     uses: []const []const u8 = &.{},
     vars: zoto.n.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
+    calls: []const []const u8 = &.{},
+    namespace: Scope.Links = .{},
 };
 pub fn hasMode(self: @This(), mode: []const u8) bool {
     return for (self.modes) |m| {

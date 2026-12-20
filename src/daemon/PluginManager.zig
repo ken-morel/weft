@@ -3,6 +3,7 @@ const zoto = @import("zoto");
 const paths = @import("../domain/paths.zig");
 const Warp = @import("Warp");
 const proto = @import("../domain/proto.zig");
+const Scope = @import("../domain/Scope.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 
@@ -138,10 +139,19 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
     }
 }
 
-pub fn pluginCall(self: *@This(), ara: std.mem.Allocator, io: std.Io, method: []const u8, args: zoto.n.Map([]const u8), task: Task.Spec) !proto.plugin.call.Res {
-    var iter = std.mem.splitScalar(u8, method, ':');
-    const name = iter.next() orelse unreachable;
-    const call = iter.rest();
+pub fn pluginCallLeaky(
+    self: *@This(),
+    ara: std.mem.Allocator,
+    io: std.Io,
+    task_id: Task.Id,
+    call: []const u8,
+    namespace: Scope.Namespace,
+) !proto.plugin.call.Res {
+    var iter = std.mem.splitScalar(u8, call, ':');
+    const name = iter.next() orelse return error.InvalidPluginCall;
+    if (name.len == 0)
+        return error.InvalidPluginCall;
+    const spec = iter.rest();
 
     const plugin = try self.lockPlugin(io, name) orelse return error.PluginNotLoaded;
     defer self.releasePlugin(io);
@@ -153,9 +163,9 @@ pub fn pluginCall(self: *@This(), ara: std.mem.Allocator, io: std.Io, method: []
             self.gpa,
             proto.plugin.DaemonRequest,
             .{ .plugin_call = .{
-                .method = call,
-                .args = args,
-                .task = task,
+                .task = task_id,
+                .spec = spec,
+                .namespace = namespace,
             } },
             .{},
         );

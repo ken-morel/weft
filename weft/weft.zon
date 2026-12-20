@@ -10,6 +10,11 @@
         \\!node_modules
         ,
     },
+    .calls = .{
+        .port = .{
+            .call = "port:alloc",
+        },
+    },
     .environments = .{
         .bun = .{
             .pkgs = .{
@@ -51,11 +56,7 @@
                 .vars = .{
                     .@"pages:BASE_PATH" = "/weft",
                 },
-            },
-            .call = .{
-                .port = .{
-                    .call = "port",
-                },
+                .calls = .{"port"},
             },
         },
         .site_run = .{

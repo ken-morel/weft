@@ -715,7 +715,7 @@ pub fn spawnStep(
     defer if (script_content) |s|
         gpa.free(s);
 
-    const spec: Task.Spec = try .resolveLeaky(
+    const plan: Task.Plan = try .resolveLeaky(
         gpa,
         alloc,
         io,
@@ -727,9 +727,9 @@ pub fn spawnStep(
         script_content,
     );
 
-    if (spec.inputs.len > 0)
-        log.debug("uploading {d} input(s) for '{s}' to '{s}'", .{ spec.inputs.len, step.pipeline, step.remote });
-    for (spec.inputs) |input|
+    if (plan.base.inputs.len > 0)
+        log.debug("uploading {d} input(s) for '{s}' to '{s}'", .{ plan.base.inputs.len, step.pipeline, step.remote });
+    for (plan.base.inputs) |input|
         try fetcher.upload(io, remote, input);
 
     const buffer = try gpa.alloc(u8, Connection.max_packet_size);
@@ -743,7 +743,7 @@ pub fn spawnStep(
 
         try conn.sendObject(buffer, proto.Request, .task_spawn);
         try conn.sendObject(buffer, proto.task.spawn.Req, .{
-            .spec = spec,
+            .plan = plan,
         });
 
         const res = conn.recvObjectBuf(

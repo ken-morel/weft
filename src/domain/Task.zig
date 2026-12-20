@@ -5,6 +5,7 @@ const Deployment = @import("../client/Deployment.zig");
 const domain = @import("../domain/domain.zig");
 const DotEnv = @import("../domain/DotEnv.zig");
 const paths = @import("../domain/paths.zig");
+const Scope = @import("Scope.zig");
 const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const CGroup2 = @import("CGroup2");
@@ -505,8 +506,6 @@ pub const Spec = struct {
     tune: Tune,
     mode: []const u8,
     restartable: bool = false,
-    //TODO: make this more serial
-    call: zoto.n.NamedMap(.bind, Weft.Pipeline.PluginCall) = .{},
 
     pub const Env = struct {
         vars: []const struct { []const u8, []const u8 } = &.{},
@@ -543,24 +542,193 @@ pub const Spec = struct {
         }
     };
 
-    pub fn resolveEnvLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env) !Env {
-        return _resolveEnvLeaky(gpa, ara, io, mode, envs, dotenv, env, 0);
+    pub fn toNamespaceLeaky(self: @This(), ara: std.mem.Allocator) !Scope.Namespace {
+        var vars: zoto.n.Map([]const u8) = .empty;
+        for (self.vars) |kv|
+            try vars.set(ara, kv.@"0", kv.@"1");
+
+        return .{
+            .vars = vars,
+            .pkgs = self.pkgs,
+        };
     }
 
-    pub fn _resolveEnvLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, mode: []const u8, envs: []const Weft.Env, dotenv: DotEnv, env: Weft.Env, level: u8) !Env {
+    pub fn fromNamespaceLeaky(self: @This(), ara: std.mem.Allocator, ns: Scope.Namespace) !@This() {
+        var spec = self;
+        const vars = try ara.alloc(struct { []const u8, []const u8 }, ns.vars.items.len);
+        for (ns.vars.items, 0..) |kv, i|
+            vars[i] = .{ try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1") };
+        spec.vars = vars;
+
+        const pkgs = try ara.alloc([]const u8, ns.pkgs.len);
+        for (ns.pkgs, 0..) |pkg, i|
+            pkgs[i] = try ara.dupe(u8, pkg);
+        spec.pkgs = pkgs;
+
+        return spec;
+    }
+};
+
+pub const Plan = struct {
+    pub const Call = struct {
+        bind: []const u8,
+        call: []const u8,
+        literal: Scope.Namespace = .empty,
+        vars: zoto.n.Map(Scope.Ref) = .empty,
+
+        pub fn dupeLeaky(self: @This(), ara: std.mem.Allocator) !@This() {
+            var lit_vars: zoto.n.Map([]const u8) = .empty;
+            for (self.literal.vars.items) |kv|
+                try lit_vars.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
+
+            var lit_arts: zoto.n.Map([]const u8) = .empty;
+            for (self.literal.artifacts.items) |kv|
+                try lit_arts.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
+
+            var link_vars: zoto.n.Map(Scope.Ref) = .empty;
+            for (self.vars.items) |kv|
+                try link_vars.set(ara, try ara.dupe(u8, kv.@"0"), try kv.@"1".dupe(ara));
+
+            return .{
+                .bind = try ara.dupe(u8, self.bind),
+                .call = try ara.dupe(u8, self.call),
+                .literal = .{
+                    .vars = lit_vars,
+                    .artifacts = lit_arts,
+                },
+                .vars = link_vars,
+            };
+        }
+    };
+
+    pub const Env = struct {
+        vars: []const struct { []const u8, []const u8 } = &.{},
+        pkgs: []const []const u8 = &.{},
+        calls: []const Call = &.{},
+        links: Scope.Links = .empty,
+    };
+
+    const VarVal = union(enum) {
+        literal: []const u8,
+        ref: Scope.Ref,
+    };
+
+    const ResolvedEnv = struct {
+        vars: []const struct { []const u8, VarVal } = &.{},
+        pkgs: []const []const u8 = &.{},
+        calls: []const Call = &.{},
+        pkg_links: []const []const u8 = &.{},
+    };
+
+    base: Spec,
+    calls: []const Call = &.{},
+    links: Scope.Links = .empty,
+
+    fn hasBind(binds: []const []const u8, name: []const u8) bool {
+        return for (binds) |b| {
+            if (std.mem.eql(u8, b, name))
+                break true;
+        } else false;
+    }
+
+    fn resolveVarRef(
+        var_map: std.StringHashMapUnmanaged(VarVal),
+        ns_vars: std.StringHashMapUnmanaged(Scope.Ref),
+        available_binds: []const []const u8,
+        start: Scope.Ref,
+    ) !VarVal {
+        var cur = start;
+        var depth: u8 = 0;
+        while (depth < 64) : (depth += 1) {
+            if (cur.ns()) |ns_name|
+                return if (hasBind(available_binds, ns_name))
+                    .{ .ref = cur }
+                else
+                    error.NamespaceNotFound;
+
+            const key = cur.key();
+            if (var_map.get(key)) |val|
+                return val
+            else if (ns_vars.get(key)) |next_ref|
+                cur = next_ref
+            else
+                return error.MissingEnviron;
+        }
+        return error.EnvCycle;
+    }
+
+    pub fn resolveEnvLeaky(
+        gpa: std.mem.Allocator,
+        ara: std.mem.Allocator,
+        io: std.Io,
+        mode: []const u8,
+        envs: []const Weft.Env,
+        all_calls: zoto.n.NamedMap(.bind, Weft.PluginCall),
+        dotenv: DotEnv,
+        env: Weft.Env,
+        inputs: ?[]const []const u8,
+    ) !Env {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const alloc = arena.allocator();
+
+        const resolved = try _resolveEnvLeaky(gpa, alloc, io, mode, envs, all_calls, dotenv, env, inputs, 0);
+
+        var static_vars: std.ArrayList(struct { []const u8, []const u8 }) = .empty;
+        var var_links: zoto.n.Map(Scope.Ref) = .empty;
+        for (resolved.vars) |entry| switch (entry.@"1") {
+            .literal => |val| try static_vars.append(ara, .{ try ara.dupe(u8, entry.@"0"), try ara.dupe(u8, val) }),
+            .ref => |ref| try var_links.set(ara, try ara.dupe(u8, entry.@"0"), try ref.dupe(ara)),
+        };
+
+        const pkgs = try ara.alloc([]const u8, resolved.pkgs.len);
+        for (resolved.pkgs, 0..) |pkg, i|
+            pkgs[i] = try ara.dupe(u8, pkg);
+
+        const pkg_links = try ara.alloc([]const u8, resolved.pkg_links.len);
+        for (resolved.pkg_links, 0..) |ns_name, i|
+            pkg_links[i] = try ara.dupe(u8, ns_name);
+
+        const calls = try ara.alloc(Call, resolved.calls.len);
+        for (resolved.calls, 0..) |c, i|
+            calls[i] = try c.dupeLeaky(ara);
+
+        return .{
+            .vars = try static_vars.toOwnedSlice(ara),
+            .pkgs = pkgs,
+            .calls = calls,
+            .links = .{
+                .vars = var_links,
+                .pkgs = pkg_links,
+            },
+        };
+    }
+
+    fn _resolveEnvLeaky(
+        gpa: std.mem.Allocator,
+        ara: std.mem.Allocator,
+        io: std.Io,
+        mode: []const u8,
+        envs: []const Weft.Env,
+        all_calls: zoto.n.NamedMap(.bind, Weft.PluginCall),
+        dotenv: DotEnv,
+        env: Weft.Env,
+        inputs: ?[]const []const u8,
+        level: u8,
+    ) !ResolvedEnv {
         const log = std.log.scoped(.env_resolve);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const alloc = arena.allocator();
         if (level > 100) {
-            log.err("Went more than 100 levels deep at '{s}' while resolving envirnment", .{env.name});
+            log.err("Went more than 100 levels deep at '{s}' while resolving environment", .{env.name});
             return error.EnvCycle;
         }
 
-        var parents: std.ArrayList(Env) = try .initCapacity(alloc, env.uses.len);
-        for (env.uses) |use_spec| {
+        var parents: std.ArrayList(ResolvedEnv) = try .initCapacity(alloc, env.uses.len);
+        for (env.uses) |use_spec|
             if (Weft.stripMode(mode, use_spec)) |use_name| {
-                const use: Env = for (envs) |envs_entry| {
+                const use: ResolvedEnv = for (envs) |envs_entry| {
                     if (std.mem.eql(u8, envs_entry.name, use_name))
                         break try _resolveEnvLeaky(
                             gpa,
@@ -568,8 +736,10 @@ pub const Spec = struct {
                             io,
                             mode,
                             envs,
+                            all_calls,
                             dotenv,
                             envs_entry,
+                            inputs,
                             level + 1,
                         );
                 } else {
@@ -577,29 +747,46 @@ pub const Spec = struct {
                     return error.EnvironNotFound;
                 };
                 parents.appendAssumeCapacity(use);
-            }
-        }
+            };
+
         var pkgs: std.ArrayList([]const u8) = try .initCapacity(ara, env.pkgs.len);
         for (env.pkgs) |pkg|
             if (Weft.stripMode(mode, pkg)) |p|
                 pkgs.appendAssumeCapacity(try ara.dupe(u8, p));
         for (parents.items) |parent|
             for (parent.pkgs) |pkg|
-                if (Weft.stripMode(mode, pkg)) |p|
-                    for (pkgs.items) |item| {
-                        if (std.mem.eql(u8, item, p))
-                            break;
-                    } else try pkgs.append(ara, try ara.dupe(u8, p));
+                for (pkgs.items) |item| {
+                    if (std.mem.eql(u8, item, pkg))
+                        break;
+                } else try pkgs.append(ara, try ara.dupe(u8, pkg));
 
-        var env_vars: std.StringHashMapUnmanaged([]const u8) = .empty;
+        var calls: std.ArrayList(Call) = .empty;
+        var available_binds: std.ArrayList([]const u8) = .empty;
+        for (parents.items) |parent|
+            for (parent.calls) |p_call|
+                if (!hasBind(available_binds.items, p_call.bind)) {
+                    const duped = try p_call.dupeLeaky(ara);
+                    try calls.append(ara, duped);
+                    try available_binds.append(alloc, duped.bind);
+                };
+
+        var pkg_links: std.ArrayList([]const u8) = .empty;
+        for (parents.items) |parent|
+            for (parent.pkg_links) |ns_name|
+                for (pkg_links.items) |existing| {
+                    if (std.mem.eql(u8, existing, ns_name))
+                        break;
+                } else try pkg_links.append(ara, try ara.dupe(u8, ns_name));
+
+        var var_map: std.StringHashMapUnmanaged(VarVal) = .empty;
         for (env.vars.items) |env_var|
             if (Weft.stripMode(mode, env_var.@"0")) |name| {
                 if (env_var.@"1" orelse dotenv.get(env.name, name)) |val|
-                    try env_vars.put(alloc, name, val)
+                    try var_map.put(alloc, name, .{ .literal = val })
                 else parent: for (parents.items) |parent| {
                     for (parent.vars) |parent_var|
                         if (std.mem.eql(u8, parent_var.@"0", name)) {
-                            try env_vars.put(alloc, name, parent_var.@"1");
+                            try var_map.put(alloc, name, parent_var.@"1");
                             break :parent;
                         };
                 } else {
@@ -608,16 +795,119 @@ pub const Spec = struct {
                 }
             };
 
-        const final_vars = try ara.alloc(struct { []const u8, []const u8 }, env_vars.size);
-        var env_vars_iter = env_vars.iterator();
-        var i: usize = 0;
-        while (env_vars_iter.next()) |entry| : (i += 1) {
-            final_vars[i].@"0" = try ara.dupe(u8, entry.key_ptr.*);
-            final_vars[i].@"1" = try ara.dupe(u8, entry.value_ptr.*);
+        var ns_vars: std.StringHashMapUnmanaged(Scope.Ref) = .empty;
+        for (env.namespace.vars.items) |entry|
+            if (Weft.stripMode(mode, entry.@"0")) |name| {
+                if (var_map.contains(name)) {
+                    log.err("Environment {s} defines variable {s} in both .vars and .namespace.vars", .{ env.name, name });
+                    return error.DuplicateEnviron;
+                } else try ns_vars.put(alloc, name, entry.@"1");
+            };
+
+        for (env.calls) |call_spec|
+            if (Weft.stripMode(mode, call_spec)) |bind_name| {
+                if (hasBind(available_binds.items, bind_name))
+                    continue;
+                const call = all_calls.get(bind_name) orelse {
+                    log.err("Environment {s} references unknown plugin call '{s}'", .{ env.name, bind_name });
+                    return error.PluginCallNotFound;
+                };
+                const sep = std.mem.indexOfScalar(u8, call.call, ':') orelse {
+                    log.err("Plugin call '{s}' in environment '{s}' must be in '<plugin>:<spec>' format", .{ call.call, env.name });
+                    return error.InvalidPluginCall;
+                };
+                if (sep == 0) {
+                    log.err("Plugin call '{s}' in environment '{s}' has empty plugin name", .{ call.call, env.name });
+                    return error.InvalidPluginCall;
+                }
+
+                var lit_vars: zoto.n.Map([]const u8) = .empty;
+                for (call.vars.items) |kv|
+                    if (Weft.stripMode(mode, kv.@"0")) |k|
+                        try lit_vars.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, kv.@"1"));
+
+                var lit_arts: zoto.n.Map([]const u8) = .empty;
+                for (call.artifacts.items) |kv|
+                    if (Weft.stripMode(mode, kv.@"0")) |k| {
+                        if (inputs) |in_list| {
+                            const found = for (in_list) |inp| {
+                                if (std.mem.eql(u8, inp, kv.@"1"))
+                                    break true;
+                            } else false;
+                            if (!found) {
+                                log.err("Plugin call '{s}' in environment '{s}' references artifact '{s}' not listed in pipeline .in", .{ bind_name, env.name, kv.@"1" });
+                                return error.ArtifactNotFound;
+                            }
+                        } else {
+                            log.err("Plugin call '{s}' in environment '{s}' references artifact '{s}' outside a pipeline", .{ bind_name, env.name, kv.@"1" });
+                            return error.ArtifactNotFound;
+                        }
+                        try lit_arts.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, kv.@"1"));
+                    };
+
+                var link_vars: zoto.n.Map(Scope.Ref) = .empty;
+                for (call.namespace.vars.items) |kv|
+                    if (Weft.stripMode(mode, kv.@"0")) |k| {
+                        const resolved_val = resolveVarRef(var_map, ns_vars, available_binds.items, kv.@"1") catch |err| {
+                            log.err("Plugin call '{s}' in environment '{s}' failed to resolve var '{s}' -> '{s}': {any}", .{ bind_name, env.name, k, kv.@"1".raw, err });
+                            return err;
+                        };
+                        switch (resolved_val) {
+                            .literal => |val| try lit_vars.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, val)),
+                            .ref => |ref| try link_vars.set(ara, try ara.dupe(u8, k), try ref.dupe(ara)),
+                        }
+                    };
+
+                const owned_bind = try ara.dupe(u8, bind_name);
+                try calls.append(ara, .{
+                    .bind = owned_bind,
+                    .call = try ara.dupe(u8, call.call),
+                    .literal = .{
+                        .vars = lit_vars,
+                        .artifacts = lit_arts,
+                    },
+                    .vars = link_vars,
+                });
+                try available_binds.append(alloc, owned_bind);
+            };
+
+        var ns_vars_iter = ns_vars.iterator();
+        while (ns_vars_iter.next()) |entry| {
+            const resolved_val = resolveVarRef(var_map, ns_vars, available_binds.items, entry.value_ptr.*) catch |err| {
+                log.err("Environment '{s}' failed to resolve .namespace.vars '{s}' -> '{s}': {any}", .{ env.name, entry.key_ptr.*, entry.value_ptr.raw, err });
+                return err;
+            };
+            try var_map.put(alloc, entry.key_ptr.*, resolved_val);
         }
+
+        for (env.namespace.pkgs) |pkg_spec|
+            if (Weft.stripMode(mode, pkg_spec)) |ns_name| {
+                if (!hasBind(available_binds.items, ns_name)) {
+                    log.err("Environment '{s}' references unknown package namespace '{s}'", .{ env.name, ns_name });
+                    return error.NamespaceNotFound;
+                }
+                for (pkg_links.items) |existing| {
+                    if (std.mem.eql(u8, existing, ns_name))
+                        break;
+                } else try pkg_links.append(ara, try ara.dupe(u8, ns_name));
+            };
+
+        const final_vars = try ara.alloc(struct { []const u8, VarVal }, var_map.size);
+        var var_map_iter = var_map.iterator();
+        var i: usize = 0;
+        while (var_map_iter.next()) |entry| : (i += 1) {
+            final_vars[i].@"0" = try ara.dupe(u8, entry.key_ptr.*);
+            final_vars[i].@"1" = switch (entry.value_ptr.*) {
+                .literal => |val| .{ .literal = try ara.dupe(u8, val) },
+                .ref => |ref| .{ .ref = try ref.dupe(ara) },
+            };
+        }
+
         return .{
-            .pkgs = try pkgs.toOwnedSlice(ara),
             .vars = final_vars,
+            .pkgs = try pkgs.toOwnedSlice(ara),
+            .calls = try calls.toOwnedSlice(ara),
+            .pkg_links = try pkg_links.toOwnedSlice(ara),
         };
     }
 
@@ -634,11 +924,11 @@ pub const Spec = struct {
     ) !@This() {
         const log = std.log.scoped(.task_resolve);
         if (script) |s|
-            if (s.len > max_script_size) {
+            if (s.len > Spec.max_script_size) {
                 log.err("Large scripts/binaries should be imported as source artifacts", .{});
                 return error.ScriptTooLarge;
             };
-        const env = try resolveEnvLeaky(gpa, ara, io, mode, config.environments.items, dotenv, pipeline.environ());
+        const env = try resolveEnvLeaky(gpa, ara, io, mode, config.environments.items, config.calls, dotenv, pipeline.environ(), pipeline.in);
         const outputs: []const []const u8 = if (pipeline.out) |o|
             o
         else
@@ -650,24 +940,27 @@ pub const Spec = struct {
                 keep.appendAssumeCapacity(.{ try ara.dupe(u8, name), try ara.dupe(u8, k.@"1") });
 
         return .{
-            .id = .{
-                .deployment = deployment_id,
-                .pipeline = pipeline.name,
-                .workspace = config.workspace,
+            .base = .{
+                .id = .{
+                    .deployment = deployment_id,
+                    .pipeline = pipeline.name,
+                    .workspace = config.workspace,
+                },
+                .script = script,
+                .timeout = pipeline.timeout,
+                .vars = env.vars,
+                .pkgs = env.pkgs,
+                .inputs = pipeline.in,
+                .outputs = outputs,
+                .keep = try keep.toOwnedSlice(ara),
+                .sibling = pipeline.sibling,
+                .service = pipeline.service,
+                .tune = pipeline.tune,
+                .mode = mode,
+                .restartable = pipeline.restart,
             },
-            .script = script,
-            .timeout = pipeline.timeout,
-            .vars = env.vars,
-            .pkgs = env.pkgs,
-            .inputs = pipeline.in,
-            .outputs = outputs,
-            .keep = try keep.toOwnedSlice(ara),
-            .sibling = pipeline.sibling,
-            .service = pipeline.service,
-            .tune = pipeline.tune,
-            .mode = mode,
-            .restartable = pipeline.restart,
-            .call = pipeline.call,
+            .calls = env.calls,
+            .links = env.links,
         };
     }
 };

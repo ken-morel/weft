@@ -16,6 +16,7 @@ const clinternal = @import("../clinternal.zig");
 const Daemon = @import("../Daemon.zig");
 const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
+const Scope = @import("../../domain/Scope.zig");
 
 pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_buf: []u8) proto.R(proto.task.poll.Res) {
     const cwd: std.Io.Dir = .cwd();
@@ -297,46 +298,40 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const spec = (try conn.recvObject(alloc, proto.task.spawn.Req)).spec;
+    const plan = (try conn.recvObject(alloc, proto.task.spawn.Req)).plan;
 
-    Workspace.validateWorkspaceName(spec.id.workspace) catch return error.InvalidName;
+    Workspace.validateWorkspaceName(plan.base.id.workspace) catch return error.InvalidName;
     const auth = auth: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
         defer daemon.clients.release(daemon.io);
         break :auth .{
-            .perms = client.workspace(spec.id.workspace),
+            .perms = client.workspace(plan.base.id.workspace),
             .host_mount = client.daemon.has(.host_mount),
         };
     };
     if (!auth.perms.has(.task_spawn))
         return error.Unauthorized;
-    if (!try (Workspace{ .name = spec.id.workspace }).exists(gpa, daemon.io) and !auth.perms.has(.create))
+    if (!try (Workspace{ .name = plan.base.id.workspace }).exists(gpa, daemon.io) and !auth.perms.has(.create))
         return error.Unauthorized;
-    if (spec.sibling.then == .kill and !auth.perms.has(.task_kill))
+    if (plan.base.sibling.then == .kill and !auth.perms.has(.task_kill))
         return error.Unauthorized;
-    if (spec.restartable and !auth.perms.has(.task_restart))
+    if (plan.base.restartable and !auth.perms.has(.task_restart))
         return error.Unauthorized;
-    if (!domain.isValidName(spec.id.pipeline, false))
+    if (!domain.isValidName(plan.base.id.pipeline, false))
         return error.InvalidName;
-    for (spec.inputs) |inp|
+    for (plan.base.inputs) |inp|
         if (!domain.isValidName(inp, true))
             return error.InvalidName;
-    for (spec.outputs) |out|
+    for (plan.base.outputs) |out|
         if (!domain.isValidName(out, false))
             return error.InvalidName;
-
-    for (spec.call.items) |call| {
-        const resp = try daemon.plugins.pluginCall(alloc, daemon.io, call.call, call.args, spec);
-        std.debug.print("response: {any}", .{resp});
-    }
-
-    for (spec.keep) |k| {
+    for (plan.base.keep) |k| {
         if (!domain.isValidName(k.@"0", false))
             return error.InvalidName;
         if (!domain.isSafeRelPath(k.@"1"))
             return error.InvalidPath;
     }
-    for (spec.tune.io.mount) |m| {
+    for (plan.base.tune.io.mount) |m| {
         if (!domain.isSafeRelPath(m.@"0"))
             return error.InvalidPath;
         if (m.@"1" != .tmpfs) {
@@ -349,6 +344,22 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
                 return error.InvalidPath;
         }
     }
+
+    const spec = spec: {
+        if (plan.calls.len == 0 and plan.links.vars.items.len == 0 and plan.links.pkgs.len == 0)
+            break :spec plan.base;
+
+        var scope: Scope = .empty;
+        for (plan.calls) |call| {
+            const in_ns = try scope.applyLinksLeaky(alloc, call.literal, .{ .vars = call.vars });
+            const resp = try daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns);
+            try scope.put(alloc, call.bind, resp.namespace);
+        }
+
+        const base_ns = try plan.base.toNamespaceLeaky(alloc);
+        const final_ns = try scope.applyLinksLeaky(alloc, base_ns, plan.links);
+        break :spec try plan.base.fromNamespaceLeaky(alloc, final_ns);
+    };
 
     const task: Task = .{ .id = spec.id };
 

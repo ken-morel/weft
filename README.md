@@ -10,7 +10,7 @@ Weft is a Linux deployment and task orchestration tool written in Zig. A single 
 - **Authenticated & multiplexed wire protocol**: Client-to-daemon connections use a single Ed25519 + X25519 handshake per remote, encrypting the underlying stream in XChaCha20-Poly1305 AEAD chunks and multiplexing concurrent RPCs, transfers, and live stats over credit-controlled `Warp` zockets with per-request type-hash verification.
 
 **Contents:**
-[Quick Start](#quick-start) · [1. Installation](#1-installation) · [2. Deployments & Execution Model](#2-deployments-and-execution-model) · [3. Writing Pipeline Scripts](#3-writing-pipeline-scripts) · [4. CLI Reference](#4-cli-reference) · [5. Supervised Commands](#5-supervised-commands-weft-supervised) · [6. Project Configuration](#6-project-configuration-weftweftzon) · [7. Daemon & Supervisor Internals](#7-daemon-and-supervisor-internals) · [8. GitHub Actions](#8-github-actions)
+[Quick Start](#quick-start) · [1. Installation](#1-installation) · [2. Deployments & Execution Model](#2-deployments-and-execution-model) · [3. Writing Pipeline Scripts](#3-writing-pipeline-scripts) · [4. CLI Reference](#4-cli-reference) · [5. Supervised Commands](#5-supervised-commands-weft-supervised) · [6. Project Configuration](#6-project-configuration-weftweftzon) · [7. Daemon & Supervisor Internals](#7-daemon-and-supervisor-internals) · [8. Plugins](#8-plugins) · [9. GitHub Actions](#9-github-actions)
 
 ---
 
@@ -565,6 +565,23 @@ sudo weft daemon reload
 
 ---
 
+### `weft plugin`
+
+Runs, installs, or manages built-in Weft plugins on a daemon host.
+
+- `weft plugin <name> install` *(requires root)* — Creates `/var/lib/weft/plugin/<name>/run` invoking `/usr/local/bin/weft plugin <name> run`.
+- `weft plugin <name> uninstall` *(requires root)* — Removes `/var/lib/weft/plugin/<name>/run`.
+- `weft plugin <name> run` — Runs the plugin process over `stdin`/`stdout` (invoked automatically by the daemon's `PluginManager`).
+
+Individual plugins may also expose plugin-specific subcommands under `weft plugin <name> <subcommand>`. Run `weft help plugin` or `weft help plugin <name>` for details.
+
+```bash
+# Install the built-in 'port' plugin on a daemon host
+sudo weft plugin port install
+```
+
+---
+
 ### `weft nix`
 
 Searches and inspects Nix binary packages for use in `.env.pkgs`.
@@ -731,6 +748,7 @@ struct {
     workspace: []const u8,                                        // required
     modes: []const []const u8 = &.{"default"},
     sources: Map([]const u8) = .{ .src = ".\n!/weft" },
+    calls: Map(PluginCall) = .{},
     environments: Map(Env) = .{},
     pipelines: Map(Pipeline) = .{},
     remotes: Map(Remote) = .{
@@ -857,6 +875,8 @@ struct {
         uses: []const []const u8 = &.{},
         pkgs: []const []const u8 = &.{},
         vars: Map(?[]const u8) = .{},
+        calls: []const []const u8 = &.{},
+        namespace: Scope.Links = .{},
     } = .{},
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
@@ -872,7 +892,7 @@ struct {
 - **Source inputs (`@<source>`)**: References an entry in `.sources` (e.g. `"@web"`, or `"@src"` for the default root source). Extracted directly into the task's working directory.
 - **Artifact inputs (`<artifact>`)**: References an output produced by another pipeline. Mounted read-only at `$IN/<artifact>/`.
 - **Outputs (`.out`)**: When `null` (default), the pipeline implicitly declares a single output named `<pipeline_name>` at `$OUT/<pipeline_name>/`. Set `.out = .{}` for tasks that produce no artifacts, or `.out = .{ "bin", "assets" }` for multiple named outputs.
-- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, and `.env.vars` keys may be prefixed with `<mode>:` (e.g. `"prod:migrate"` or `.@"prod:LOG_LEVEL" = "info"`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
+- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, `.env.vars` keys, `.env.calls` bind names, `.env.namespace.vars` keys, and `.env.namespace.pkgs` may be prefixed with `<mode>:` (e.g. `"prod:migrate"`, `.@"prod:LOG_LEVEL" = "info"`, or `.@"prod:http" = .{ .call = "port:alloc" }`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
 
 #### `.run`
 
@@ -1199,7 +1219,70 @@ When a task is spawned, the daemon starts a detached `weft supervisor supervise`
 
 ---
 
-## 8. GitHub Actions
+## 8. Plugins
+
+Weft plugins are daemon-side extensions that dynamically contribute environment variables and Nix packages to tasks before they spawn, and observe task lifecycle events.
+
+### Architecture & Wire Protocol
+
+- **Process isolation**: The daemon discovers plugins under `/var/lib/weft/plugin/<name>/run` and launches each as a child process communicating over `stdin`/`stdout` via a multiplexed `Warp` session (`src/daemon/PluginManager.zig`, `src/plugin.zig`).
+- **Built-in & external plugins**: Built-in plugins live in `src/plugins/` and are installed with `sudo weft plugin <name> install` (which writes a small launcher script pointing to `/usr/local/bin/weft plugin <name> run`). Third-party plugins can be written as standalone executables placed at `/var/lib/weft/plugin/<name>/run` using the `weft.plugin.Plugin(T)` helper.
+- **Typed `Scope.Namespace` boundary**: Each plugin call receives `(task: Task.Id, spec: []const u8, namespace: Scope.Namespace)` and returns a `Scope.Namespace` containing `vars` (`Map([]const u8)`) and `pkgs` (`[]const []const u8`).
+
+### Configuring Plugin Calls in `weft/weft.zon`
+
+Plugin calls are defined once in the top-level `.calls` map (guaranteeing globally unique namespace names with zero collisions) and referenced by name in `.env.calls` (both in reusable `.environments.<name>` and per-pipeline `.env`):
+
+```zig
+.calls = .{
+    .http = .{
+        .call = "port:bind:api", // "<plugin>:<spec>"
+        .vars = .{ .host = "127.0.0.1" }, // literal vars -> in.vars
+    },
+    .check = .{
+        .call = "scanner:verify",
+        .artifacts = .{ .bin = "api_build" }, // validated against pipeline .in
+        .namespace = .{
+            .vars = .{ .port = ".PORT" },     // leading '.' reads PORT from the invoking env/task
+        },
+    },
+},
+.environments = .{
+    .web_port = .{
+        .calls = .{"http"},
+        .namespace = .{
+            .vars = .{ .PORT = "http.port" }, // pull `port` from `http` namespace
+        },
+    },
+},
+.pipelines = .{
+    .api_serve = .{
+        .in = .{ "@api", "api_build" },
+        .env = .{
+            .uses = .{"web_port"},
+            .calls = .{"check"}, // mode prefixes work here too, e.g. "prod:check"
+            .vars = .{
+                .PORT = null, // inherits `http.port` from `web_port`
+            },
+            .namespace = .{
+                .pkgs = .{"check"}, // include package set returned by `check`
+            },
+        },
+    },
+}
+```
+
+- **Call format (`<plugin>:<spec>`)**: Weft routes the call to `<plugin>` and passes the raw `<spec>` string after the first `:` directly to the plugin.
+- **typed fields**:
+  - Top-level `.calls` entries accept `.vars` (literal strings), `.artifacts` (validated against the pipeline's `.in`), and `.namespace.vars` (variable references).
+  - Variable references always have the form `"<bind>.<key>"` (from an earlier call's returned namespace) or `".<key>"` (leading `.` for a variable in the enclosing environment/pipeline).
+  - `.env.namespace.pkgs` lists bind names whose returned Nix package sets should be merged into the task.
+- **Execution order & static checking**: Calls execute sequentially in flattened `.env.uses` → pipeline order. `weft check` statically verifies `<plugin>:<spec>` syntax, variable cycles, out-of-order namespace references, duplicate call binds, and artifact references before anything is sent to a remote daemon.
+- **Evaluation (`Task.Plan` → `Task.Spec`)**: The client flattens environments and collapses variable aliases into a `Task.Plan`. On spawn, the daemon evaluates `plan.calls` sequentially into a `Scope`, materializes a concrete `Task.Spec` once at the end, notifies plugins (`notify_task_spawn`), writes `spec` to disk, and spawns the supervisor.
+
+---
+
+## 9. GitHub Actions
 
 Weft provides a composite GitHub Action (`ken-morel/weft`) for Linux `x86_64` and `aarch64` runners (outputs: `arch`, `public-key`).
 
