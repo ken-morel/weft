@@ -19,7 +19,7 @@ pub fn handle(gpa: std.mem.Allocator, io: std.Io, cmd: Argz) !void {
                 inline else => |extra, sub_tag| if (sub_tag == .run)
                     try plugin.Plugin(P).runStdio(gpa, io)
                 else if (sub_tag == .install)
-                    try plugin.install(P, gpa, io, name)
+                    try plugin.installBuiltin(P, gpa, io)
                 else
                     try P.handleCmd(gpa, io, extra),
             }

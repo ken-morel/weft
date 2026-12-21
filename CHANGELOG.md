@@ -11,7 +11,7 @@
 - **Built-in Port Plugin (`builtin.port`)**:
   - Added `src/plugins/Port.zig` with a single unified call format `builtin.port[:[[<ws>].][@]<name>]` (`builtin.port` for ephemeral task-scoped ports, `<name>` for persistent private ports, `.<name>` for persistent exposed ports, `<ws>.<name>` for read-only cross-workspace lookups, and `@` prefix on any local name (`@<name>`, `.@<name>`) or fixed port (`@<port>`) for zero-downtime TCP proxying with optional `.vars.host` / `.vars.target_host` and `Task.pollStatus` swap watching).
   - Stores allocations, bindings, and proxies in `state/state.zoto` guarded by `.lock` and `domain.writeFileAtomic` (no in-memory state — arena-loaded per call), automatically reaping dead allocations and restoring/promoting live proxies on plugin or daemon restart; exposes `weft plugin port state` to inspect state.
-  - Added `/etc/weft/plugin/port.zon` configuration (`ports`, `queue_size`, `port_min`, `port_max`, `default_host`, `grace_period_s`) and plugin reload RPC (`PluginManager.reload` / `reloadAll` invoked on `weft daemon reload`, handled via `handle_reload` in `src/plugin.zig`).
+  - Added `/etc/weft/plugin/builtin.port/config.zon` configuration (`ports`, `queue_size`, `port_min`, `port_max`, `default_host`, `grace_period_s`) and plugin reload RPC (`PluginManager.reload` / `reloadAll` invoked on `weft daemon reload`, handled via `reload` in `src/plugin.zig`).
   - Added `examples/port-test/` demonstrating `alloc`, `bind`/`get`, and zero-downtime `proxy` rollouts.
 - **Task Logs, Target Resolution & Remote Monitoring**:
   - Fixed `weft task logs` hanging indefinitely on `.not_found` (now exits immediately with `TaskNotFound` and logs the resolved `remote.pipeline`, `workspace`, and `deployment`).

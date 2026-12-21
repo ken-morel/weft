@@ -10,7 +10,7 @@ const zoton = @import("zoton");
 
 const log = std.log.scoped(.plugin_port);
 
-pub const name = "port";
+pub const name = "builtin.port";
 
 pub const Argz = union(enum) {
     pub const doc = "Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying";
@@ -36,6 +36,13 @@ pub const Config = struct {
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
     grace_period_s: i64 = 30,
+
+    fn dupe(self: @This(), gpa: std.mem.Allocator) !Config {
+        var owned = self;
+        owned.default_host = try gpa.dupe(u8, self.default_host);
+        errdefer gpa.free(owned.default_host);
+        return owned;
+    }
 };
 
 const state_dir = std.fmt.comptimePrint(paths.plugin_state, .{name});
@@ -71,7 +78,7 @@ fn appendLeaky(ara: std.mem.Allocator, comptime T: type, slice: *[]T, item: T) !
     slice.* = grown;
 }
 
-fn swapRemove(comptime T: type, slice: *[]T, idx: usize) void {
+inline fn swapRemove(comptime T: type, slice: *[]T, idx: usize) void {
     slice.*[idx] = slice.*[slice.len - 1];
     slice.* = slice.*[0 .. slice.len - 1];
 }
@@ -230,11 +237,15 @@ const LiveProxy = struct {
 
 gpa: std.mem.Allocator,
 io: std.Io,
+config_lock: std.Io.RwLock = .init,
+config: Config,
 proxies_lock: std.Io.Mutex = .init,
 proxies: std.ArrayList(*LiveProxy) = .empty,
 
-pub fn getManifest(config: Config) plugin.Manifest {
-    return .{ .ports = config.ports, .queue_size = config.queue_size };
+pub fn getManifest(self: *@This()) plugin.Manifest {
+    self.config_lock.lockUncancelable(self.io);
+    defer self.config_lock.unlock(self.io);
+    return .{ .ports = self.config.ports, .queue_size = self.config.queue_size };
 }
 
 pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state")) !void {
@@ -265,7 +276,11 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state"
 }
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
-    var self: @This() = .{ .gpa = gpa, .io = io };
+    var self: @This() = .{
+        .gpa = gpa,
+        .io = io,
+        .config = try config.dupe(gpa),
+    };
     errdefer self.deinit();
 
     const lock_file = try State.lock(io, .exclusive);
@@ -356,20 +371,20 @@ pub fn deinit(self: *@This()) void {
         self.gpa.destroy(proxy);
     }
     self.proxies.deinit(self.gpa);
+    self.gpa.free(self.config.default_host);
     self.* = undefined;
 }
 
-pub fn handle_task_spawn(_: *@This(), _: *plugin.Context, _: Config, _: Task.Spec) proto.plugin.call.Error!void {}
-
-pub fn handle_reload(_: *@This(), _: *plugin.Context, _: Config) proto.plugin.call.Error!void {}
-
-pub fn handle_plugin_call(
+pub fn call(
     self: *@This(),
     ctx: *plugin.Context,
-    config: Config,
-    call: proto.plugin.call.Req,
+    req: proto.plugin.call.Req,
 ) proto.plugin.call.Error!proto.plugin.call.Res {
-    const is_cross_ws = if (std.mem.lastIndexOfScalar(u8, call.spec, '.')) |dot|
+    self.config_lock.lockShared(self.io) catch
+        return error.PluginError;
+    defer self.config_lock.unlockShared(self.io);
+    const config = self.config;
+    const is_cross_ws = if (std.mem.lastIndexOfScalar(u8, req.spec, '.')) |dot|
         dot > 0
     else
         false;
@@ -396,7 +411,7 @@ pub fn handle_plugin_call(
     else
         state.reap(self.gpa, self.io, config.grace_period_s);
 
-    const result = try self.resolveCallLeaky(ctx.ara, self.io, config, &state, call);
+    const result = try self.resolveCallLeaky(ctx.ara, self.io, config, &state, req);
     if (!is_cross_ws and (result.changed or reaped))
         state.save(self.gpa, self.io) catch |err| {
             log.err("failed to save state: {any}", .{err});
@@ -417,15 +432,15 @@ fn resolveCallLeaky(
     io: std.Io,
     config: Config,
     state: *State,
-    call: proto.plugin.call.Req,
+    req: proto.plugin.call.Req,
 ) proto.plugin.call.Error!struct { port: u16, changed: bool } {
-    const host = call.namespace.vars.get("host") orelse config.default_host;
-    const target_host = call.namespace.vars.get("target_host") orelse config.default_host;
-    const spec = call.spec;
+    const host = req.namespace.vars.get("host") orelse config.default_host;
+    const target_host = req.namespace.vars.get("target_host") orelse config.default_host;
+    const spec = req.spec;
 
     if (spec.len == 0) {
-        const port = state.allocPortLeaky(ara, io, call.task, host, config) catch |err| {
-            log.err("alloc failed for {f}: {any}", .{ call.task, err });
+        const port = state.allocPortLeaky(ara, io, req.task, host, config) catch |err| {
+            log.err("alloc failed for {f}: {any}", .{ req.task, err });
             return error.PluginError;
         };
         return .{ .port = port, .changed = true };
@@ -441,8 +456,8 @@ fn resolveCallLeaky(
                 tail;
             if (!domain.isValidName(bind_name, false))
                 return error.PluginInvalidArgument;
-            const res = state.bindPortLeaky(ara, io, call.task.workspace, bind_name, true, host, config) catch |err| {
-                log.err("bind '.{s}' failed for {f}: {any}", .{ bind_name, call.task, err });
+            const res = state.bindPortLeaky(ara, io, req.task.workspace, bind_name, true, host, config) catch |err| {
+                log.err("bind '.{s}' failed for {f}: {any}", .{ bind_name, req.task, err });
                 return error.PluginError;
             };
             break :dot .{ .port = res.port, .changed = res.changed, .is_proxy = is_proxy };
@@ -469,8 +484,8 @@ fn resolveCallLeaky(
         } else |_| {}
         if (!domain.isValidName(raw, false))
             return error.PluginInvalidArgument;
-        const res = state.bindPortLeaky(ara, io, call.task.workspace, raw, false, host, config) catch |err| {
-            log.err("bind '{s}' failed for {f}: {any}", .{ raw, call.task, err });
+        const res = state.bindPortLeaky(ara, io, req.task.workspace, raw, false, host, config) catch |err| {
+            log.err("bind '{s}' failed for {f}: {any}", .{ raw, req.task, err });
             return error.PluginError;
         };
         break :local .{ .port = res.port, .changed = res.changed, .is_proxy = is_proxy };
@@ -479,8 +494,8 @@ fn resolveCallLeaky(
     if (!parsed.is_proxy)
         return .{ .port = parsed.port, .changed = parsed.changed };
 
-    const backend_port = self.setupProxyLeaky(ara, io, config, state, call.task, host, target_host, parsed.port) catch |err| {
-        log.err("proxy {s}:{d} failed for {f}: {any}", .{ host, parsed.port, call.task, err });
+    const backend_port = self.setupProxyLeaky(ara, io, config, state, req.task, host, target_host, parsed.port) catch |err| {
+        log.err("proxy {s}:{d} failed for {f}: {any}", .{ host, parsed.port, req.task, err });
         return error.PluginError;
     };
     return .{ .port = backend_port, .changed = true };
@@ -747,4 +762,19 @@ fn forwardConn(io: std.Io, client: std.Io.net.Stream, target_host: []const u8, t
     _ = try spawn(io, pipeHalf, .{ io, client, upstream }, .{ .group = &group });
     _ = try spawn(io, pipeHalf, .{ io, upstream, client }, .{ .group = &group });
     try group.await(io);
+}
+
+pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) proto.plugin.call.Error!void {}
+
+pub fn reload(self: *@This(), _: *plugin.Context, config: Config) proto.plugin.call.Error!void {
+    const owned = config.dupe(self.gpa) catch
+        return error.PluginError;
+    errdefer self.gpa.free(owned.default_host);
+
+    self.config_lock.lock(self.io) catch
+        return error.PluginError;
+    defer self.config_lock.unlock(self.io);
+
+    self.gpa.free(self.config.default_host);
+    self.config = owned;
 }

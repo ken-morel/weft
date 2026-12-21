@@ -22,7 +22,9 @@ pub const weft_log = "/var/log/weft.log";
 pub const weft_config_file = weft_config ++ "weft.zon";
 pub const weft_config_plugins = weft_config ++ "plugin/";
 /// fmt: plugin
-pub const weft_config_plugin = weft_config_plugins ++ "{s}.zon";
+pub const weft_config_plugin = weft_config_plugins ++ "{s}/";
+/// fmt: plugin
+pub const weft_config_plugin_file = weft_config_plugin ++ "config.zon";
 
 pub const weft_config_clients = weft_config ++ "clients/";
 /// {client}

@@ -28,13 +28,6 @@ pub fn DefaultArgz(comptime description: []const u8) type {
     };
 }
 
-fn defaultConfig(comptime C: type) C {
-    return if (@hasDecl(C, "default"))
-        C.default
-    else
-        .{};
-}
-
 fn loadConfigLeaky(ara: std.mem.Allocator, io: std.Io, config_path: []const u8, comptime C: type) !C {
     const content = std.Io.Dir.cwd().readFileAllocOptions(
         io,
@@ -44,21 +37,26 @@ fn loadConfigLeaky(ara: std.mem.Allocator, io: std.Io, config_path: []const u8, 
         .of(u8),
         0,
     ) catch |err|
-        if (err == error.FileNotFound)
-            return defaultConfig(C)
-        else
-            return err;
+        if (err == error.FileNotFound) {
+            log.warn("config not found at {s}, using defaults", .{config_path});
+            return C{};
+        } else return err;
     return try zoton.deserializeLeaky(ara, ara, content, C);
 }
 
-pub fn install(comptime T: type, gpa: std.mem.Allocator, io: std.Io, name: []const u8) !void {
-    const full_name = try std.mem.join(gpa, ".", &.{ "builtin", name });
-    defer gpa.free(full_name);
-    const dir_path = try gpa.print(paths.plugin, .{full_name});
+pub fn installBuiltin(comptime T: type, gpa: std.mem.Allocator, io: std.Io) !void {
+    const dir_path = try gpa.print(paths.plugin, .{T.name});
     defer gpa.free(dir_path);
-    const run_path = try gpa.print(paths.plugin_run, .{full_name});
+    const run_path = try gpa.print(paths.plugin_run, .{T.name});
     defer gpa.free(run_path);
-    const script = try gpa.print("#!/bin/sh\nexec {s}\"$2\" plugin {s} run\n", .{ paths.weft_world_exe_prefix, name });
+    const script = try gpa.print(
+        \\#!/bin/sh
+        \\exec {s}\"$2\" plugin {s} run
+        \\
+    , .{
+        paths.weft_world_exe_prefix,
+        std.mem.cutPrefix(u8, T.name, "builtin.") orelse unreachable,
+    });
     defer gpa.free(script);
 
     const cwd: std.Io.Dir = .cwd();
@@ -69,16 +67,18 @@ pub fn install(comptime T: type, gpa: std.mem.Allocator, io: std.Io, name: []con
         .flags = .{ .permissions = .executable_file },
     });
 
-    const config_path = try gpa.print(paths.weft_config_plugin, .{T.name});
+    const config_dir = try gpa.print(paths.weft_config_plugin, .{T.name});
+    defer gpa.free(config_dir);
+    const config_path = try gpa.print(paths.weft_config_plugin_file, .{T.name});
     defer gpa.free(config_path);
 
     if (cwd.access(io, config_path, .{})) |_|
         log.info("keeping existing config at {s}", .{config_path})
     else |err| if (err == error.FileNotFound) {
-        try cwd.createDirPath(io, paths.weft_config_plugins);
+        try cwd.createDirPath(io, config_dir);
         var buf: [4 << 10]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&buf);
-        try zoton.serialize(&writer, T.Config, defaultConfig(T.Config));
+        try zoton.serialize(&writer, T.Config, T.Config{});
         try writer.writeByte('\n');
         try domain.writeFileAtomic(io, cwd, config_path, writer.buffered(), .{ .replace = false });
         log.info("wrote default config to {s}", .{config_path});
@@ -91,27 +91,25 @@ pub const Context = struct {
 };
 
 pub fn Plugin(comptime T: type) type {
-    const ConfigT = T.Config;
+    const ConfigT: type = T.Config;
     const init_error = @typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?).error_union.error_set;
+    const plugin_name: []const u8 = T.name;
 
-    const get_manifest: fn (ConfigT) Manifest = T.getManifest;
+    const get_manifest: fn (*T) Manifest = T.getManifest;
     const plugin_init: fn (std.mem.Allocator, std.Io, ConfigT) init_error!T = T.init;
     const plugin_deinit: fn (*T) void = T.deinit;
-    const handle_task_spawn: fn (*T, *Context, ConfigT, Task.Spec) proto.plugin.call.Error!void = T.handle_task_spawn;
-    const handle_plugin_call: fn (*T, *Context, ConfigT, proto.plugin.call.Req) proto.plugin.call.Error!proto.plugin.call.Res = T.handle_plugin_call;
-    const handle_reload: fn (*T, *Context, ConfigT) proto.plugin.call.Error!void = T.handle_reload;
+    const handle_task_spawn: fn (*T, *Context, Task.Spec) proto.plugin.call.Error!void = T.taskSpawn;
+    const handle_plugin_call: fn (*T, *Context, proto.plugin.call.Req) proto.plugin.call.Error!proto.plugin.call.Res = T.call;
+    const handle_reload: fn (*T, *Context, ConfigT) proto.plugin.call.Error!void = T.reload;
 
     return struct {
         warp: Warp,
         gpa: std.mem.Allocator,
         io: std.Io,
         sig_ev: EventFd,
-        config_lock: std.Io.RwLock = .init,
-        config_arena: std.heap.ArenaAllocator,
-        config: ConfigT,
         inner: T,
 
-        const config_path = std.fmt.comptimePrint(paths.weft_config_plugin, .{T.name});
+        const config_path = std.fmt.comptimePrint(paths.weft_config_plugin_file, .{plugin_name});
 
         pub fn init(
             gpa: std.mem.Allocator,
@@ -125,7 +123,7 @@ pub fn Plugin(comptime T: type) type {
             errdefer sig_ev.deinit();
 
             var config_arena: std.heap.ArenaAllocator = .init(gpa);
-            errdefer config_arena.deinit();
+            defer config_arena.deinit();
 
             const cfg = try loadConfigLeaky(config_arena.allocator(), io, config_path, ConfigT);
             log.info("loaded config from {s}: {any}", .{ config_path, cfg });
@@ -133,7 +131,7 @@ pub fn Plugin(comptime T: type) type {
             var inner = try plugin_init(gpa, io, cfg);
             errdefer plugin_deinit(&inner);
 
-            const manifest = get_manifest(cfg);
+            const manifest = get_manifest(&inner);
 
             var warp: Warp = try .init(gpa, io, reader, writer, manifest.ports, manifest.queue_size);
             errdefer warp.deinit(io);
@@ -149,8 +147,6 @@ pub fn Plugin(comptime T: type) type {
                 .gpa = gpa,
                 .warp = warp,
                 .sig_ev = sig_ev,
-                .config_arena = config_arena,
-                .config = cfg,
                 .inner = inner,
             };
         }
@@ -159,23 +155,7 @@ pub fn Plugin(comptime T: type) type {
             plugin_deinit(&self.inner);
             self.sig_ev.deinit();
             self.warp.deinit(self.io);
-            self.config_arena.deinit();
             self.* = undefined;
-        }
-
-        fn reloadConfig(self: *@This()) !void {
-            var new_arena: std.heap.ArenaAllocator = .init(self.gpa);
-            errdefer new_arena.deinit();
-
-            const new_cfg = try loadConfigLeaky(new_arena.allocator(), self.io, config_path, ConfigT);
-
-            try self.config_lock.lock(self.io);
-            defer self.config_lock.unlock(self.io);
-
-            self.config_arena.deinit();
-            self.config_arena = new_arena;
-            self.config = new_cfg;
-            log.info("reloaded config from {s}: {any}", .{ config_path, self.config });
         }
 
         fn handle(self: *@This(), _zocket: Warp.Zocket) !void {
@@ -198,17 +178,9 @@ pub fn Plugin(comptime T: type) type {
             };
 
             switch (req) {
-                .notify_task_spawn => |spec| {
-                    try self.config_lock.lockShared(self.io);
-                    defer self.config_lock.unlockShared(self.io);
-                    try handle_task_spawn(&self.inner, &ctx, self.config, spec.spec);
-                },
+                .notify_task_spawn => |spec| try handle_task_spawn(&self.inner, &ctx, spec.spec),
                 .plugin_call => |call| {
-                    const reply = reply: {
-                        try self.config_lock.lockShared(self.io);
-                        defer self.config_lock.unlockShared(self.io);
-                        break :reply handle_plugin_call(&self.inner, &ctx, self.config, call);
-                    };
+                    const reply = handle_plugin_call(&self.inner, &ctx, call);
                     const data = try zoto.serializeAlloc(
                         alloc,
                         proto.plugin.call.Error!proto.plugin.call.Res,
@@ -218,13 +190,12 @@ pub fn Plugin(comptime T: type) type {
                     try zocket.send(self.io, data);
                 },
                 .reload => {
-                    self.reloadConfig() catch |err| {
-                        log.err("{s}: failed to reload config: {any}", .{ @typeName(T), err });
+                    const cfg = loadConfigLeaky(alloc, self.io, config_path, ConfigT) catch |err| {
+                        log.err("{s}: failed to reload config from {s}: {any}", .{ @typeName(T), config_path, err });
                         return;
                     };
-                    try self.config_lock.lockShared(self.io);
-                    defer self.config_lock.unlockShared(self.io);
-                    try handle_reload(&self.inner, &ctx, self.config);
+                    try handle_reload(&self.inner, &ctx, cfg);
+                    log.info("reloaded config from {s}: {any}", .{ config_path, cfg });
                 },
             }
         }

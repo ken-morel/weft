@@ -1254,7 +1254,7 @@ All calls use a single unified format `builtin.port[:[[<ws>].][@]<name>]` (retur
 | `builtin.port:<ws>.<name>` | — | Read-only cross-workspace lookup of an **exposed** port owned by `<ws>` (e.g. `builtin.port:ds.pg`). Fails if not found or not exposed. |
 | `builtin.port:@<port\|name>` / `builtin.port:.@<name>` | `.host`, `.target_host` | `@` prefix enables zero-downtime TCP proxying on fixed `<port>` or persistent `<name>` / `.<name>`, forwarding `<host>:<listen_port>` → `<target_host>:<ephemeral_port>` and swapping atomically once the new deployment reaches `.serving`. |
 
-#### Configuration (`/etc/weft/plugin/port.zon`)
+#### Configuration (`/etc/weft/plugin/builtin.port/config.zon`)
 
 Optional ZOTON configuration file reloaded live on `sudo weft daemon reload` (`ports` and `queue_size` apply on plugin start):
 
