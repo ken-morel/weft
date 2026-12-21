@@ -73,6 +73,21 @@ pub fn runDeployment(
     var poll_arena: std.heap.ArenaAllocator = .init(gpa);
     defer poll_arena.deinit();
 
+    try reconcileOnResume(
+        gpa,
+        io,
+        project,
+        deployment,
+        &view,
+        remotes,
+        &poll_arena,
+        log_buffer,
+        clients,
+        &fetcher,
+        follow,
+    );
+    _ = poll_arena.reset(.retain_capacity);
+
     while (true) : (try std.Io.sleep(io, .fromSeconds(1), .awake)) {
         try depl.lock(io);
         defer depl.unlock(io);
@@ -164,6 +179,106 @@ pub fn runDeployment(
     try group.await(io);
     try view.update(io);
     term.success("Deployment completed", .{});
+}
+
+fn reconcileOnResume(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    project: Project,
+    deployment: *Deployment,
+    view: *View,
+    remotes: []const Remote,
+    poll_arena: *std.heap.ArenaAllocator,
+    log_buffer: []u8,
+    clients: *Client.Manager,
+    fetcher: *Fetcher,
+    follow: bool,
+) !void {
+    const log = std.log.scoped(.resume_reconcile);
+    if (deployment.failed.len > 0) {
+        deployment.clearFailed();
+        try deployment.save(io, project);
+    }
+    if (deployment.running.len == 0)
+        return;
+
+    const alloc = poll_arena.allocator();
+    const snapshot = try alloc.dupe(Deployment.Step, deployment.running);
+
+    for (remotes) |*remote| {
+        var reqs: std.ArrayList(proto.task.poll.Req) = .empty;
+        var steps: std.ArrayList(Deployment.Step) = .empty;
+        for (snapshot) |step| {
+            if (!std.mem.eql(u8, step.remote, remote.name))
+                continue;
+            try steps.append(alloc, step);
+            try reqs.append(alloc, .{
+                .task = .{
+                    .deployment = deployment.id,
+                    .pipeline = step.pipeline,
+                    .workspace = deployment.config.workspace,
+                },
+                .logs_offset = null,
+            });
+        }
+        if (reqs.items.len == 0)
+            continue;
+
+        var conn = clients.connect(io, remote.address) catch |err| {
+            log.err("failed to connect to remote '{s}' while reconciling resumed deployment: {s}", .{ remote.name, @errorName(err) });
+            return err;
+        };
+        defer conn.deinit();
+
+        try conn.sendObject(log_buffer, proto.Request, .task_poll);
+        for (reqs.items) |req|
+            try conn.sendObject(log_buffer, proto.task.poll.Req, req);
+
+        var idx: usize = 0;
+        while (idx < reqs.items.len) : (idx += 1) {
+            const res = try conn.recvObject(alloc, proto.R(proto.task.poll.Res));
+            const item = try res;
+            const poll_res = item orelse break;
+
+            const step = for (steps.items) |s| {
+                if (std.mem.eql(u8, s.pipeline, poll_res.task.pipeline))
+                    break s;
+            } else continue;
+
+            if (poll_res.status) |s| switch (s) {
+                .preparing, .running, .harvesting, .frozen => {
+                    log.info("attaching to active task '{s}' on '{s}' (status: {s})", .{ step.pipeline, step.remote, @tagName(s) });
+                    try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = s });
+                },
+                .serving => {
+                    if (follow) {
+                        log.info("attaching to serving task '{s}' on '{s}'", .{ step.pipeline, step.remote });
+                        try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .serving });
+                    } else {
+                        log.info("task '{s}' on '{s}' is already serving", .{ step.pipeline, step.remote });
+                        try pollItem(gpa, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
+                    }
+                },
+                .done, .skipped => {
+                    log.info("task '{s}' on '{s}' already finished ({s})", .{ step.pipeline, step.remote, @tagName(s) });
+                    try pollItem(gpa, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
+                },
+                .not_found, .failed, .killed => {
+                    log.info("task '{s}' on '{s}' is {s}; scheduling respawn", .{ step.pipeline, step.remote, @tagName(s) });
+                    deployment.removeRunning(gpa, step.remote, step.pipeline);
+                    try deployment.save(io, project);
+                },
+            } else {
+                deployment.removeRunning(gpa, step.remote, step.pipeline);
+                try deployment.save(io, project);
+            }
+        }
+
+        try conn.sendObject(log_buffer, proto.task.poll.Req, null);
+        if (conn.recvObjectBuf(log_buffer, proto.R(proto.task.poll.Res))) |r| {
+            _ = r catch {};
+        } else |_| {}
+    }
 }
 
 fn pollRemote(
@@ -757,7 +872,10 @@ pub fn spawnStep(
         if (res) |_| {
             log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
             try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running });
-        } else |err| {
+        } else |err| if (err == error.TaskAlreadyRunning) {
+            log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
+            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running });
+        } else {
             failStep(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
             return;
         }

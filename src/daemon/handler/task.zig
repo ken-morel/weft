@@ -52,7 +52,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
 
         const task: Task = .{ .id = id };
 
-        const status = task.readStatus(gpa, io) catch |err|
+        const raw_status = task.readStatus(gpa, io) catch |err|
             if (err == error.FileNotFound) {
                 try conn.sendObject(
                     response_buf,
@@ -67,6 +67,11 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
                 );
                 continue;
             } else return err;
+
+        const status: Task.Status = if (raw_status.isActive() and !(try task.isActive(gpa, io)))
+            .{ .failed = error.TaskSpawnFailed }
+        else
+            raw_status;
 
         const logs: ?proto.task.poll.Logs = if (req.logs_offset) |offset| read_logs: {
             const logs_file = cwd.openFile(
@@ -366,20 +371,16 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     log.info("notifying plugins for spawn task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
     try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
+    if (try task.isActive(gpa, daemon.io))
+        return error.TaskAlreadyRunning;
+
     try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
 
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);
+    std.Io.Dir.cwd().deleteTree(daemon.io, task_dir) catch {};
     try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
     log.debug("created task dir {s}", .{task_dir});
-
-    const status_path = try gpa.print(paths.task_status, task.id.wpd());
-    defer gpa.free(status_path);
-    std.Io.Dir.cwd().deleteFile(daemon.io, status_path) catch {};
-
-    const log_path = try gpa.print(paths.task_log, task.id.wpd());
-    defer gpa.free(log_path);
-    std.Io.Dir.cwd().deleteFile(daemon.io, log_path) catch {};
 
     try task.writeSpec(gpa, daemon.io, spec);
 

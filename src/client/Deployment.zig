@@ -285,6 +285,10 @@ pub fn addFailed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void {
     }
 }
 
+pub fn clearFailed(self: *@This()) void {
+    self.failed = &.{};
+}
+
 pub fn save(self: @This(), io: std.Io, proj: Project) !void {
     var buffer: [1 << 5]u8 = undefined;
 

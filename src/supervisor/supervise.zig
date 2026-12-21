@@ -20,6 +20,8 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
     const alloc = arena.allocator();
 
     const cwd: std.Io.Dir = .cwd();
+    const lock_file = try task.acquireLock(gpa, io);
+    defer lock_file.close(io);
     errdefer task.writeStatus(gpa, io, .{ .failed = error.TaskSpawnFailed }) catch {};
 
     redirect_stdio: {

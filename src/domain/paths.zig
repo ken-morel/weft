@@ -75,6 +75,8 @@ pub const task_world_age = task ++ "world";
 pub const task_log = task ++ "log";
 /// fmt: workspace, pipeline, deployment (pending/running/success/failed[ status])
 pub const task_status = task ++ "status";
+/// fmt: workspace, pipeline, deployment (Supervisor exclusive flock)
+pub const task_lock = task ++ "lock";
 
 /// fmt: workspace, keep
 pub const keep = workspace_keep ++ "{s}/";

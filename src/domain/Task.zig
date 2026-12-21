@@ -27,6 +27,12 @@ pub const Status = union(enum) {
     frozen,
     not_found,
     pub const TaskError = error{ TaskSpawnFailed, TaskTimedOut, TaskSpawnError, TaskSpawnRemoteError };
+    pub inline fn isActive(self: @This()) bool {
+        return switch (self) {
+            .preparing, .running, .serving, .harvesting, .frozen => true,
+            .done, .skipped, .failed, .killed, .not_found => false,
+        };
+    }
     pub inline fn eq(a: @This(), b: @This()) bool {
         return if (@backingInt(a) != @backingInt(b))
             false
@@ -253,7 +259,36 @@ pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     }
 }
 
+pub fn acquireLock(self: @This(), gpa: std.mem.Allocator, io: std.Io) !std.Io.File {
+    const lock_path = try gpa.print(paths.task_lock, self.id.wpd());
+    defer gpa.free(lock_path);
+    return try std.Io.Dir.cwd().createFile(io, lock_path, .{
+        .truncate = false,
+        .lock = .exclusive,
+        .lock_nonblocking = true,
+    });
+}
+
+/// Probes the supervisor's exclusive flock without blocking.
+/// Returns `null` if the lock file does not exist (e.g. task not spawned or older world).
+pub fn probeLock(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?bool {
+    const lock_path = try gpa.print(paths.task_lock, self.id.wpd());
+    defer gpa.free(lock_path);
+    const file = std.Io.Dir.cwd().openFile(io, lock_path, .{
+        .lock = .exclusive,
+        .lock_nonblocking = true,
+    }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        error.WouldBlock => return true,
+        else => return err,
+    };
+    file.close(io);
+    return false;
+}
+
 pub fn isActive(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+    if (try self.probeLock(gpa, io)) |locked|
+        return locked;
     const pid = try self.readSupervisorPid(gpa, io) orelse return false;
     const rc = std.os.linux.syscall2(.kill, @as(u32, @bitCast(pid)), 0);
     return std.os.linux.errno(rc) != .SRCH;
