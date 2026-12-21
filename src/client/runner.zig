@@ -139,7 +139,7 @@ pub fn runDeployment(
                     step.remote,
                     step.pipeline,
                 ) orelse continue;
-                if (!step_task.isActive())
+                if (!step_task.isActive() or !step_task.spawned)
                     continue;
 
                 try batch_tasks.append(poll_arena.allocator(), .{
@@ -248,12 +248,12 @@ fn reconcileOnResume(
             if (poll_res.status) |s| switch (s) {
                 .preparing, .running, .harvesting, .frozen => {
                     log.info("attaching to active task '{s}' on '{s}' (status: {s})", .{ step.pipeline, step.remote, @tagName(s) });
-                    try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = s });
+                    try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = s, .spawned = true });
                 },
                 .serving => {
                     if (follow) {
                         log.info("attaching to serving task '{s}' on '{s}'", .{ step.pipeline, step.remote });
-                        try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .serving });
+                        try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .serving, .spawned = true });
                     } else {
                         log.info("task '{s}' on '{s}' is already serving", .{ step.pipeline, step.remote });
                         try pollItem(gpa, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
@@ -720,6 +720,8 @@ pub fn runTask(
         const step_task = view.getTask(io, step.remote, step.pipeline) orelse break;
         if (!step_task.isActive())
             break;
+        if (!step_task.spawned)
+            continue;
 
         const batch = [_]proto.task.poll.Req{.{
             .task = .{
@@ -881,10 +883,10 @@ pub fn spawnStep(
 
         if (res) |_| {
             log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
-            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running });
+            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
         } else |err| if (err == error.TaskAlreadyRunning) {
             log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
-            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running });
+            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
         } else {
             failStep(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
             return;

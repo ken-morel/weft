@@ -20,6 +20,7 @@ pub const TaskItem = struct {
     last_poll_time: ?std.Io.Timestamp = null,
     started: std.Io.Timestamp,
     log_offset: u64 = 0,
+    spawned: bool = false,
 
     pub fn isActive(self: @This()) bool {
         return switch (self.status) {
@@ -47,6 +48,7 @@ pub const TaskPatch = struct {
     status: ?Task.Status = null,
     err: ?[]const u8 = null,
     log_offset: ?u64 = null,
+    spawned: ?bool = null,
     usage: ?struct {
         cpu_usec: u64,
         memory_bytes: u64,
@@ -142,6 +144,7 @@ pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const
                 if (s == .preparing and (t.status == .failed or t.status == .killed)) {
                     t.reported = null;
                     t.log_offset = 0;
+                    t.spawned = false;
                     t.started = .now(io, .real);
                     if (t.err) |old| {
                         self.gpa.free(old);
@@ -161,6 +164,9 @@ pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const
 
         if (patch.log_offset) |offset|
             t.log_offset = offset;
+
+        if (patch.spawned) |sp|
+            t.spawned = sp;
 
         if (patch.usage) |u| {
             t.memory_bytes = u.memory_bytes;
