@@ -36,8 +36,8 @@ pub const weft_workspace_uid = weft_workspace ++ "uid";
 
 pub const weft_active = weft_lib ++ "active/";
 
-/// fmt: workspace, pipeline, deployment
-pub const weft_active_link = weft_active ++ "{s}-{s}-{d}";
+/// fmt: Task.Id
+pub const weft_active_link = weft_active ++ "{f}";
 
 pub const weft_socket = weft_run ++ "weft.pipe";
 
@@ -77,6 +77,8 @@ pub const task_log = task ++ "log";
 pub const task_status = task ++ "status";
 /// fmt: workspace, pipeline, deployment (Supervisor exclusive flock)
 pub const task_lock = task ++ "lock";
+///fmt: workspace, pipeline, duployment
+pub const task_id_string = "{s}-{s}-{d}";
 
 /// fmt: workspace, keep
 pub const keep = workspace_keep ++ "{s}/";

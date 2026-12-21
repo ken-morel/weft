@@ -82,7 +82,7 @@ pub fn createEmptyArtifacts(
     for (output_names) |output| {
         defer _ = arena.reset(.free_all);
 
-        const artifact_path = try alloc.print(paths.artifact, task.id.wD(output));
+        const artifact_path = try alloc.print(paths.artifact, task.id.w_d(output));
 
         cwd.deleteTree(
             io,
@@ -118,7 +118,7 @@ pub fn harvestArtifacts(
             try freezeDir(io, staged, 0);
         }
 
-        const artifact_path = try alloc.print(paths.artifact, task.id.wD(output));
+        const artifact_path = try alloc.print(paths.artifact, task.id.w_d(output));
 
         cwd.deleteTree(
             io,

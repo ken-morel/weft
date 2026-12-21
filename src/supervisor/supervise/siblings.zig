@@ -20,9 +20,7 @@ pub fn resolve(
     var waited: u32 = 0;
     while (waited < do_sibling.wait) : (waited += do_sibling.poll) {
         const sibling = try firstActive(gpa, io, task) orelse break;
-        const sibling_cgroup_name = try sibling.cgroupName(gpa);
-        defer gpa.free(sibling_cgroup_name);
-        log.warn("waiting {d}s for active sibling {s}...", .{ do_sibling.wait - waited, sibling_cgroup_name });
+        log.warn("waiting {d}s for active sibling {f}...", .{ do_sibling.wait - waited, sibling.id });
         try std.Io.sleep(io, .fromSeconds(do_sibling.poll), .awake);
     }
     if (waited == 0)
@@ -37,9 +35,7 @@ pub fn resolve(
             defer tasks.deinit(io);
             while (try tasks.next(io)) |sibling|
                 if (task.isSibling(sibling) and try sibling.isActive(gpa, io)) {
-                    const name = try sibling.cgroupName(gpa);
-                    defer gpa.free(name);
-                    log.info("killing active sibling {s}", .{name});
+                    log.info("killing active sibling {f}", .{sibling.id});
                     try sibling.kill(gpa, io);
                 };
             break :kill false;

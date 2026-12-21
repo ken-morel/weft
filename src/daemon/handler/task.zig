@@ -137,12 +137,12 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     };
     if (!can_kill)
         return error.Unauthorized;
-    log.info("killing task {s}/{s}/{d}", .{ req.workspace, req.pipeline, req.deployment });
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
         .pipeline = req.pipeline,
         .workspace = req.workspace,
     } };
+    log.info("killing task {f}", .{task.id});
     try task.kill(alloc, daemon.io);
     log.debug("kill request complete", .{});
     return .{};
@@ -368,7 +368,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     const task: Task = .{ .id = spec.id };
 
-    log.info("notifying plugins for spawn task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log.info("notifying plugins for spawn task {f}", .{task.id});
     try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
     if (try task.isActive(gpa, daemon.io))

@@ -1,8 +1,8 @@
 const std = @import("std");
 const plugin = @import("plugin.zig");
 
-pub const list = .{
-    .port = @import("plugins/port.zig"),
+pub const list = struct {
+    const port = @import("plugins/Port.zig");
 };
 
 pub const Argz = union(enum) {

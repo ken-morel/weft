@@ -53,9 +53,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     const world: World = try World.locate(io, gpa) orelse return error.InWhilchWorldAmI;
 
-    const cgroup_name = try task.cgroupName(gpa);
-    defer gpa.free(cgroup_name);
-    log.info("supervising task {s} in world {d}", .{ cgroup_name, world.uuid });
+    log.info("supervising task {f} in world {d}", .{ task.id, world.uuid });
 
     var sig_fd: EventFd = try .init(.{ .signal = .{ .signals = &.{ .TERM, .TSTP, .CONT } } });
     defer sig_fd.deinit();

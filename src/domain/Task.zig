@@ -71,6 +71,11 @@ pub const Id = struct {
         alloc.free(self.workspace);
         alloc.free(self.pipeline);
     }
+    pub fn eql(a: @This(), b: @This()) bool {
+        return a.deployment.eql(b.deployment) and
+            std.mem.eql(u8, a.workspace, b.workspace) and
+            std.mem.eql(u8, a.pipeline, b.pipeline);
+    }
     pub inline fn w(self: @This()) struct { []const u8 } {
         return .{self.workspace};
     }
@@ -86,7 +91,7 @@ pub const Id = struct {
     pub inline fn wpd_(self: @This(), a: anytype) struct { []const u8, []const u8, Deployment.Id, @TypeOf(a) } {
         return .{ self.workspace, self.pipeline, self.deployment, a };
     }
-    pub inline fn wD(self: @This(), a: anytype) struct { []const u8, @TypeOf(a), Deployment.Id } {
+    pub inline fn w_d(self: @This(), a: anytype) struct { []const u8, @TypeOf(a), Deployment.Id } {
         return .{ self.workspace, a, self.deployment };
     }
     pub fn fromTaskDir(path: []const u8) ?@This() {
@@ -118,16 +123,21 @@ pub const Id = struct {
         if (std.mem.startsWith(u8, s, "weft-runner-"))
             s = s["weft-runner-".len..];
 
-        var iter = std.mem.splitScalar(u8, s, '-');
-        const workspace = iter.next() orelse return null;
-        const pipeline = iter.next() orelse return null;
-        const deployment_id = iter.next() orelse return null;
-        const deployment = Deployment.Id.parse(deployment_id) catch return null;
+        return .fromString(s);
+    }
+    pub fn format(self: @This(), writer: *std.Io.Writer) !void {
+        try writer.print(paths.task_id_string, self.wpd());
+    }
+    pub fn toString(self: @This(), ara: std.mem.Allocator) ![]const u8 {
+        return try ara.print("{f}", .{self});
+    }
 
+    pub fn fromString(str: []const u8) ?@This() {
+        var iter = std.mem.splitScalar(u8, str, '-');
         return .{
-            .workspace = workspace,
-            .deployment = deployment,
-            .pipeline = pipeline,
+            .workspace = iter.next() orelse unreachable,
+            .pipeline = iter.next() orelse return null,
+            .deployment = .parse(iter.next() orelse return null) catch return null,
         };
     }
 };
@@ -222,7 +232,7 @@ fn readSupervisorPid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {
 
 pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
-    log.debug("killing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
+    log.debug("killing task {f}", .{self.id});
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TERM);
     switch (std.os.linux.errno(rc)) {
@@ -235,7 +245,7 @@ pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 
 pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
-    log.debug("freezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
+    log.debug("freezing task {f}", .{self.id});
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TSTP);
     switch (std.os.linux.errno(rc)) {
@@ -248,7 +258,7 @@ pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 
 pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
-    log.debug("unfreezing task {s}/{s}/{d}", .{ self.id.workspace, self.id.pipeline, self.id.deployment });
+    log.debug("unfreezing task {f}", .{self.id});
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .CONT);
     switch (std.os.linux.errno(rc)) {
@@ -311,11 +321,7 @@ pub fn sendInput(self: @This(), gpa: std.mem.Allocator, io: std.Io, data: []cons
 }
 
 pub fn cgroupName(self: @This(), gpa: std.mem.Allocator) ![]const u8 {
-    return try gpa.print("weft/{s}-{s}-{s}", .{
-        self.id.workspace,
-        self.id.pipeline,
-        &self.id.deployment.toString(),
-    });
+    return try gpa.print("weft/{f}", .{self.id});
 }
 pub fn cgroup(self: @This(), gpa: std.mem.Allocator) !CGroup2 {
     const name = try self.cgroupName(gpa);
@@ -1004,13 +1010,13 @@ pub const Plan = struct {
 pub fn createActiveLink(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const task_dir_path = try gpa.print(paths.task, self.id.wpd());
     defer gpa.free(task_dir_path);
-    const active_link_path = try gpa.printSentinel(paths.weft_active_link, self.id.wpd(), 0);
+    const active_link_path = try gpa.printSentinel(paths.weft_active_link, .{self.id}, 0);
     defer gpa.free(active_link_path);
     try std.Io.Dir.cwd().symLinkAtomic(io, task_dir_path, active_link_path, .{ .is_directory = true });
 }
 
 pub fn deleteActiveLink(self: @This(), gpa: std.mem.Allocator, io: std.Io) void {
-    const active_link_path = gpa.print(paths.weft_active_link, self.id.wpd()) catch return;
+    const active_link_path = gpa.print(paths.weft_active_link, .{self.id}) catch return;
     defer gpa.free(active_link_path);
     std.Io.Dir.cwd().deleteFile(io, active_link_path) catch {};
 }

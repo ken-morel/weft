@@ -1261,7 +1261,7 @@ When a pipeline calls `builtin.port:proxy:<listen_port>`, the plugin keeps `<hos
 3. Once the new task transitions to `.serving` (via `.service.ready`), the proxy atomically switches new connections to the new backend port, and the supervisor kills the old sibling (when `.service.siblings = .ready` and `.sibling = .{ .then = .kill }`).
 4. If the new task fails or is killed before becoming `.serving`, the swap is canceled and the old instance keeps serving uninterrupted.
 
-State (allocations, bindings, and active proxies) is persisted to `/var/lib/weft/plugin/builtin.port/state.zoto` and restored on daemon restart. Inspect it anytime with:
+State (allocations, bindings, and active proxies) is stored as lock-backed ZOTON files under `/var/lib/weft/plugin/builtin.port/state/` (`allocations/<port>`, `bindings/<workspace>/<name>`, `proxies/<listen_port>`). Inspect it anytime with:
 
 ```bash
 sudo weft plugin port state

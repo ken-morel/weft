@@ -44,7 +44,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
     const balloc = barena.allocator();
 
     const spec = try task.readSpec(gpa, alloc, io);
-    log.info("spawning task {s}/{s}/{d}", .{ task.id.workspace, task.id.pipeline, task.id.deployment });
+    log.info("spawning task {f}", .{task.id});
     const workspace = task.getWorkspace();
     const uid = try workspace.uid(alloc, io);
     const username = try alloc.print("weft-{s}", .{workspace.name});
@@ -240,7 +240,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                 try rootfs_dir.createDirPath(io, target_in);
                 const host_in = try balloc.printSentinel(
                     paths.artifact,
-                    task.id.wD(inp),
+                    task.id.w_d(inp),
                     0,
                 );
                 try mount.bind(
@@ -357,7 +357,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
         try rootfs_dir.createDirPath(io, "in");
         for (spec.inputs) |inp| {
             defer _ = barena.reset(.retain_capacity);
-            const host_in = try balloc.printSentinel(paths.artifact, task.id.wD(inp), 0);
+            const host_in = try balloc.printSentinel(paths.artifact, task.id.w_d(inp), 0);
             const target_in = try balloc.printSentinel("in/{s}", .{inp}, 0);
             const err = std.os.linux.errno(std.os.linux.symlinkat(host_in.ptr, rootfs_dir.handle, target_in.ptr));
             if (err != .SUCCESS and err != .EXIST)
