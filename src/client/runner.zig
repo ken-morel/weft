@@ -297,25 +297,35 @@ fn pollRemote(
     follow: bool,
 ) void {
     const alloc = poll_arena.allocator();
-    var conn = clients.connect(io, remote.address) catch return;
-    defer conn.deinit();
+    var failed = false;
+    poll: {
+        var conn = clients.connect(io, remote.address) catch return;
+        defer conn.deinit();
 
-    conn.sendObject(log_buffer, proto.Request, .task_poll) catch return;
+        conn.sendObject(log_buffer, proto.Request, .task_poll) catch {
+            failed = true;
+            break :poll;
+        };
 
-    pollBatch(
-        gpa,
-        io,
-        project,
-        deployment,
-        view,
-        remote_name,
-        alloc,
-        log_buffer,
-        batch,
-        &conn,
-        fetcher,
-        follow,
-    ) catch return;
+        pollBatch(
+            gpa,
+            io,
+            project,
+            deployment,
+            view,
+            remote_name,
+            alloc,
+            log_buffer,
+            batch,
+            &conn,
+            fetcher,
+            follow,
+        ) catch {
+            failed = true;
+        };
+    }
+    if (failed)
+        clients.disconnect(io, remote.address);
 }
 
 fn pollBatch(

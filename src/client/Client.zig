@@ -318,16 +318,53 @@ pub const Manager = struct {
         return client;
     }
 
+    pub fn disconnect(self: *@This(), io: std.Io, addr: Remote.Address) void {
+        var current = addr;
+        const resolved: Remote.Address = for (0..max_resolve_depth) |_| {
+            switch (current) {
+                .provided => |cmd| current = self.resolveProvided(io, cmd) catch return,
+                .ip, .stdio => break current,
+            }
+        } else return;
+
+        self.lock.lock(io) catch return;
+        defer self.lock.unlock(io);
+
+        var idx: usize = 0;
+        while (idx < self.clients.items.len) {
+            const c = self.clients.items[idx];
+            if (c.address.cmp(resolved)) {
+                _ = self.clients.swapRemove(idx);
+                c.destroy(self.gpa, io);
+                continue;
+            }
+            idx += 1;
+        }
+    }
+
+    fn evictClient(self: *@This(), io: std.Io, target: *Client) void {
+        self.lock.lock(io) catch return;
+        defer self.lock.unlock(io);
+
+        var idx: usize = 0;
+        while (idx < self.clients.items.len) {
+            if (self.clients.items[idx] == target) {
+                _ = self.clients.swapRemove(idx);
+                target.destroy(self.gpa, io);
+                return;
+            }
+            idx += 1;
+        }
+    }
+
     fn connectResolved(self: *@This(), io: std.Io, addr: Remote.Address) !Connection {
         const client = try self.getOrConnectClient(io, addr);
         const zocket = client.warp.connect(
             io,
-        ) catch |err| zocket: {
-            if (err == error.Closed) {
-                const fresh = try self.getOrConnectClient(io, addr);
-                break :zocket try fresh.warp.connect(io);
-            }
-            return err;
+        ) catch {
+            self.evictClient(io, client);
+            const fresh = try self.getOrConnectClient(io, addr);
+            return .init(io, try fresh.warp.connect(io));
         };
         return .init(io, zocket);
     }

@@ -208,11 +208,18 @@ fn connectStats(
         log.err("failed to connect to daemon on remote '{s}': {any}", .{ remote.name, err });
         return err;
     };
-    errdefer conn.deinit();
 
     var req_buf: [256]u8 = undefined;
-    try conn.sendObject(&req_buf, proto.Request, .system_stats);
-    try conn.sendObject(&req_buf, proto.system.stats.Req, .{ .from = from });
+    conn.sendObject(&req_buf, proto.Request, .system_stats) catch |err| {
+        conn.deinit();
+        clients.disconnect(io, remote.address);
+        return err;
+    };
+    conn.sendObject(&req_buf, proto.system.stats.Req, .{ .from = from }) catch |err| {
+        conn.deinit();
+        clients.disconnect(io, remote.address);
+        return err;
+    };
     return conn;
 }
 
@@ -275,6 +282,7 @@ pub fn monitor(
         const raw_packet = conn.recvBuf(stream_buf) catch {
             conn.deinit();
             maybe_conn = null;
+            clients.disconnect(io, remote.address);
             continue;
         };
 
