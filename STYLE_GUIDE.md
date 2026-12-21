@@ -29,11 +29,21 @@ for(foo) |bar| {
 // of course this ain't very beatiful
 
 //NOT THIS
-for(foo) |bar| 
+for(foo) |bar|
   if(bar)
     break bar;
   else {}
 else false;
+
+```
+
+And chaining if's with a payload, as long as they're not too long:
+
+```zig
+if (!active_dead) if (newest) |na|
+  if (na.task.deployment.gt(rec.active_task.deployment)) {
+      _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at }, .{});
+  };
 ```
 
 ## Naming allocators
@@ -83,13 +93,13 @@ Even if the content of an if statement returns on a success condition and the re
 ```zig
 // BAD
 fn foo() void {
-  if(...) 
+  if(...)
     return;
   ...;
 }
 // GOOD
 fn foo() void {
-  if(...) 
+  if(...)
     return;
   else
     ...;
@@ -108,7 +118,7 @@ fn foo() void {
 ```zig
 // GOOD
 foo(
-  
+
 ) catch |err| { // always put catch on a new line
   ..
 };

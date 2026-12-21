@@ -16,23 +16,19 @@ pub const Argz = union(enum) {
     pub const doc_state = "Display saved port allocations, bindings, and proxies from the state directory";
 
     run: struct {
-        pub const doc = "Run the plugin process over stdin/stdout (invoked by the daemon)";
+        pub const doc = doc_run;
     },
     install: struct {
-        pub const doc = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
+        pub const doc = doc_install;
     },
     state: struct {
-        pub const doc = "Display saved port allocations, bindings, and proxies from the state directory";
+        pub const doc = doc_state;
     },
 };
 
-pub const manifest: plugin.Manifest = .{
-    .ports = 16,
-    .queue_size = 4,
-};
+pub const manifest: plugin.Manifest = .{ .ports = 16, .queue_size = 4 };
 
-const plugin_dir = std.fmt.comptimePrint(paths.plugin, .{"builtin.port"});
-const state_dir = plugin_dir ++ "state/";
+const state_dir = std.fmt.comptimePrint(paths.plugin, .{"builtin.port"}) ++ "state/";
 const lock_path = state_dir ++ ".lock";
 const allocations_dir = state_dir ++ "allocations/";
 const bindings_dir = state_dir ++ "bindings/";
@@ -85,17 +81,21 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state"
     var write_buf: [4 << 10]u8 = undefined;
     var writer = stdout.writer(io, &write_buf);
 
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-
-    std.Io.Dir.cwd().access(io, state_dir, .{}) catch |err|
+    std.Io.Dir.cwd().access(
+        io,
+        state_dir,
+        .{},
+    ) catch |err|
         if (err == error.FileNotFound) {
             try writer.interface.print("No state directory at {s}\n", .{state_dir});
             return try writer.interface.flush();
         } else return err;
 
-    const lock_file = try Store.lock(io);
+    const lock_file = try Store.lock(io, .shared);
     defer lock_file.close(io);
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
 
     const snapshot = try Store.readSnapshotLeaky(arena.allocator(), io);
     try zoton.serialize(&writer.interface, StateSnapshot, snapshot);
@@ -110,11 +110,10 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     };
     errdefer self.deinit();
 
-    const lock_file = try Store.lock(io);
+    const lock_file = try Store.lock(io, .exclusive);
     defer lock_file.close(io);
 
-    Store.reapAllocations(gpa, io);
-    Store.reapBindings(gpa, io);
+    Store.reap(gpa, io);
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -122,63 +121,87 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
 
     for (snapshot.proxies) |p| {
         const active_dead = isTaskDead(gpa, io, p.active_task, p.created_at);
-        var rec = p;
+        const newest: ?Allocation = newest: {
+            var best: ?Allocation = null;
+            for (snapshot.allocations) |a| {
+                if (!sameOwner(a.task, p.active_task) or isTaskDead(gpa, io, a.task, a.created_at))
+                    continue;
+                if (best) |b| {
+                    if (a.task.deployment.gt(b.task.deployment))
+                        best = a;
+                } else best = a;
+            }
+            break :newest best;
+        };
 
-        // Find the newest live allocation for the same (workspace, pipeline)
-        // so mid-rollout restarts either promote or resume watching.
-        var newest_alloc: ?Allocation = null;
-        for (snapshot.allocations) |a| {
-            if (!sameOwner(a.task, p.active_task) or isTaskDead(gpa, io, a.task, a.created_at))
-                continue;
-            if (newest_alloc == null or a.task.deployment.gt(newest_alloc.?.task.deployment))
-                newest_alloc = a;
-        }
-
-        if (active_dead) {
-            if (newest_alloc) |na| {
-                rec.active_port = na.port;
-                rec.active_task = na.task;
-                rec.created_at = na.created_at;
-                Store.writeProxy(io, rec) catch |err|
-                    log.err("failed to promote proxy {s}:{d}: {any}", .{ rec.host, rec.listen_port, err });
-                log.info("promoted proxy {s}:{d} -> 127.0.0.1:{d} ({f})", .{ rec.host, rec.listen_port, rec.active_port, rec.active_task });
-            } else {
+        const rec: Proxy = if (active_dead) rec: {
+            const na = newest orelse {
                 log.info("reaped dead proxy {s}:{d} ({f})", .{ p.host, p.listen_port, p.active_task });
                 Store.deleteProxy(io, p.listen_port);
                 continue;
-            }
-        }
+            };
+            const promoted: Proxy = .{
+                .listen_port = p.listen_port,
+                .host = p.host,
+                .active_port = na.port,
+                .active_task = na.task,
+                .created_at = na.created_at,
+            };
+            Store.writeProxy(io, promoted) catch |err|
+                log.err("failed to promote proxy {s}:{d}: {any}", .{ promoted.host, promoted.listen_port, err });
+            log.info("promoted proxy {s}:{d} -> 127.0.0.1:{d} ({f})", .{
+                promoted.host,
+                promoted.listen_port,
+                promoted.active_port,
+                promoted.active_task,
+            });
+            break :rec promoted;
+        } else p;
 
-        const live = self.ensureLiveProxy(rec.listen_port, rec.host, rec.active_port) catch |err| {
+        const live = self.ensureLiveProxy(
+            rec.listen_port,
+            rec.host,
+            rec.active_port,
+        ) catch |err| {
             log.err("failed to restore proxy {s}:{d}: {any}", .{ rec.host, rec.listen_port, err });
             continue;
         };
-        log.info("restored proxy {s}:{d} -> 127.0.0.1:{d} ({f})", .{ rec.host, rec.listen_port, rec.active_port, rec.active_task });
+        log.info("restored proxy {s}:{d} -> 127.0.0.1:{d} ({f})", .{
+            rec.host,
+            rec.listen_port,
+            rec.active_port,
+            rec.active_task,
+        });
 
-        if (!active_dead) if (newest_alloc) |na| {
-            if (na.task.deployment.gt(rec.active_task.deployment)) {
-                const watched = try na.task.dupe(gpa);
-                errdefer watched.freeDuped(gpa);
-                log.info("resuming proxy swap watcher {s}:{d} for {f} (backend {d})", .{ rec.host, rec.listen_port, na.task, na.port });
-                _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at }, .{});
-            }
+        if (!active_dead) if (newest) |na| if (na.task.deployment.gt(rec.active_task.deployment)) {
+            const watched = try na.task.dupe(gpa);
+            errdefer watched.freeDuped(gpa);
+            log.info("resuming proxy swap watcher {s}:{d} for {f} (backend {d})", .{
+                rec.host,
+                rec.listen_port,
+                na.task,
+                na.port,
+            });
+            _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at }, .{});
         };
     }
 
     log.info("initialized from {s}: {d} allocation(s), {d} binding(s), {d} live proxy(ies)", .{
-        state_dir, snapshot.allocations.len, snapshot.bindings.len, self.proxies.items.len,
+        state_dir,
+        snapshot.allocations.len,
+        snapshot.bindings.len,
+        self.proxies.items.len,
     });
     return self;
 }
 
 pub fn deinit(self: *@This()) void {
-    const gpa = self.gpa;
     for (self.proxies.items) |proxy| {
         proxy.server.deinit(self.io);
-        gpa.free(proxy.host);
-        gpa.destroy(proxy);
+        self.gpa.free(proxy.host);
+        self.gpa.destroy(proxy);
     }
-    self.proxies.deinit(gpa);
+    self.proxies.deinit(self.gpa);
     self.* = undefined;
 }
 
@@ -187,70 +210,72 @@ pub fn handle_plugin_call(
     ctx: *plugin.Context,
     call: proto.plugin.call.Req,
 ) proto.plugin.call.Error!proto.plugin.call.Res {
-    const io = self.io;
-    const lock_file = Store.lock(io) catch |err| {
+    const is_read_only = std.mem.startsWith(u8, call.spec, "get:");
+    const lock_file = Store.lock(
+        self.io,
+        if (is_read_only)
+            .shared
+        else
+            .exclusive,
+    ) catch |err| {
         log.err("failed to acquire state lock: {any}", .{err});
         return error.PluginError;
     };
-    defer lock_file.close(io);
+    defer lock_file.close(self.io);
 
-    Store.reapAllocations(self.gpa, io);
-    Store.reapBindings(self.gpa, io);
+    if (!is_read_only)
+        Store.reap(self.gpa, self.io);
 
-    const port = try self.dispatchCall(ctx.ara, io, call);
-    return portResLeaky(ctx.ara, port) catch |err| {
-        log.err("failed to build port response: {any}", .{err});
+    const port = try self.dispatchCallLeaky(ctx.ara, self.io, call);
+    var vars: zoton.Map([]const u8) = .empty;
+    const port_str = ctx.ara.print("{d}", .{port}) catch
         return error.PluginError;
-    };
+    vars.set(ctx.ara, "port", port_str) catch
+        return error.PluginError;
+    return .{ .namespace = .{ .vars = vars } };
 }
 
-fn dispatchCall(
+fn dispatchCallLeaky(
     self: *@This(),
     ara: std.mem.Allocator,
     io: std.Io,
     call: proto.plugin.call.Req,
 ) proto.plugin.call.Error!u16 {
-    if (std.mem.eql(u8, call.spec, "alloc")) {
-        return Store.allocPort(io, call.task) catch |err| {
+    return if (std.mem.eql(u8, call.spec, "alloc"))
+        Store.allocPort(io, call.task) catch |err| {
             log.err("alloc failed for {f}: {any}", .{ call.task, err });
             return error.PluginError;
-        };
-    } else if (std.mem.startsWith(u8, call.spec, "bind:")) {
+        }
+    else if (std.mem.startsWith(u8, call.spec, "bind:")) bind: {
         const name = call.spec["bind:".len..];
         if (!domain.isValidName(name, false))
             return error.PluginInvalidArgument;
-        return Store.bindPort(self.gpa, io, call.task, name) catch |err| {
+        break :bind Store.bindPort(self.gpa, io, call.task, name) catch |err| {
             log.err("bind '{s}' failed for {f}: {any}", .{ name, call.task, err });
             return error.PluginError;
         };
-    } else if (std.mem.startsWith(u8, call.spec, "get:")) {
+    } else if (std.mem.startsWith(u8, call.spec, "get:")) get: {
         const name = call.spec["get:".len..];
         if (!domain.isValidName(name, false))
             return error.PluginInvalidArgument;
-        return Store.getBinding(self.gpa, io, call.task.workspace, name) orelse {
+        break :get Store.getBinding(self.gpa, io, call.task.workspace, name) orelse {
             log.debug("binding {s}:{s} not found", .{ call.task.workspace, name });
             return error.PluginInvalidArgument;
         };
-    } else if (std.mem.startsWith(u8, call.spec, "proxy:")) {
+    } else if (std.mem.startsWith(u8, call.spec, "proxy:")) proxy: {
         const listen_port = std.fmt.parseInt(u16, call.spec["proxy:".len..], 10) catch
             return error.PluginInvalidArgument;
         if (listen_port == 0)
             return error.PluginInvalidArgument;
         const host = call.namespace.vars.get("host") orelse "127.0.0.1";
-        return self.setupProxy(ara, io, call.task, host, listen_port) catch |err| {
+        break :proxy self.setupProxyLeaky(ara, io, call.task, host, listen_port) catch |err| {
             log.err("proxy {s}:{d} failed for {f}: {any}", .{ host, listen_port, call.task, err });
             return error.PluginError;
         };
     } else {
         log.debug("unknown call spec '{s}'", .{call.spec});
         return error.PluginInvalidArgument;
-    }
-}
-
-fn portResLeaky(ara: std.mem.Allocator, port: u16) !proto.plugin.call.Res {
-    var vars: zoton.Map([]const u8) = .empty;
-    try vars.set(ara, "port", try ara.print("{d}", .{port}));
-    return .{ .namespace = .{ .vars = vars } };
+    };
 }
 
 fn sameOwner(a: Task.Id, b: Task.Id) bool {
@@ -263,17 +288,16 @@ fn nowSeconds(io: std.Io) i64 {
 
 fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: i64) bool {
     const task: Task = .{ .id = id };
-    if (task.readStatus(gpa, io)) |status|
-        return switch (status) {
-            .done, .failed, .killed, .skipped => true,
-            .preparing, .running, .serving, .harvesting, .frozen, .not_found => false,
-        }
-    else |_| {
+    return if (task.readStatus(gpa, io)) |status| switch (status) {
+        .done, .failed, .killed, .skipped => true,
+        .preparing, .running, .serving, .harvesting, .frozen, .not_found => false,
+    } else |_| dead: {
         const now = nowSeconds(io);
-        if (now >= created_at and now - created_at < grace_period_s)
-            return false;
-        return !(task.isActive(gpa, io) catch false);
-    }
+        break :dead if (now >= created_at and now - created_at < grace_period_s)
+            false
+        else
+            !(task.isActive(gpa, io) catch false);
+    };
 }
 
 fn ensureLiveProxy(self: *@This(), listen_port: u16, host: []const u8, active_port: u16) !*LiveProxy {
@@ -317,7 +341,7 @@ fn ensureLiveProxy(self: *@This(), listen_port: u16, host: []const u8, active_po
     return proxy;
 }
 
-fn setupProxy(
+fn setupProxyLeaky(
     self: *@This(),
     ara: std.mem.Allocator,
     io: std.Io,
@@ -328,21 +352,21 @@ fn setupProxy(
     const now = nowSeconds(io);
 
     if (Store.readProxyLeaky(ara, io, listen_port)) |existing| {
-        const same = sameOwner(existing.active_task, task_id);
         const old_dead = isTaskDead(self.gpa, io, existing.active_task, existing.created_at);
-
-        if (!same and !old_dead)
+        if (!sameOwner(existing.active_task, task_id) and !old_dead)
             return error.PortInUseByOther;
 
-        // Reuse existing backend allocation when the exact same task re-calls proxy.
         if (!old_dead and existing.active_task.eql(task_id) and std.mem.eql(u8, existing.host, host)) {
-            Store.writeAllocation(io, .{ .port = existing.active_port, .task = task_id, .created_at = existing.created_at }) catch {};
+            Store.writeAllocation(io, .{
+                .port = existing.active_port,
+                .task = task_id,
+                .created_at = existing.created_at,
+            }) catch {};
             _ = try self.ensureLiveProxy(listen_port, host, existing.active_port);
             return existing.active_port;
         }
 
         const backend_port = try Store.allocPort(io, task_id);
-
         if (old_dead or existing.active_task.deployment.eql(task_id.deployment)) {
             _ = try self.ensureLiveProxy(listen_port, host, backend_port);
             try Store.writeProxy(io, .{
@@ -352,28 +376,43 @@ fn setupProxy(
                 .active_task = task_id,
                 .created_at = now,
             });
-            log.info("proxy {s}:{d} switched immediately -> 127.0.0.1:{d} ({f})", .{ host, listen_port, backend_port, task_id });
+            log.info("proxy {s}:{d} switched immediately -> 127.0.0.1:{d} ({f})", .{
+                host,
+                listen_port,
+                backend_port,
+                task_id,
+            });
         } else {
             const live = try self.ensureLiveProxy(listen_port, existing.host, existing.active_port);
             const watched = try task_id.dupe(self.gpa);
             errdefer watched.freeDuped(self.gpa);
-            log.info("proxy {s}:{d} watching {f} (backend {d}) for swap", .{ existing.host, listen_port, task_id, backend_port });
+            log.info("proxy {s}:{d} watching {f} (backend {d}) for swap", .{
+                existing.host,
+                listen_port,
+                task_id,
+                backend_port,
+            });
             _ = try spawn(io, watchSwap, .{ self.gpa, io, live, watched, backend_port, now }, .{});
         }
         return backend_port;
+    } else {
+        const backend_port = try Store.allocPort(io, task_id);
+        _ = try self.ensureLiveProxy(listen_port, host, backend_port);
+        try Store.writeProxy(io, .{
+            .listen_port = listen_port,
+            .host = host,
+            .active_port = backend_port,
+            .active_task = task_id,
+            .created_at = now,
+        });
+        log.info("proxy listening on {s}:{d} -> 127.0.0.1:{d} ({f})", .{
+            host,
+            listen_port,
+            backend_port,
+            task_id,
+        });
+        return backend_port;
     }
-
-    const backend_port = try Store.allocPort(io, task_id);
-    _ = try self.ensureLiveProxy(listen_port, host, backend_port);
-    try Store.writeProxy(io, .{
-        .listen_port = listen_port,
-        .host = host,
-        .active_port = backend_port,
-        .active_task = task_id,
-        .created_at = now,
-    });
-    log.info("proxy listening on {s}:{d} -> 127.0.0.1:{d} ({f})", .{ host, listen_port, backend_port, task_id });
-    return backend_port;
 }
 
 fn commitProxySwap(
@@ -385,7 +424,7 @@ fn commitProxySwap(
     created_at: i64,
     reason: []const u8,
 ) !void {
-    const lock_file = try Store.lock(io);
+    const lock_file = try Store.lock(io, .exclusive);
     defer lock_file.close(io);
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -403,7 +442,13 @@ fn commitProxySwap(
         .created_at = created_at,
     });
     proxy.active_port.store(new_port, .release);
-    log.info("proxy {s}:{d} swapped ({s}) -> 127.0.0.1:{d} ({f})", .{ current.host, proxy.listen_port, reason, new_port, new_task_id });
+    log.info("proxy {s}:{d} swapped ({s}) -> 127.0.0.1:{d} ({f})", .{
+        current.host,
+        proxy.listen_port,
+        reason,
+        new_port,
+        new_task_id,
+    });
 }
 
 fn watchSwap(
@@ -419,12 +464,13 @@ fn watchSwap(
 
     while (true) {
         if (new_task.readStatus(gpa, io)) |status| switch (status) {
-            .serving => {
-                try commitProxySwap(gpa, io, proxy, new_task_id, new_port, created_at, "serving");
-                return;
-            },
+            .serving => return try commitProxySwap(gpa, io, proxy, new_task_id, new_port, created_at, "serving"),
             .done, .failed, .killed, .skipped => {
-                log.info("proxy :{d} canceled swap for {f} (status {s})", .{ proxy.listen_port, new_task_id, @tagName(status) });
+                log.info("proxy :{d} canceled swap for {f} (status {s})", .{
+                    proxy.listen_port,
+                    new_task_id,
+                    @tagName(status),
+                });
                 return;
             },
             .preparing, .running, .harvesting, .frozen, .not_found => {},
@@ -434,20 +480,18 @@ fn watchSwap(
                 return;
         }
 
-        const old_dead = blk: {
-            const lock_file = Store.lock(io) catch break :blk false;
+        const old_dead = old_dead: {
+            const lock_file = Store.lock(io, .shared) catch break :old_dead false;
             defer lock_file.close(io);
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
             const current = Store.readProxyLeaky(arena.allocator(), io, proxy.listen_port) orelse return;
             if (current.active_task.deployment.gt(new_task_id.deployment))
                 return;
-            break :blk isTaskDead(gpa, io, current.active_task, current.created_at);
+            break :old_dead isTaskDead(gpa, io, current.active_task, current.created_at);
         };
-        if (old_dead) {
-            try commitProxySwap(gpa, io, proxy, new_task_id, new_port, created_at, "old task exited");
-            return;
-        }
+        if (old_dead)
+            return try commitProxySwap(gpa, io, proxy, new_task_id, new_port, created_at, "old task exited");
 
         try io.sleep(.fromMilliseconds(100), .awake);
     }
@@ -460,10 +504,13 @@ fn acceptLoop(io: std.Io, proxy: *LiveProxy) !void {
                 return
             else
                 continue;
-        const target_port = proxy.active_port.load(.acquire);
-        _ = spawn(io, forwardConn, .{ io, client, target_port }, .{}) catch {
+        _ = spawn(
+            io,
+            forwardConn,
+            .{ io, client, proxy.active_port.load(.acquire) },
+            .{},
+        ) catch
             client.close(io);
-        };
     }
 }
 
@@ -475,7 +522,10 @@ fn pipeHalf(io: std.Io, src: std.Io.net.Stream, dst: std.Io.net.Stream) !void {
     var writer = dst.writer(io, &wbuf);
     while (true) {
         const data = reader.interface.peekGreedy(1) catch |err|
-            if (err == error.EndOfStream) return else return err;
+            if (err == error.EndOfStream)
+                return
+            else
+                return err;
         try writer.interface.writeAll(data);
         try writer.interface.flush();
         reader.interface.toss(data.len);
@@ -495,13 +545,11 @@ fn forwardConn(io: std.Io, client: std.Io.net.Stream, target_port: u16) !void {
     try group.await(io);
 }
 
-/// Filesystem-backed state store under `/var/lib/weft/plugin/builtin.port/state/`.
-/// Every read/write must be guarded by `Store.lock(io)`.
 const Store = struct {
-    fn lock(io: std.Io) !std.Io.File {
+    fn lock(io: std.Io, mode: std.Io.File.Lock) !std.Io.File {
         const cwd: std.Io.Dir = .cwd();
         try cwd.createDirPath(io, state_dir);
-        return try cwd.createFile(io, lock_path, .{ .lock = .exclusive });
+        return try cwd.createFile(io, lock_path, .{ .lock = mode });
     }
 
     fn writeZoton(io: std.Io, path: []const u8, comptime T: type, val: T) !void {
@@ -520,23 +568,10 @@ const Store = struct {
         return try zoton.deserializeLeaky(ara, ara, content, T);
     }
 
-    fn isPortAllocated(io: std.Io, port: u16) bool {
-        var buf: [128]u8 = undefined;
-        const path = std.fmt.bufPrint(&buf, "{s}{d}", .{ allocations_dir, port }) catch unreachable;
-        std.Io.Dir.cwd().access(io, path, .{}) catch return false;
-        return true;
-    }
-
     fn writeAllocation(io: std.Io, rec: Allocation) !void {
         var buf: [128]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}{d}", .{ allocations_dir, rec.port }) catch unreachable;
         try writeZoton(io, path, Allocation, rec);
-    }
-
-    fn writeBinding(io: std.Io, rec: Binding) !void {
-        var buf: [256]u8 = undefined;
-        const path = try std.fmt.bufPrint(&buf, "{s}{s}/{s}", .{ bindings_dir, rec.workspace, rec.name });
-        try writeZoton(io, path, Binding, rec);
     }
 
     fn writeProxy(io: std.Io, rec: Proxy) !void {
@@ -557,22 +592,27 @@ const Store = struct {
         return readZotonLeaky(ara, io, .cwd(), path, Proxy) catch null;
     }
 
-    fn pickFreePort(io: std.Io) !u16 {
-        var attempt: u8 = 0;
-        while (attempt < 64) : (attempt += 1) {
+    fn allocPort(io: std.Io, task_id: Task.Id) !u16 {
+        var buf: [128]u8 = undefined;
+        const port = port: for (0..64) |_| {
             const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
             var srv = try addr.listen(io, .{ .reuse_address = true });
-            const port = srv.socket.address.getPort();
+            const p = srv.socket.address.getPort();
             srv.deinit(io);
-            if (port != 0 and !isPortAllocated(io, port))
-                return port;
-        }
-        return error.NoFreePort;
-    }
+            if (p != 0) {
+                const path = std.fmt.bufPrint(&buf, "{s}{d}", .{ allocations_dir, p }) catch unreachable;
+                if (std.Io.Dir.cwd().access(io, path, .{})) |_|
+                    continue
+                else |_|
+                    break :port p;
+            }
+        } else return error.NoFreePort;
 
-    fn allocPort(io: std.Io, task_id: Task.Id) !u16 {
-        const port = try pickFreePort(io);
-        try writeAllocation(io, .{ .port = port, .task = task_id, .created_at = nowSeconds(io) });
+        try writeAllocation(io, .{
+            .port = port,
+            .task = task_id,
+            .created_at = nowSeconds(io),
+        });
         log.info("allocated port {d} for {f}", .{ port, task_id });
         return port;
     }
@@ -586,14 +626,18 @@ const Store = struct {
 
         if (readZotonLeaky(arena.allocator(), io, .cwd(), path, Binding)) |existing| {
             if (existing.task.eql(task_id) and !isTaskDead(gpa, io, existing.task, existing.created_at)) {
-                writeAllocation(io, .{ .port = existing.port, .task = task_id, .created_at = existing.created_at }) catch {};
+                writeAllocation(io, .{
+                    .port = existing.port,
+                    .task = task_id,
+                    .created_at = existing.created_at,
+                }) catch {};
                 log.info("reused binding {s}:{s} -> port {d}", .{ task_id.workspace, name, existing.port });
                 return existing.port;
             }
         } else |_| {}
 
         const port = try allocPort(io, task_id);
-        try writeBinding(io, .{
+        try writeZoton(io, path, Binding, .{
             .workspace = task_id.workspace,
             .name = name,
             .port = port,
@@ -607,102 +651,109 @@ const Store = struct {
     fn getBinding(gpa: std.mem.Allocator, io: std.Io, workspace: []const u8, name: []const u8) ?u16 {
         var buf: [256]u8 = undefined;
         const path = std.fmt.bufPrint(&buf, "{s}{s}/{s}", .{ bindings_dir, workspace, name }) catch return null;
-
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-
         const rec = readZotonLeaky(arena.allocator(), io, .cwd(), path, Binding) catch return null;
-        if (isTaskDead(gpa, io, rec.task, rec.created_at)) {
-            std.Io.Dir.cwd().deleteFile(io, path) catch {};
-            return null;
-        }
-        return rec.port;
+        return if (isTaskDead(gpa, io, rec.task, rec.created_at))
+            null
+        else
+            rec.port;
     }
 
-    fn reapAllocations(gpa: std.mem.Allocator, io: std.Io) void {
-        var dir = std.Io.Dir.cwd().openDir(io, allocations_dir, .{ .iterate = true }) catch return;
-        defer dir.close(io);
-
+    fn reap(gpa: std.mem.Allocator, io: std.Io) void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
 
-        var iter = dir.iterate();
-        while (iter.next(io) catch null) |entry| {
-            if (entry.kind != .file) continue;
-            defer _ = arena.reset(.retain_capacity);
-
-            const rec = readZotonLeaky(arena.allocator(), io, dir, entry.name, Allocation) catch {
-                dir.deleteFile(io, entry.name) catch {};
-                continue;
-            };
-            if (isTaskDead(gpa, io, rec.task, rec.created_at)) {
-                log.info("reaped allocation port {d} ({f})", .{ rec.port, rec.task });
-                dir.deleteFile(io, entry.name) catch {};
-            }
-        }
-    }
-
-    fn reapBindings(gpa: std.mem.Allocator, io: std.Io) void {
-        var root = std.Io.Dir.cwd().openDir(io, bindings_dir, .{ .iterate = true }) catch return;
-        defer root.close(io);
-
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-
-        var ws_iter = root.iterate();
-        while (ws_iter.next(io) catch null) |ws_entry| {
-            if (ws_entry.kind != .directory) continue;
-            var ws_dir = root.openDir(io, ws_entry.name, .{ .iterate = true }) catch continue;
-            var remaining: usize = 0;
-            var iter = ws_dir.iterate();
+        if (std.Io.Dir.cwd().openDir(io, allocations_dir, .{ .iterate = true })) |d| {
+            var dir = d;
+            defer dir.close(io);
+            var iter = dir.iterate();
             while (iter.next(io) catch null) |entry| {
-                if (entry.kind != .file) continue;
+                if (entry.kind != .file)
+                    continue;
                 defer _ = arena.reset(.retain_capacity);
-
-                const rec = readZotonLeaky(arena.allocator(), io, ws_dir, entry.name, Binding) catch {
-                    ws_dir.deleteFile(io, entry.name) catch {};
+                const rec = readZotonLeaky(
+                    arena.allocator(),
+                    io,
+                    dir,
+                    entry.name,
+                    Allocation,
+                ) catch {
+                    dir.deleteFile(io, entry.name) catch {};
                     continue;
                 };
                 if (isTaskDead(gpa, io, rec.task, rec.created_at)) {
-                    log.info("reaped binding {s}:{s} port {d}", .{ ws_entry.name, entry.name, rec.port });
-                    ws_dir.deleteFile(io, entry.name) catch {};
-                } else remaining += 1;
+                    log.info("reaped allocation port {d} ({f})", .{ rec.port, rec.task });
+                    dir.deleteFile(io, entry.name) catch {};
+                }
             }
-            ws_dir.close(io);
-            if (remaining == 0)
-                root.deleteDir(io, ws_entry.name) catch {};
-        }
+        } else |_| {}
+
+        if (std.Io.Dir.cwd().openDir(io, bindings_dir, .{ .iterate = true })) |r| {
+            var root = r;
+            defer root.close(io);
+            var ws_iter = root.iterate();
+            while (ws_iter.next(io) catch null) |ws_entry| {
+                if (ws_entry.kind != .directory)
+                    continue;
+                var ws_dir = root.openDir(io, ws_entry.name, .{ .iterate = true }) catch continue;
+                var remaining: usize = 0;
+                var iter = ws_dir.iterate();
+                while (iter.next(io) catch null) |entry| {
+                    if (entry.kind != .file)
+                        continue;
+                    defer _ = arena.reset(.retain_capacity);
+                    const rec = readZotonLeaky(
+                        arena.allocator(),
+                        io,
+                        ws_dir,
+                        entry.name,
+                        Binding,
+                    ) catch {
+                        ws_dir.deleteFile(io, entry.name) catch {};
+                        continue;
+                    };
+                    if (isTaskDead(gpa, io, rec.task, rec.created_at)) {
+                        log.info("reaped binding {s}:{s} port {d}", .{ ws_entry.name, entry.name, rec.port });
+                        ws_dir.deleteFile(io, entry.name) catch {};
+                    } else remaining += 1;
+                }
+                ws_dir.close(io);
+                if (remaining == 0)
+                    root.deleteDir(io, ws_entry.name) catch {};
+            }
+        } else |_| {}
     }
 
     fn readDirRecordsLeaky(ara: std.mem.Allocator, io: std.Io, dir_path: []const u8, comptime T: type) ![]const T {
         var list: std.ArrayList(T) = .empty;
         var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return list.items;
         defer dir.close(io);
-
         var iter = dir.iterate();
         while (try iter.next(io)) |entry| {
-            if (entry.kind != .file) continue;
-            const rec = readZotonLeaky(ara, io, dir, entry.name, T) catch continue;
-            try list.append(ara, rec);
+            if (entry.kind != .file)
+                continue;
+            try list.append(ara, readZotonLeaky(ara, io, dir, entry.name, T) catch continue);
         }
         return list.items;
     }
 
     fn readSnapshotLeaky(ara: std.mem.Allocator, io: std.Io) !StateSnapshot {
         var bindings: std.ArrayList(Binding) = .empty;
-        if (std.Io.Dir.cwd().openDir(io, bindings_dir, .{ .iterate = true })) |root_val| {
-            var root = root_val;
+        if (std.Io.Dir.cwd().openDir(io, bindings_dir, .{ .iterate = true })) |r| {
+            var root = r;
             defer root.close(io);
             var ws_iter = root.iterate();
             while (try ws_iter.next(io)) |ws_entry| {
-                if (ws_entry.kind != .directory) continue;
+                if (ws_entry.kind != .directory)
+                    continue;
                 var ws_dir = root.openDir(io, ws_entry.name, .{ .iterate = true }) catch continue;
                 defer ws_dir.close(io);
                 var iter = ws_dir.iterate();
                 while (try iter.next(io)) |entry| {
-                    if (entry.kind != .file) continue;
-                    const rec = readZotonLeaky(ara, io, ws_dir, entry.name, Binding) catch continue;
-                    try bindings.append(ara, rec);
+                    if (entry.kind != .file)
+                        continue;
+                    try bindings.append(ara, readZotonLeaky(ara, io, ws_dir, entry.name, Binding) catch continue);
                 }
             }
         } else |_| {}
