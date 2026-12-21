@@ -386,14 +386,8 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
 
     try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.config.scale.max_nix_downloads, daemon.world);
 
-    var timeout: i16 = 1200;
-    return while (timeout >= 0) : (timeout -= 1)
-        if (task.readStatus(gpa, daemon.io)) |_|
-            break .{}
-        else |e| if (e == error.Canceled)
-            break e
-        else
-            try daemon.io.sleep(.fromMilliseconds(50), .awake)
+    return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|
+        .{}
     else
         error.SpawnTimedout;
 }

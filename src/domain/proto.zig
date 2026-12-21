@@ -222,6 +222,7 @@ pub const plugin = struct {
             spec: Task.Spec,
         },
         plugin_call: call.Req,
+        reload,
     };
 
     pub const call = struct {

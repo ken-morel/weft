@@ -10,10 +10,9 @@
         ,
     },
     .calls = .{
-        .alloc_port = .{ .call = "builtin.port:alloc" },
-        .bind_web = .{ .call = "builtin.port:bind:web" },
-        .get_web = .{ .call = "builtin.port:get:web" },
-        .proxy_web = .{ .call = "builtin.port:proxy:8088" },
+        .alloc_port = .{ .call = "builtin.port" },
+        .bind_web = .{ .call = "builtin.port:web" },
+        .proxy_web = .{ .call = "builtin.port:@8088" },
     },
     .environments = .{
         .sws = .{
@@ -58,9 +57,9 @@
             .run = .{ .file = "lookup_bound" },
             .env = .{
                 .namespace = .{
-                    .calls = .{"get_web"},
+                    .calls = .{"bind_web"},
                     .vars = .{
-                        .BOUND_PORT = "get_web.port",
+                        .BOUND_PORT = "bind_web.port",
                     },
                 },
             },

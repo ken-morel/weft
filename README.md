@@ -1244,14 +1244,30 @@ Install it on each daemon host that will use it (then restart the daemon so `Plu
 sudo weft plugin port install
 ```
 
-All calls return a `port` variable (decimal port string) in the call's namespace:
+All calls use a single unified format `builtin.port[:[[<ws>].][@]<name>]` (returning `port` in the call's namespace) with optional `.vars`:
 
 | Call spec | Optional `.vars` | Behavior |
 |---|---|---|
-| `builtin.port:alloc` | — | Allocates a free local port tied to the calling task's lifetime. Automatically reaped when the task exits. |
-| `builtin.port:bind:<name>` | — | Allocates a port and registers it under `(workspace, <name>)` so other tasks in the same workspace can discover it. Rebinds cleanly on redeploy. |
-| `builtin.port:get:<name>` | — | Looks up the currently bound port for `(workspace, <name>)`. Fails if no active task holds `<name>`. |
-| `builtin.port:proxy:<listen_port>` | `.host` (default `"127.0.0.1"`) | Allocates a backend port for the calling task and opens a persistent TCP proxy on `<host>:<listen_port>` forwarding to `127.0.0.1:<port>`. |
+| `builtin.port` | `.host` | Ephemeral anonymous port tied to the calling task's lifetime (reaped when the task exits). |
+| `builtin.port:<name>` | `.host` | Persistent private port in the calling workspace (returns the saved port if already bound, or allocates and persists a new one). |
+| `builtin.port:.<name>` | `.host` | Persistent **exposed** port in the calling workspace (leading `.`), readable by other workspaces. |
+| `builtin.port:<ws>.<name>` | — | Read-only cross-workspace lookup of an **exposed** port owned by `<ws>` (e.g. `builtin.port:ds.pg`). Fails if not found or not exposed. |
+| `builtin.port:@<port\|name>` / `builtin.port:.@<name>` | `.host`, `.target_host` | `@` prefix enables zero-downtime TCP proxying on fixed `<port>` or persistent `<name>` / `.<name>`, forwarding `<host>:<listen_port>` → `<target_host>:<ephemeral_port>` and swapping atomically once the new deployment reaches `.serving`. |
+
+#### Configuration (`/etc/weft/plugin/port.zon`)
+
+Optional ZOTON configuration file reloaded live on `sudo weft daemon reload` (`ports` and `queue_size` apply on plugin start):
+
+```zig
+.{
+    .ports = 16,               // Warp zocket count
+    .queue_size = 4,           // Warp per-zocket queue size
+    .port_min = 0,             // Optional lower bound (0 = OS ephemeral ports)
+    .port_max = 0,             // Optional upper bound
+    .default_host = "127.0.0.1",
+    .grace_period_s = 30,      // Grace window before reaping tasks without status yet
+}
+```
 
 #### Zero-Downtime Rolling Deploys with `proxy`
 
@@ -1261,7 +1277,7 @@ When a pipeline calls `builtin.port:proxy:<listen_port>`, the plugin keeps `<hos
 3. Once the new task transitions to `.serving` (via `.service.ready`), the proxy atomically switches new connections to the new backend port, and the supervisor kills the old sibling (when `.service.siblings = .ready` and `.sibling = .{ .then = .kill }`).
 4. If the new task fails or is killed before becoming `.serving`, the swap is canceled and the old instance keeps serving uninterrupted.
 
-State (allocations, bindings, and active proxies) is stored as lock-backed ZOTON files under `/var/lib/weft/plugin/builtin.port/state/` (`allocations/<port>`, `bindings/<workspace>/<name>`, `proxies/<listen_port>`). Inspect it anytime with:
+State (persistent named ports, allocations, bindings, and active proxies) is stored as an atomic binary `zoto` file at `/var/lib/weft/plugin/builtin.port/state/state.zoto` guarded by `/var/lib/weft/plugin/builtin.port/state/.lock` (inspectable with `weft zoto decode` / `weft zoto edit` or `weft plugin port state`). Inspect it anytime with:
 
 ```bash
 sudo weft plugin port state
@@ -1271,12 +1287,11 @@ sudo weft plugin port state
 
 ```zig
 .calls = .{
-    .alloc_port = .{ .call = "builtin.port:alloc" },
-    .bind_web = .{ .call = "builtin.port:bind:web" },
-    .get_web = .{ .call = "builtin.port:get:web" },
+    .tmp_port = .{ .call = "builtin.port" },
+    .pg_port = .{ .call = "builtin.port:ds.pg" }, // read exposed 'pg' port from workspace 'ds'
     .proxy_web = .{
-        .call = "builtin.port:proxy:8088",
-        .vars = .{ .host = "0.0.0.0" }, // optional; defaults to 127.0.0.1
+        .call = "builtin.port:@8088",
+        .vars = .{ .host = "0.0.0.0" },
     },
 },
 .pipelines = .{

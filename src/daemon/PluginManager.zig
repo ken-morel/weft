@@ -155,6 +155,44 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
     }
 }
 
+pub fn reload(self: *@This(), io: std.Io, name: []const u8) !void {
+    const log = std.log.scoped(.plugin_manager);
+    const plugin = try self.lockPlugin(io, name) orelse return error.PluginNotLoaded;
+    defer self.releasePlugin(io);
+
+    log.info("Reloading plugin: {s}", .{name});
+    var zocket = try plugin.warp.connect(io);
+    defer zocket.close(io) catch |err|
+        log.err("Error closing zocket: {any}", .{err});
+
+    const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
+    defer self.gpa.free(payload);
+    try zocket.send(io, payload);
+}
+
+pub fn reloadAll(self: *@This(), io: std.Io) !void {
+    const log = std.log.scoped(.plugin_manager);
+    try self.lock.lockShared(io);
+    defer self.lock.unlockShared(io);
+
+    const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
+    defer self.gpa.free(payload);
+
+    var iter = self.plugins.iterator();
+    while (iter.next()) |entry| {
+        log.info("Reloading plugin: {s}", .{entry.key_ptr.*});
+        const plugin = entry.value_ptr.*;
+        var zocket = plugin.warp.connect(io) catch |err| {
+            log.err("Error connecting to plugin '{s}' for reload: {any}", .{ entry.key_ptr.*, err });
+            continue;
+        };
+        defer zocket.close(io) catch |err|
+            log.err("Error closing zocket: {any}", .{err});
+        zocket.send(io, payload) catch |err|
+            log.err("Error sending reload to plugin '{s}': {any}", .{ entry.key_ptr.*, err });
+    }
+}
+
 pub fn pluginCallLeaky(
     self: *@This(),
     ara: std.mem.Allocator,

@@ -200,6 +200,34 @@ pub fn readStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     var slice: []const u8 = content;
     return zoto.deserialize(null, &slice, Status, .{ .header = true });
 }
+pub fn pollStatus(
+    self: @This(),
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    last: ?Status,
+    interval: std.Io.Duration,
+    timeout: ?std.Io.Duration,
+) !?Status {
+    const start = std.Io.Clock.now(.awake, io);
+    while (true) {
+        if (self.readStatus(gpa, io)) |status| {
+            const changed = if (last) |prev|
+                !prev.eq(status)
+            else
+                true;
+            if (changed)
+                return status;
+        } else |err| if (err == error.Canceled)
+            return err;
+
+        if (timeout) |limit| {
+            const elapsed = std.Io.Clock.now(.awake, io).nanoseconds - start.nanoseconds;
+            if (elapsed >= limit.nanoseconds)
+                return null;
+        }
+        try io.sleep(interval, .awake);
+    }
+}
 
 pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUIDv7) !void {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
@@ -854,10 +882,7 @@ pub const Plan = struct {
                     log.err("Environment {s} references unknown plugin call '{s}'", .{ env.name, bind_name });
                     return error.PluginCallNotFound;
                 };
-                const sep = std.mem.indexOfScalar(u8, call.call, ':') orelse {
-                    log.err("Plugin call '{s}' in environment '{s}' must be in '<plugin>:<spec>' format", .{ call.call, env.name });
-                    return error.InvalidPluginCall;
-                };
+                const sep = std.mem.indexOfScalar(u8, call.call, ':') orelse call.call.len;
                 if (sep == 0) {
                     log.err("Plugin call '{s}' in environment '{s}' has empty plugin name", .{ call.call, env.name });
                     return error.InvalidPluginCall;

@@ -108,6 +108,7 @@ pub fn reload(self: *@This()) !void {
     log.info("reloaded config: {any}", .{self.config});
 
     try self.clients.reload(self.io, self.gpa);
+    try self.plugins.reloadAll(self.io);
 }
 
 pub fn runClientServer(self: *@This()) !void {

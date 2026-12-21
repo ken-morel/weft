@@ -20,6 +20,9 @@ pub const weft_pid = weft_run ++ "pid";
 pub const weft_log = "/var/log/weft.log";
 
 pub const weft_config_file = weft_config ++ "weft.zon";
+pub const weft_config_plugins = weft_config ++ "plugin/";
+/// fmt: plugin
+pub const weft_config_plugin = weft_config_plugins ++ "{s}.zon";
 
 pub const weft_config_clients = weft_config ++ "clients/";
 /// {client}
@@ -117,6 +120,8 @@ pub const weft_plugin = weft_lib ++ "plugin/";
 pub const plugin = weft_plugin ++ "{s}/";
 /// fmt: plugin
 pub const plugin_run = plugin ++ "run";
+/// fmt: plugin
+pub const plugin_state = plugin ++ "state/";
 
 pub fn ensureDirs(io: std.Io) !void {
     const sys_paths = [_][]const u8{
