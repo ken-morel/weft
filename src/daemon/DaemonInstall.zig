@@ -266,6 +266,13 @@ pub const InitSystem = enum {
                             \\command_args="daemon run"
                             \\command_background="yes"
                             \\pidfile="{s}"
+                            \\
+                            \\stop() {{
+                            \\    ebegin "Stopping ${{name}}"
+                            \\    start-stop-daemon --stop --pidfile "${{pidfile}}" --retry TERM/5/KILL/5
+                            \\    eend $?
+                            \\}}
+                            \\
                         , .{ weft_binary, paths.weft_pid }),
 
                         .sub_path = "/etc/init.d/weft",

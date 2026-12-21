@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption([]const u8, "version_str", @import("build.zig.zon").version);
+    options.addOption([]const u8, "app_id", "cm.engon.weft");
 
     const build_fast_but_big = optimize == .debug and !llvm;
 

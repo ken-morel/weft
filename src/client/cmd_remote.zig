@@ -62,9 +62,9 @@ pub fn install(
     const scp_dst = try alloc.print("{s}:/tmp/weft", .{target.ssh_dest});
 
     const scp_argv: []const []const u8 = if (target.port) |p|
-        &.{ "scp", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", "-P", p, exe_path, scp_dst }
+        &.{ "scp", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", "-P", p, exe_path, scp_dst }
     else
-        &.{ "scp", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", exe_path, scp_dst };
+        &.{ "scp", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", exe_path, scp_dst };
 
     var scp_child = try std.process.spawn(io, .{
         .argv = scp_argv,

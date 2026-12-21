@@ -94,7 +94,6 @@ pub fn kill(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
         _ = std.os.linux.kill(-self.child_pid, .KILL);
         _ = std.os.linux.kill(self.child_pid, .KILL);
     }
-    self.* = undefined;
 }
 
 pub fn freeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
