@@ -266,6 +266,8 @@ pub const InitSystem = enum {
                             \\command_args="daemon run"
                             \\command_background="yes"
                             \\pidfile="{s}"
+                            \\output_log="{s}"
+                            \\error_log="{s}"
                             \\
                             \\stop() {{
                             \\    ebegin "Stopping ${{name}}"
@@ -273,7 +275,7 @@ pub const InitSystem = enum {
                             \\    eend $?
                             \\}}
                             \\
-                        , .{ weft_binary, paths.weft_pid }),
+                        , .{ weft_binary, paths.weft_pid, paths.weft_log, paths.weft_log }),
 
                         .sub_path = "/etc/init.d/weft",
                         .flags = .{

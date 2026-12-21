@@ -17,6 +17,7 @@ pub const weft_bin = weft_lib ++ "bin/";
 pub const weft_nix = weft_lib ++ "nix/";
 
 pub const weft_pid = weft_run ++ "pid";
+pub const weft_log = "/var/log/weft.log";
 
 pub const weft_config_file = weft_config ++ "weft.zon";
 

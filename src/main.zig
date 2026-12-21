@@ -572,17 +572,6 @@ const Argz = union(enum) {
 };
 
 pub fn main(minimal: std.process.Init.Minimal) !void {
-    // make sure client connection subprocesses get killed
-    // also affects the daemon though, duh
-    if (builtin.target.os.tag == .linux)
-        _ = std.os.linux.prctl(
-            @backingInt(std.os.linux.PR.SET_PDEATHSIG),
-            @backingInt(std.os.linux.SIG.TERM),
-            0,
-            0,
-            0,
-        );
-
     var safe_alloc = switch (builtin.mode) {
         .debug => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
             .check_write_after_free = true,
@@ -622,6 +611,24 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         log.err("failed to parse arguments: {any}; run `weft help` for help", .{err});
         return err;
     };
+
+    // make sure client connection subprocesses get killed when their parent exits,
+    // without killing the daemon or long-lived task supervisors.
+    if (builtin.target.os.tag == .linux) {
+        const detach_from_parent = switch (parsed) {
+            .daemon => |d| d == .run or d == .install,
+            .supervisor => |s| s == .supervise,
+            else => false,
+        };
+        if (!detach_from_parent)
+            _ = std.os.linux.prctl(
+                @backingInt(std.os.linux.PR.SET_PDEATHSIG),
+                @backingInt(std.os.linux.SIG.TERM),
+                0,
+                0,
+                0,
+            );
+    }
 
     switch (parsed) {
         .version => {
