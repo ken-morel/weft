@@ -225,7 +225,10 @@ pub const plugin = struct {
     };
 
     pub const call = struct {
-        pub const Error = error{ InvalidArgument, GenericError };
+        pub const Error = error{
+            PluginInvalidArgument,
+            PluginError,
+        };
         pub const Req = struct {
             task: Task.Id,
             spec: []const u8,

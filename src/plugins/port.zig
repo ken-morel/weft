@@ -123,7 +123,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io) !@This() {
         .gpa = gpa,
         .io = io,
     };
-    errdefer self.deinit(gpa);
+    errdefer self.deinit();
 
     try self.allocations.ensureTotalCapacity(gpa, saved.allocations.len);
     for (saved.allocations) |a| {
@@ -242,7 +242,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     };
 }
 
-pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+pub fn deinit(self: *@This()) void {
+    const gpa = self.gpa;
     for (self.allocations.items) |a|
         a.task.freeDuped(gpa);
     self.allocations.deinit(gpa);
@@ -289,12 +290,6 @@ pub fn save(self: *@This()) !void {
     defer self.gpa.free(data);
 
     try domain.writeFileAtomic(self.io, .cwd(), save_path, data, .{ .replace = true });
-    log.debug("saved state to {s}: {d} allocation(s), {d} binding(s), {d} proxy(ies)", .{
-        save_path,
-        self.allocations.items.len,
-        self.bindings.items.len,
-        self.proxies.items.len,
-    });
 }
 
 pub fn handle_plugin_call(
@@ -304,57 +299,95 @@ pub fn handle_plugin_call(
 ) proto.plugin.call.Error!proto.plugin.call.Res {
     const io = self.io;
     const ara = ctx.ara;
-    self.lock.lock(io) catch return error.GenericError;
+    self.lock.lock(io) catch |err| {
+        log.err("failed to acquire lock: {any}", .{err});
+        return error.PluginError;
+    };
     defer self.lock.unlock(io);
 
     const reaped = self.reapInactive(io);
 
     if (std.mem.eql(u8, call.spec, "alloc")) {
-        const port = self.allocPort(io, call.task) catch return error.GenericError;
+        const port = self.allocPort(io, call.task) catch |err| {
+            log.err("alloc failed for {s}/{s}/{d}: {any}", .{ call.task.workspace, call.task.pipeline, call.task.deployment, err });
+            return error.PluginError;
+        };
         self.save() catch |err|
             log.err("failed to save state after alloc: {any}", .{err});
-        return portResLeaky(ara, port) catch return error.GenericError;
+        return portResLeaky(ara, port) catch |err| {
+            log.err("failed to build alloc response: {any}", .{err});
+            return error.PluginError;
+        };
     } else if (std.mem.startsWith(u8, call.spec, "bind:")) {
         const name = call.spec["bind:".len..];
-        if (name.len == 0)
-            return error.InvalidArgument;
-        const port = self.bindPort(io, call.task, name) catch return error.GenericError;
+        if (name.len == 0) {
+            log.debug("empty binding name in '{s}' ({s}/{s}/{d})", .{ call.spec, call.task.workspace, call.task.pipeline, call.task.deployment });
+            return error.PluginInvalidArgument;
+        }
+        const port = self.bindPort(io, call.task, name) catch |err| {
+            log.err("bind '{s}' failed for {s}/{s}/{d}: {any}", .{ name, call.task.workspace, call.task.pipeline, call.task.deployment, err });
+            return error.PluginError;
+        };
         self.save() catch |err|
             log.err("failed to save state after bind: {any}", .{err});
-        return portResLeaky(ara, port) catch return error.GenericError;
+        return portResLeaky(ara, port) catch |err| {
+            log.err("failed to build bind response: {any}", .{err});
+            return error.PluginError;
+        };
     } else if (std.mem.startsWith(u8, call.spec, "get:")) {
         if (reaped)
             self.save() catch |err|
                 log.err("failed to save state after reap: {any}", .{err});
         const name = call.spec["get:".len..];
-        if (name.len == 0)
-            return error.InvalidArgument;
-        const port = self.getBinding(call.task.workspace, name) orelse return error.InvalidArgument;
-        return portResLeaky(ara, port) catch return error.GenericError;
+        if (name.len == 0) {
+            log.debug("empty binding name in '{s}' ({s}/{s}/{d})", .{ call.spec, call.task.workspace, call.task.pipeline, call.task.deployment });
+            return error.PluginInvalidArgument;
+        }
+        const port = self.getBinding(call.task.workspace, name) orelse {
+            log.debug("binding {s}:{s} not found ({s}/{s}/{d})", .{ call.task.workspace, name, call.task.workspace, call.task.pipeline, call.task.deployment });
+            return error.PluginInvalidArgument;
+        };
+        return portResLeaky(ara, port) catch |err| {
+            log.err("failed to build get response: {any}", .{err});
+            return error.PluginError;
+        };
     } else if (std.mem.startsWith(u8, call.spec, "proxy:")) {
         const port_str = call.spec["proxy:".len..];
-        const listen_port = std.fmt.parseInt(u16, port_str, 10) catch return error.InvalidArgument;
-        if (listen_port == 0)
-            return error.InvalidArgument;
+        const listen_port = std.fmt.parseInt(u16, port_str, 10) catch {
+            log.debug("invalid proxy port '{s}' ({s}/{s}/{d})", .{ port_str, call.task.workspace, call.task.pipeline, call.task.deployment });
+            return error.PluginInvalidArgument;
+        };
+        if (listen_port == 0) {
+            log.debug("proxy port must be > 0 ({s}/{s}/{d})", .{ call.task.workspace, call.task.pipeline, call.task.deployment });
+            return error.PluginInvalidArgument;
+        }
         const host = call.namespace.vars.get("host") orelse "127.0.0.1";
         const port = self.setupProxy(
             io,
             call.task,
             host,
             listen_port,
-        ) catch |err|
-            return if (err == error.PortInUseByOther)
-                error.InvalidArgument
-            else
-                error.GenericError;
+        ) catch |err| {
+            if (err == error.PortInUseByOther) {
+                log.debug("proxy {s}:{d} already in use by another task ({s}/{s}/{d})", .{ host, listen_port, call.task.workspace, call.task.pipeline, call.task.deployment });
+                return error.PluginError;
+            } else {
+                log.err("proxy {s}:{d} failed for {s}/{s}/{d}: {any}", .{ host, listen_port, call.task.workspace, call.task.pipeline, call.task.deployment, err });
+                return error.PluginError;
+            }
+        };
         self.save() catch |err|
             log.err("failed to save state after proxy: {any}", .{err});
-        return portResLeaky(ara, port) catch return error.GenericError;
+        return portResLeaky(ara, port) catch |err| {
+            log.err("failed to build proxy response: {any}", .{err});
+            return error.PluginError;
+        };
     } else {
         if (reaped)
             self.save() catch |err|
                 log.err("failed to save state after reap: {any}", .{err});
-        return error.InvalidArgument;
+        log.debug("unknown call spec '{s}' ({s}/{s}/{d})", .{ call.spec, call.task.workspace, call.task.pipeline, call.task.deployment });
+        return error.PluginInvalidArgument;
     }
 }
 

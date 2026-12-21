@@ -52,6 +52,7 @@ pub const Plugin = struct {
 
         var config: proto.plugin.Config = .{};
         try self.writer.interface.writeAll(@ptrCast(&config));
+        try self.writer.interface.flush();
 
         var manifest: proto.plugin.Manifest = undefined;
         try self.reader.interface.readSliceAll(@ptrCast(&manifest));
@@ -61,10 +62,13 @@ pub const Plugin = struct {
         return self;
     }
     pub fn destroy(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
-        self.warp.deinit(io);
-        self.child.kill(io);
+        if (self.child.id) |pid| {
+            _ = std.os.linux.kill(pid, .TERM);
+            _ = self.child.wait(io) catch {};
+        } else self.child.kill(io);
         if (self.warp_task) |*t|
             t.cancel(io) catch {};
+        self.warp.deinit(io);
         gpa.destroy(self);
     }
 };
@@ -81,6 +85,15 @@ pub inline fn init(gpa: std.mem.Allocator, world: World) !@This() {
         .plugins = .empty,
         .world = world,
     };
+}
+pub fn deinit(self: *@This(), io: std.Io) void {
+    var iter = self.plugins.iterator();
+    while (iter.next()) |entry| {
+        self.gpa.free(entry.key_ptr.*);
+        entry.value_ptr.*.destroy(self.gpa, io);
+    }
+    self.plugins.deinit(self.gpa);
+    self.* = undefined;
 }
 pub fn loadAll(self: *@This(), io: std.Io) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, paths.weft_plugin, .{ .iterate = true, .follow_symlinks = true });
@@ -107,7 +120,7 @@ pub fn unload(self: *@This(), io: std.Io, name: []const u8) !void {
     defer self.lock.unlock(io);
     const plugin = self.plugins.fetchRemove(name) orelse return error.PluginNotLoaded;
     self.gpa.free(plugin.key);
-    plugin.value.deinit(io);
+    plugin.value.destroy(self.gpa, io);
 }
 
 pub fn lockPlugin(self: *@This(), io: std.Io, name: []const u8) !?*Plugin {
@@ -176,9 +189,14 @@ pub fn pluginCallLeaky(
         try zocket.send(io, payload);
     }
     return obj: {
+        const log = std.log.scoped(.plugin_manager);
         const reply = try zocket.recv(io) orelse return error.PluginCallError;
         defer zocket.free(reply);
         var ptr: []const u8 = try ara.dupe(u8, reply);
-        break :obj try try zoto.deserialize(ara, &ptr, proto.plugin.call.Error!proto.plugin.call.Res, .{});
+        const res = try zoto.deserialize(ara, &ptr, proto.plugin.call.Error!proto.plugin.call.Res, .{});
+        break :obj res catch |err| {
+            log.err("plugin '{s}' call '{s}' failed: {s}", .{ name, spec, @errorName(err) });
+            return err;
+        };
     };
 }

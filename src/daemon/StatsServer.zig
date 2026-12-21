@@ -178,6 +178,7 @@ pub fn serveListener(
 
 pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
     _ = clients;
+    defer log.debug("stats_server exited", .{});
     while (true) {
         self._run() catch |err| {
             if (err == error.Canceled)

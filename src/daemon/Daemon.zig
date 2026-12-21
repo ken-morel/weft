@@ -39,6 +39,7 @@ pub const AuthConn = struct {
 };
 
 pub fn deinit(self: *@This()) void {
+    self.plugins.deinit(self.io);
     self.sig_ev.deinit();
     self.server.deinit(self.io);
     self.stats_server.deinit();
@@ -112,6 +113,7 @@ pub fn reload(self: *@This()) !void {
 pub fn runClientServer(self: *@This()) !void {
     const log = std.log.scoped(.client_server);
     log.info("listening on TCP :{d}", .{self.config.port});
+    defer log.debug("client_server exited", .{});
 
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
@@ -137,6 +139,7 @@ pub fn runClientServer(self: *@This()) !void {
 
 pub fn runSystemServer(self: *@This()) !void {
     const log = std.log.scoped(.system_server);
+    defer log.debug("system_server exited", .{});
     while (true) {
         self._runSystemServer() catch |err| {
             if (err == error.Canceled)
@@ -344,14 +347,12 @@ pub fn run(self: *@This()) !void {
     try self.recoverActiveTasks();
 
     var group: std.Io.Group = .init;
-    defer group.cancel(self.io);
 
     _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
     _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
     _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
 
     log.info("starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
-    defer log.info("stopped", .{});
 
     while (true)
         if (try self.sig_ev.wait(null))
@@ -359,6 +360,12 @@ pub fn run(self: *@This()) !void {
                 log.info("received {s}, shutting down", .{@tagName(sig)});
                 break;
             };
+
+    log.debug("canceling daemon tasks", .{});
+
+    const started: std.Io.Timestamp = .now(self.io, .boot);
+    group.cancel(self.io);
+    log.info("stopped in {d}ms", .{started.durationTo(.now(self.io, .boot)).toMilliseconds()});
 }
 
 pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {

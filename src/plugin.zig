@@ -1,10 +1,13 @@
 const std = @import("std");
+const EventFd = @import("EventFd");
 const Warp = @import("Warp");
 const paths = @import("domain/paths.zig");
 const proto = @import("domain/proto.zig");
 const spawn = @import("domain/spawn.zig").spawn;
 const zoto = @import("zoto");
 const Task = @import("domain/Task.zig");
+
+const log = std.log.scoped(.plugin);
 
 pub const Manifest = proto.plugin.Manifest;
 
@@ -64,10 +67,16 @@ pub fn Plugin(comptime T: type) type {
     const plugin_init =
         @as(fn (std.mem.Allocator, std.Io) init_error!T, T.init);
 
+    const plugin_deinit = if (@hasDecl(T, "deinit"))
+        @as(?fn (*T) void, T.deinit)
+    else
+        null;
+
     return struct {
         warp: Warp,
         gpa: std.mem.Allocator,
         io: std.Io,
+        sig_ev: EventFd,
         inner: T,
 
         pub fn init(
@@ -78,8 +87,14 @@ pub fn Plugin(comptime T: type) type {
         ) (init_error ||
             std.Io.Writer.Error ||
             std.Io.Reader.Error ||
-            std.mem.Allocator.Error || error{})!@This() {
-            var warp: Warp = try .init(gpa, io, reader, writer, 5, 2);
+            std.mem.Allocator.Error ||
+            zoto.MethodErrUnion(EventFd, "init"))!@This() {
+            var sig_ev: EventFd = try .init(.{ .signal = .{
+                .signals = &.{ .INT, .TERM },
+            } });
+            errdefer sig_ev.deinit();
+
+            var warp: Warp = try .init(gpa, io, reader, writer, manifest.ports, manifest.queue_size);
             errdefer warp.deinit(io);
 
             try writer.writeAll(@ptrCast(&@backingInt(manifest)));
@@ -93,8 +108,17 @@ pub fn Plugin(comptime T: type) type {
                 .io = io,
                 .gpa = gpa,
                 .warp = warp,
+                .sig_ev = sig_ev,
                 .inner = plugin,
             };
+        }
+
+        pub fn deinit(self: *@This()) void {
+            if (plugin_deinit) |de|
+                de(&self.inner);
+            self.sig_ev.deinit();
+            self.warp.deinit(self.io);
+            self.* = undefined;
         }
         fn handle(self: *@This(), _zocket: Warp.Zocket) !void {
             var zocket = _zocket;
@@ -109,8 +133,6 @@ pub fn Plugin(comptime T: type) type {
 
             var slice: []const u8 = raw;
             const req = try zoto.deserialize(alloc, &slice, proto.plugin.DaemonRequest, .{});
-
-            std.log.info("Received request: {any}", .{req});
 
             var ctx: Context = .{
                 .ara = alloc,
@@ -132,31 +154,38 @@ pub fn Plugin(comptime T: type) type {
                 },
             }
         }
-        pub fn run(self: *@This(), io: std.Io) !void {
-            var group: std.Io.Group = .init;
-            defer group.cancel(io);
-
+        fn acceptLoop(self: *@This(), io: std.Io, group: *std.Io.Group) !void {
             var arena: std.heap.ArenaAllocator = .init(self.gpa);
             defer arena.deinit();
 
             while (true) {
-                errdefer group.cancel(io);
                 var zocket = self.warp.accept(io) catch |err| {
-                    if (err == error.EndOfStream or err == error.Canceled)
+                    if (err == error.EndOfStream or err == error.Canceled or err == error.ReadFailed)
                         return;
-                    std.log.err("Error running zocket loop: {any}", .{err});
-                    continue;
+                    log.err("{s}: accept loop failed: {any}", .{ @typeName(T), err });
+                    return;
                 };
                 errdefer zocket.close(io) catch {};
 
                 _ = try spawn(io, handle, .{ self, zocket }, .{
-                    .group = &group,
+                    .group = group,
                 });
 
                 _ = arena.reset(.{ .retain_with_limit = 64 << 10 });
             }
+        }
+        pub fn run(self: *@This(), io: std.Io) !void {
+            var group: std.Io.Group = .init;
+            defer group.cancel(io);
 
-            try group.await(io);
+            _ = try spawn(io, acceptLoop, .{ self, io, &group }, .{ .group = &group });
+
+            while (true)
+                if (try self.sig_ev.wait(null))
+                    if (self.sig_ev.readSignal()) |sig| {
+                        log.info("{s}: received {s}, shutting down", .{ @typeName(T), @tagName(sig) });
+                        break;
+                    };
         }
 
         pub fn runStdio(gpa: std.mem.Allocator, io: std.Io) !void {
@@ -169,6 +198,7 @@ pub fn Plugin(comptime T: type) type {
             var writer = stdout.writer(io, &write_buf);
 
             var plugin: @This() = try .init(gpa, io, &reader.interface, &writer.interface);
+            defer plugin.deinit();
 
             try plugin.run(io);
         }
