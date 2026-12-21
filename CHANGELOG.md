@@ -3,17 +3,30 @@
 ## v0.4.0
 
 - **Plugin System (`Scope`, `Task.Plan`, `weft plugin`)**:
-  - Added daemon-side plugin hosting (`src/daemon/PluginManager.zig`, `src/plugin.zig`) loading executables from `/var/lib/weft/plugin/<name>/run` over multiplexed `Warp` stdio sessions.
+  - Added daemon-side plugin hosting (`src/daemon/PluginManager.zig`, `src/plugin.zig`) loading executables from `/var/lib/weft/plugin/<name>/run` (supporting dot-namespaced names like `builtin.port`) over multiplexed `Warp` stdio sessions, passing `<name>` and `<world_uuid>` so built-in plugins run against the daemon's active world binary and shut down gracefully on `SIGTERM` via `EventFd`.
   - Added `Scope` (`src/domain/Scope.zig`) with typed `Namespace` (`vars`, `pkgs`, `artifacts`), `Ref` (`"<ns>.<key>"` / `".<key>"`), and `Links` (`.namespace` bindings) for deterministic, interpolation-free plugin composition.
   - Added top-level `.calls` definitions (`<plugin>:<spec>`, `.vars`, `.artifacts`, and `.namespace.vars`) referenced explicitly via `.env.namespace` (`calls`, `vars`, `pkgs`) on `Weft.Env` and `Pipeline.env` (with `<mode>:` filtering and `.VAR = null` inheritance across `.environments`).
   - Split client-to-daemon `Task.Plan` from concrete on-disk/supervisor `Task.Spec`: the client flattens environments, deduplicates shared `.calls`, collapses `.<key>` and `.VAR = null` variable links, and validates cycles/call ordering/artifacts in `weft check`; the daemon evaluates `plan.calls` sequentially into `Scope` and materializes a concrete `Task.Spec` before `notify_task_spawn` and `writeSpec`.
-  - Added built-in plugin CLI registration (`src/plugins.zig`, `src/plugins/port.zig`) under `weft plugin <name> run|install|uninstall`, allowing each built-in plugin to share standard `run`/`install`/`uninstall` handling while optionally declaring custom `argz` subcommands.
+  - Added built-in plugin CLI registration (`src/plugins.zig`) under `weft plugin <name> run|install` (dropping `uninstall` in favor of removing `/var/lib/weft/plugin/<name>`) while allowing plugins to declare custom `argz` subcommands.
+- **Built-in Port Plugin (`builtin.port`)**:
+  - Added `src/plugins/port.zig` providing workspace-scoped ephemeral port allocation (`builtin.port:alloc`), named port bindings & discovery (`builtin.port:bind:<name>`, `builtin.port:get:<name>`), and zero-downtime TCP proxying (`builtin.port:proxy:<listen_port>` with optional `.vars = .{ .host = "..." }`) that watches new deployments of the same `(workspace, pipeline)` and atomically swaps upstream traffic once the new task reaches `.serving`.
+  - Persists allocations, bindings, and active proxies to `/var/lib/weft/plugin/builtin.port/state.zoto` across daemon restarts, reaps dead tasks automatically, and exposes `weft plugin port state` to inspect saved state as ZOTON.
+  - Added `examples/port-test/` demonstrating `alloc`, `bind`/`get`, and zero-downtime `proxy` rollouts.
+- **Task Logs, Target Resolution & Remote Monitoring**:
+  - Fixed `weft task logs` hanging indefinitely on `.not_found` (now exits immediately with `TaskNotFound` and logs the resolved `remote.pipeline`, `workspace`, and `deployment`).
+  - Added `-follow` (default `true`; pass `--no-follow` to drain existing logs and exit) and lowered live-follow polling to `250ms`; replaced legacy `{ remote.pipeline` stdout wrappers with clean raw log bytes when piped and a styled header/footer on interactive TTYs.
+  - Improved `weft task` (`logs`, `kill`, `monitor`) target resolution: omitting `-deployment` now scans `weft/do/` newest-first for the latest deployment containing the requested pipeline, and remote inference also checks `targets` and `failed`.
+  - Changed `weft remote monitor -from` default from `earliest` to `now`.
 - **Multiplexed Transport (`Warp.zig`) & Layered Encryption (`Crypt.Reader` / `Crypt.Writer`)**:
-  - Added `src/util/Warp.zig`, a raw multiplexed stream transport (`Warp` + `Zocket`) with packed 64-bit headers, generation-tagged port reuse, credit-based per-port flow control (`.credit` frames preventing reader-loop head-of-line deadlocks), and clean disconnect/EOF propagation (`shutdown`).
-  - Added `Crypt.Reader` and `Crypt.Writer` (`std.Io.Reader` / `std.Io.Writer` adapters in `src/wire/Crypt.zig`) encrypting 4 KiB XChaCha20-Poly1305 chunks underneath `Warp`, keeping `Warp` encryption-agnostic while authenticating and encrypting all multiplexed streams with a single handshake per remote.
-  - Migrated `src/wire/Connection.zig` to wrap `Warp.Zocket`, and updated `src/client/Client.zig` (`Client.Manager`) to persist one multiplexed `Warp` session per remote (for both `.ip` and `.stdio` transports) without locking connections across concurrent RPCs.
+  - Added `util/Warp.zig`, a raw multiplexed stream transport (`Warp` + `Zocket`) with packed 64-bit headers, generation-tagged port reuse, credit-based per-port flow control (`.credit` frames preventing reader-loop head-of-line deadlocks), and clean disconnect/EOF propagation (`shutdown`).
+  - Added `Crypt.Reader` and `Crypt.Writer` (`std.Io.Reader` / `std.Io.Writer` adapters in `src/wire/Crypt.zig`) encrypting XChaCha20-Poly1305 chunks underneath `Warp`, keeping `Warp` encryption-agnostic while authenticating and encrypting all multiplexed streams with a single handshake per remote.
+  - Migrated `src/wire/Connection.zig` to wrap `Warp.Zocket`, and updated `src/client/Client.zig` (`Client.Manager`) to persist one multiplexed `Warp` session per remote (for both `.ip` and `.stdio` transports) and evict dead sessions on transport errors so monitor and poll streams cleanly reconnect.
   - Migrated `src/daemon/handler.zig`, `src/daemon/Daemon.zig`, `src/daemon/StatsServer.zig`, and `src/client/cmd_remote.zig` so each client connection multiplexes concurrent request zockets and streams `weft remote monitor` (`system_stats`) encrypted over a `Zocket` instead of hijacking raw TCP streams.
   - Added `max_clients`, `queue_size`, and `max_nix_downloads` to `DaemonInstall.Scale` (negotiated during `ServerChallenge` and passed to task supervisors), separated client connection permits from active worker permits, switched release builds (`ReleaseSafe`/`ReleaseFast`/`ReleaseSmall`) to `std.heap.smp_allocator` (keeping `SafeAllocator` for `Debug`), and lowered `std.Io.Threaded` stack size from 10 MiB to 2 MiB.
+- **Daemon, Supervisor & Runner Reliability**:
+  - Added `flock`-based supervisor liveness detection, clean task directory wipe on `task_spawn`, `task_spawn` confirmation before polling in `runner.zig`, and active/completed task reconciliation in `weft resume`.
+  - Added graceful daemon signal handling via `EventFd`, mounted the active world binary directly into task sandboxes instead of resolving `/proc/self/exe`, skipped `PR_SET_PDEATHSIG` for `daemon` and `supervisor supervise`, enabled `scp -C` in `weft remote install`, and improved OpenRC service logging (`/var/log/weft.log`) and pidfile-based stop.
+  - Improved `zoto` type safety by deriving error return unions from `zotoFrom` and `zotoTo`.
 
 ## v0.3.0
 

@@ -114,6 +114,48 @@ pub fn latestDeploymentId(self: @This(), io: std.Io) !?Deployment.Id {
     return latest;
 }
 
+fn cmpDeploymentIdGt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
+    return a.gt(b);
+}
+
+pub fn latestDeploymentIdForStep(self: @This(), gpa: std.mem.Allocator, io: std.Io, step: Deployment.Step) !?Deployment.Id {
+    var deployments_dir = self.openDeploymentsDir(io) catch |err|
+        if (err == error.FileNotFound)
+            return null
+        else
+            return err;
+    defer deployments_dir.close(io);
+
+    var ids: std.ArrayList(Deployment.Id) = .empty;
+    defer ids.deinit(gpa);
+
+    var iter = deployments_dir.iterate();
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory)
+            continue;
+        const id = Deployment.Id.parse(entry.name) catch continue;
+        try ids.append(gpa, id);
+    }
+
+    if (ids.items.len == 0)
+        return null;
+
+    std.mem.sort(Deployment.Id, ids.items, {}, cmpDeploymentIdGt);
+
+    var scan_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer scan_arena.deinit();
+
+    for (ids.items) |id| {
+        defer _ = scan_arena.reset(.retain_capacity);
+        const scan_alloc = scan_arena.allocator();
+        const dep = self.loadDeploymentLeaky(scan_alloc, scan_alloc, io, id) catch continue;
+        if (dep.containsStep(step))
+            return id;
+    }
+
+    return ids.items[0];
+}
+
 pub fn findDeploymentId(self: @This(), io: std.Io, query: []const u8) !Deployment.Id {
     if (Deployment.Id.parse(query)) |id|
         return id

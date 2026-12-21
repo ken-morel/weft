@@ -440,16 +440,18 @@ const Argz = union(enum) {
             workspace: ?[]const u8 = null,
         },
         logs: struct {
-            pub const doc = "Get the logs for a running/completed pipeline";
+            pub const doc = "Stream or fetch logs for a running/completed pipeline";
             pub const doc_step = "The target spec to follow can be <pipeline> or <remote>.<pipeline>";
-            pub const doc_deployment = "The deployment id to follow (defaults to latest)";
+            pub const doc_deployment = "The deployment id to follow (defaults to latest deployment with this pipeline)";
             pub const doc_workspace = "The workspace name (expects a project if not specified)";
             pub const doc_from = "Byte offset to start streaming logs from (defaults to 0)";
+            pub const doc_follow = "Keep following logs while the task is active (defaults to true; pass --no-follow to exit after draining)";
 
             step: []const u8,
             deployment: ?[]const u8 = null,
             workspace: ?[]const u8 = null,
             from: u64 = 0,
+            follow: bool = true,
         },
         monitor: struct {
             pub const doc = "Monitor a single task on a remote";
@@ -505,12 +507,12 @@ const Argz = union(enum) {
             pub const doc_remote = "Remote name from config or 'host:port' / 'ip:port' (defaults to 'local')";
             pub const doc_samples = "Number of samples to take before exiting";
             pub const doc_raw = "Output raw zoto stat frames directly to stdout";
-            pub const doc_from = "Start timestamp: 'earliest', 'now', '-<duration>' (e.g. -15m, -1h30m), '@<unix>', or ISO-8601 date/time";
+            pub const doc_from = "Start timestamp: 'now' (default), 'earliest', '-<duration>' (e.g. -15m, -1h30m), '@<unix>', or ISO-8601 date/time";
 
             remote: []const u8 = "local",
             samples: ?u32 = null,
             raw: bool = false,
-            from: argz.Timestamp = .epoch,
+            from: argz.Timestamp = .now,
         },
     },
 
@@ -889,7 +891,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     return e;
                 };
 
-                return try cmd_task.logs(gpa, io, project, installation, target, l.deployment, l.workspace, l.from, &environ_map);
+                return try cmd_task.logs(gpa, io, &term, project, installation, target, l.deployment, l.workspace, l.from, l.follow, &environ_map);
             },
             .monitor => |m| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);

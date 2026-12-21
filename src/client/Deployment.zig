@@ -230,6 +230,48 @@ pub fn getFailed(self: @This(), pipeline: []const u8) ?*const Failed {
             break failed;
     } else null;
 }
+pub fn remoteForPipeline(self: @This(), pipeline: []const u8) ?[]const u8 {
+    for (self.running) |entry|
+        if (std.mem.eql(u8, entry.pipeline, pipeline))
+            return entry.remote;
+    for (self.artifacts) |art|
+        if (std.mem.eql(u8, art.pipeline, pipeline))
+            return art.remote;
+    for (self.failed) |f|
+        if (std.mem.eql(u8, f.pipeline, pipeline))
+            return f.remote;
+    for (self.targets) |t|
+        if (std.mem.eql(u8, t.pipeline, pipeline))
+            return t.remote;
+    return null;
+}
+pub fn containsStep(self: @This(), step: Step) bool {
+    const explicit_remote = !std.mem.eql(u8, step.remote, "_");
+    for (self.running) |entry|
+        if (std.mem.eql(u8, entry.pipeline, step.pipeline) and
+            (!explicit_remote or std.mem.eql(u8, entry.remote, step.remote)))
+            return true;
+    for (self.artifacts) |art|
+        if (std.mem.eql(u8, art.pipeline, step.pipeline) and
+            (!explicit_remote or std.mem.eql(u8, art.remote, step.remote)))
+            return true;
+    for (self.failed) |f|
+        if (std.mem.eql(u8, f.pipeline, step.pipeline) and
+            (!explicit_remote or std.mem.eql(u8, f.remote, step.remote)))
+            return true;
+    for (self.targets) |t|
+        if (std.mem.eql(u8, t.pipeline, step.pipeline) and
+            (!explicit_remote or std.mem.eql(u8, t.remote, step.remote)))
+            return true;
+    if (self.isDone(step.pipeline)) {
+        if (!explicit_remote)
+            return true;
+        for (self.targets) |t|
+            if (std.mem.eql(u8, t.remote, step.remote))
+                return true;
+    }
+    return false;
+}
 pub fn completed(self: @This()) bool {
     return self.nextTarget() == null;
 }

@@ -376,19 +376,22 @@ Inspects, spawns, terminates, or monitors individual tasks on a remote daemon.
   Spawns a single pipeline inside an existing deployment (defaulting to latest) without scheduling upstream dependencies. Required input artifacts must already exist in that deployment.
 - `weft task kill {[remote.]pipeline} [deployment] [-workspace <name>]`
   Sends a termination request to the supervisor for the specified task.
-- `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>]`
-  Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`) until the task reaches a terminal state.
+- `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>] [--no-follow]`
+  Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`). Follows active tasks by default (`-follow` defaults to `true`; pass `--no-follow` to drain existing logs and exit). On interactive TTYs, prints a styled header/footer; when piped, emits pure raw log bytes to `stdout`.
 - `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <duration>] [--raw]`
   Displays live CPU and memory graphs for a single task (default interval `1s`; accepts durations like `500ms`, `2s`). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
-  A possible applicaiotn is to stream raw weft task monitor stats to `weft zoto decode --json`.
+  A possible application is to stream raw weft task monitor stats to `weft zoto decode --json`.
 
-`kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
+When `deployment` is omitted for `kill`, `logs`, or `monitor`, Weft searches `weft/do/` newest-first for the most recent deployment containing that pipeline. `kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
 
 **Examples:**
 
 ```bash
 # Tail logs of the latest deployment's 'api_serve' task on 'prod'
 weft task logs prod.api_serve
+
+# Dump existing logs and exit without following
+weft task logs prod.api_serve --no-follow | tail -n 50
 
 # Re-run only 'migrate' inside an existing deployment without rebuilding upstream steps
 weft task spawn prod:prod.migrate 1fx00zqy
@@ -467,7 +470,7 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
   Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
-  - `-from`: History start point: `earliest` (default), `now`, `-<duration>` (e.g. `-30m`, `-1h30m`, `-2d`), `@<unix_secs>`, or ISO-8601 date/time (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[Z]`).
+  - `-from`: History start point: `now` (default), `earliest`, `-<duration>` (e.g. `-30m`, `-1h30m`, `-2d`), `@<unix_secs>`, or ISO-8601 date/time (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[Z]`).
   - `--raw`: Emits raw `zoto` stat frames to `stdout` instead of rendering the TUI.
 
 **Examples:**
@@ -569,15 +572,17 @@ sudo weft daemon reload
 
 Runs, installs, or manages built-in Weft plugins on a daemon host.
 
-- `weft plugin <name> install` *(requires root)* — Creates `/var/lib/weft/plugin/<name>/run` invoking `/usr/local/bin/weft plugin <name> run`.
-- `weft plugin <name> uninstall` *(requires root)* — Removes `/var/lib/weft/plugin/<name>/run`.
+- `weft plugin <name> install` *(requires root)* — Creates `/var/lib/weft/plugin/builtin.<name>/run` launching `weft plugin <name> run` via the daemon's active world binary. To remove a plugin, delete `/var/lib/weft/plugin/builtin.<name>` and restart the daemon.
 - `weft plugin <name> run` — Runs the plugin process over `stdin`/`stdout` (invoked automatically by the daemon's `PluginManager`).
 
-Individual plugins may also expose plugin-specific subcommands under `weft plugin <name> <subcommand>`. Run `weft help plugin` or `weft help plugin <name>` for details.
+Individual plugins may also expose plugin-specific subcommands under `weft plugin <name> <subcommand>` (for example, `weft plugin port state`). Run `weft help plugin` or `weft help plugin <name>` for details.
 
 ```bash
 # Install the built-in 'port' plugin on a daemon host
 sudo weft plugin port install
+
+# Inspect saved allocations, bindings, and proxies for the 'port' plugin
+sudo weft plugin port state
 ```
 
 ---
@@ -1225,9 +1230,84 @@ Weft plugins are daemon-side extensions that dynamically contribute environment 
 
 ### Architecture & Wire Protocol
 
-- **Process isolation**: The daemon discovers plugins under `/var/lib/weft/plugin/<name>/run` and launches each as a child process communicating over `stdin`/`stdout` via a multiplexed `Warp` session (`src/daemon/PluginManager.zig`, `src/plugin.zig`).
-- **Built-in & external plugins**: Built-in plugins live in `src/plugins/` and are installed with `sudo weft plugin <name> install` (which writes a small launcher script pointing to `/usr/local/bin/weft plugin <name> run`). Third-party plugins can be written as standalone executables placed at `/var/lib/weft/plugin/<name>/run` using the `weft.plugin.Plugin(T)` helper.
+- **Process isolation**: The daemon discovers plugins under `/var/lib/weft/plugin/<name>/run` (supporting dot-namespaced names such as `builtin.port`) and launches each as a child process with argv `[run, <name>, <world_uuid>]`, communicating over `stdin`/`stdout` via a multiplexed `Warp` session (`src/daemon/PluginManager.zig`, `src/plugin.zig`).
+- **Built-in & external plugins**: Built-in plugins live in `src/plugins/` and are installed with `sudo weft plugin <name> install` (which writes `/var/lib/weft/plugin/builtin.<name>/run` invoking the daemon's active world binary `/var/lib/weft/worlds/weft.<world_uuid> plugin <name> run`). Third-party plugins can be written as standalone executables placed at `/var/lib/weft/plugin/<name>/run` using the `weft.plugin.Plugin(T)` helper. To remove a plugin, delete its directory under `/var/lib/weft/plugin/` and restart the daemon.
 - **Typed `Scope.Namespace` boundary**: Each plugin call receives `(task: Task.Id, spec: []const u8, namespace: Scope.Namespace)` and returns a `Scope.Namespace` containing `vars` (`Map([]const u8)`) and `pkgs` (`[]const []const u8`).
+
+### Built-in `builtin.port` Plugin
+
+The built-in `port` plugin provides workspace-scoped ephemeral port allocation, service port discovery, and zero-downtime TCP proxying.
+
+Install it on each daemon host that will use it (then restart the daemon so `PluginManager` loads it):
+
+```bash
+sudo weft plugin port install
+```
+
+All calls return a `port` variable (decimal port string) in the call's namespace:
+
+| Call spec | Optional `.vars` | Behavior |
+|---|---|---|
+| `builtin.port:alloc` | — | Allocates a free local port tied to the calling task's lifetime. Automatically reaped when the task exits. |
+| `builtin.port:bind:<name>` | — | Allocates a port and registers it under `(workspace, <name>)` so other tasks in the same workspace can discover it. Rebinds cleanly on redeploy. |
+| `builtin.port:get:<name>` | — | Looks up the currently bound port for `(workspace, <name>)`. Fails if no active task holds `<name>`. |
+| `builtin.port:proxy:<listen_port>` | `.host` (default `"127.0.0.1"`) | Allocates a backend port for the calling task and opens a persistent TCP proxy on `<host>:<listen_port>` forwarding to `127.0.0.1:<port>`. |
+
+#### Zero-Downtime Rolling Deploys with `proxy`
+
+When a pipeline calls `builtin.port:proxy:<listen_port>`, the plugin keeps `<host>:<listen_port>` open across deployments:
+1. On first deploy, the proxy starts listening on `<host>:<listen_port>` and forwards to the task's allocated backend port (`$PORT`).
+2. On subsequent deploys of the **same `(workspace, pipeline)`**, the new task receives a fresh backend port while the proxy continues sending traffic to the old instance.
+3. Once the new task transitions to `.serving` (via `.service.ready`), the proxy atomically switches new connections to the new backend port, and the supervisor kills the old sibling (when `.service.siblings = .ready` and `.sibling = .{ .then = .kill }`).
+4. If the new task fails or is killed before becoming `.serving`, the swap is canceled and the old instance keeps serving uninterrupted.
+
+State (allocations, bindings, and active proxies) is persisted to `/var/lib/weft/plugin/builtin.port/state.zoto` and restored on daemon restart. Inspect it anytime with:
+
+```bash
+sudo weft plugin port state
+```
+
+**Example** (see also `examples/port-test/`):
+
+```zig
+.calls = .{
+    .alloc_port = .{ .call = "builtin.port:alloc" },
+    .bind_web = .{ .call = "builtin.port:bind:web" },
+    .get_web = .{ .call = "builtin.port:get:web" },
+    .proxy_web = .{
+        .call = "builtin.port:proxy:8088",
+        .vars = .{ .host = "0.0.0.0" }, // optional; defaults to 127.0.0.1
+    },
+},
+.pipelines = .{
+    .serve_proxy = .{
+        .in = .{"@public"},
+        .out = .{},
+        .run = .{ .file = "serve_proxy" },
+        .sibling = .{ .then = .kill },
+        .service = .{
+            .ready = .{ .after = 5 }, // or .{ .within = 30 } + `weft supervised ready`
+            .siblings = .ready,
+        },
+        .env = .{
+            .namespace = .{
+                .calls = .{"proxy_web"},
+                .vars = .{ .PORT = "proxy_web.port" },
+            },
+        },
+    },
+    .lookup_bound = .{
+        .out = .{},
+        .run = .{ .file = "lookup_bound" },
+        .env = .{
+            .namespace = .{
+                .calls = .{"get_web"},
+                .vars = .{ .BOUND_PORT = "get_web.port" },
+            },
+        },
+    },
+},
+```
 
 ### Configuring Plugin Calls in `weft/weft.zon`
 

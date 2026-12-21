@@ -42,8 +42,13 @@ pub fn resolveTargetLeaky(
         else
             null;
 
-        const dep_id: Deployment.Id = parsed_dep orelse
-            try proj.resolveDeploymentId(io, deployment_spec);
+        const dep_id: Deployment.Id = parsed_dep orelse if (deployment_spec) |_|
+            try proj.resolveDeploymentId(io, deployment_spec)
+        else
+            try proj.latestDeploymentIdForStep(gpa, io, step) orelse {
+                log.err("no deployments found", .{});
+                return error.NoDeployments;
+            };
 
         const maybe_dep: ?Deployment = proj.loadDeploymentLeaky(gpa, ara, io, dep_id) catch |err|
             if (err == error.DeploymentNotFound)
@@ -55,19 +60,14 @@ pub fn resolveTargetLeaky(
             const remotes = try Remote.resolveRemotesLeaky(gpa, ara, io, deployment.config, inst, proj);
 
             const remote_name = if (std.mem.eql(u8, step.remote, "_"))
-                run_entry: for (deployment.running) |run_entry| {
-                    if (std.mem.eql(u8, run_entry.pipeline, step.pipeline))
-                        break :run_entry run_entry.remote;
-                } else art: for (deployment.artifacts) |art| {
-                    if (std.mem.eql(u8, art.pipeline, step.pipeline))
-                        break :art art.remote;
-                } else if (deployment.config.getPipeline(step.pipeline)) |pl|
-                    if (deployment.config.selectRemoteFor(pl, "local")) |r|
-                        r.name
+                deployment.remoteForPipeline(step.pipeline) orelse
+                    if (deployment.config.getPipeline(step.pipeline)) |pl|
+                        if (deployment.config.selectRemoteFor(pl, "local")) |r|
+                            r.name
+                        else
+                            "local"
                     else
                         "local"
-                else
-                    "local"
             else
                 step.remote;
 
@@ -523,20 +523,23 @@ pub fn kill(
 pub fn logs(
     gpa: std.mem.Allocator,
     io: std.Io,
+    term: *Term,
     project: ?Project,
     inst: ClientInstall,
     step: Step,
     deployment_spec: ?[]const u8,
     workspace_override: ?[]const u8,
     from: u64,
+    follow: bool,
     env: ?*std.process.Environ.Map,
 ) !void {
-    const log = std.log.scoped(.follow);
+    const log = std.log.scoped(.task_logs);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
+    const dep_str = target.task_id.deployment.toString();
 
     var offset: u64 = from;
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
@@ -557,8 +560,6 @@ pub fn logs(
     var status: proto.task.poll.Status = null;
     const stdout: std.Io.File = .stdout();
 
-    try stdout.writeStreamingAll(io, try alloc.print("{s} {s}", .{ "{", target.key }));
-
     try conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
         conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
@@ -566,6 +567,10 @@ pub fn logs(
             _ = res catch {}
         else |_| {}
     }
+
+    var header_printed = false;
+    var wrote_logs = false;
+    var ends_with_newline = true;
 
     while (true) : (_ = req_arena.reset(.retain_capacity)) {
         try conn.sendObject(buffer, proto.task.poll.Req, .{
@@ -583,48 +588,82 @@ pub fn logs(
             return e;
         };
 
-        if (data) |item| {
-            status = item.status;
-            const more = if (item.logs) |l| l: {
+        const item = data orelse break;
+        status = item.status;
+
+        if (status) |s| if (s == .not_found) {
+            if (term.is_tty and header_printed) {
+                if (wrote_logs and !ends_with_newline)
+                    term.println("", .{});
+                term.rule(term.getSize().cols);
+            }
+            log.err("task '{s}' not found (workspace '{s}', deployment '{s}')", .{
+                target.key,
+                target.task_id.workspace,
+                &dep_str,
+            });
+            return error.TaskNotFound;
+        };
+
+        if (term.is_tty and !header_printed) {
+            header_printed = true;
+            term.clearLine();
+            term.styled(.bold, "task: ", .{});
+            term.styled(Term.taskColor(target.key), "{s}", .{target.key});
+            term.styled(.dim, "   workspace: ", .{});
+            term.print("{s}", .{target.task_id.workspace});
+            term.styled(.dim, "   deployment: ", .{});
+            term.println("{s}", .{&dep_str});
+            term.rule(term.getSize().cols);
+        }
+
+        const more = if (item.logs) |l| l: {
+            if (l.data.len > 0) {
                 try stdout.writeStreamingAll(io, l.data);
-                offset = l.end_offset;
-                break :l l.more;
-            } else 0;
-            if (more > 0)
-                continue;
-            if (status) |s| switch (s) {
-                .done, .failed, .killed, .skipped, .frozen => break,
-                else => {},
-            };
+                wrote_logs = true;
+                ends_with_newline = l.data[l.data.len - 1] == '\n';
+            }
+            offset = l.end_offset;
+            break :l l.more;
+        } else 0;
+
+        if (more > 0)
+            continue;
+
+        if (status) |s| switch (s) {
+            .done, .failed, .killed, .skipped, .frozen, .not_found => break,
+            .preparing, .running, .serving, .harvesting => {
+                if (!follow)
+                    break;
+            },
         } else break;
 
-        try std.Io.sleep(io, .fromSeconds(2), .awake);
+        try std.Io.sleep(io, .fromMilliseconds(250), .awake);
     }
 
-    if (status) |s| switch (s) {
-        .harvesting, .done, .skipped => try stdout.writeStreamingAll(
-            io,
-            try alloc.print("{s} {s}", .{ "}", target.key }),
-        ),
-        .failed => try stdout.writeStreamingAll(
-            io,
-            try alloc.print("#.failed {s}", .{target.key}),
-        ),
-        .killed => try stdout.writeStreamingAll(
-            io,
-            try alloc.print("#.killed {s}", .{target.key}),
-        ),
-        .running, .serving, .preparing => {
-            log.err("Task still running", .{});
-            return error.TaskStillRunning;
-        },
-        .frozen => try stdout.writeStreamingAll(
-            io,
-            try alloc.print("- {s}", .{target.key}),
-        ),
-        .not_found => try stdout.writeStreamingAll(
-            io,
-            try alloc.print("#.not_found {s}", .{target.key}),
-        ),
-    };
+    if (term.is_tty and header_printed) {
+        if (wrote_logs and !ends_with_newline)
+            term.println("", .{});
+        term.rule(term.getSize().cols);
+        term.styled(.dim, "status: ", .{});
+        if (status) |s| switch (s) {
+            .done => term.styled(.green, "done", .{}),
+            .skipped => term.styled(.yellow, "skipped", .{}),
+            .frozen => term.styled(.cyan, "frozen", .{}),
+            .serving => term.styled(.green, "serving", .{}),
+            .running => term.styled(.cyan, "running", .{}),
+            .preparing => term.styled(.dim, "preparing", .{}),
+            .harvesting => term.styled(.cyan, "harvesting", .{}),
+            .killed => term.styled(.bright_red, "killed", .{}),
+            .not_found => term.styled(.bright_red, "not_found", .{}),
+            .failed => |code| if (code) |c|
+                term.styled(.bright_red, "failed (exit code {d})", .{c})
+            else |e|
+                term.styled(.bright_red, "failed ({any})", .{e}),
+        } else term.styled(.dim, "unknown", .{});
+        term.styled(.dim, "   task: ", .{});
+        term.styled(Term.taskColor(target.key), "{s}", .{target.key});
+        term.styled(.dim, "   deployment: ", .{});
+        term.println("{s}", .{&dep_str});
+    }
 }
