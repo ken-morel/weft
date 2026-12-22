@@ -23,8 +23,6 @@
     },
     .pipelines = .{
         .alloc_check = .{
-            .out = .{},
-            .run = .{ .file = "alloc_check" },
             .env = .{
                 .namespace = .{
                     .calls = .{"alloc_port"},
@@ -36,8 +34,6 @@
         },
         .serve_bound = .{
             .in = .{"@public"},
-            .out = .{},
-            .run = .{ .file = "serve_bound" },
             .sibling = .{ .then = .kill },
             .service = .{
                 .ready = .{ .after = 2 },
@@ -53,8 +49,6 @@
             },
         },
         .lookup_bound = .{
-            .out = .{},
-            .run = .{ .file = "lookup_bound" },
             .env = .{
                 .namespace = .{
                     .calls = .{"bind_web"},
@@ -66,8 +60,6 @@
         },
         .serve_proxy = .{
             .in = .{"@public"},
-            .out = .{},
-            .run = .{ .file = "serve_proxy" },
             .sibling = .{ .then = .kill },
             .service = .{
                 .ready = .{ .after = 15 },
@@ -75,7 +67,6 @@
             },
             .env = .{
                 .uses = .{"sws"},
-
                 .namespace = .{
                     .calls = .{"proxy_web"},
                     .vars = .{

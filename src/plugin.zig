@@ -51,7 +51,7 @@ pub fn installBuiltin(comptime T: type, gpa: std.mem.Allocator, io: std.Io) !voi
     defer gpa.free(run_path);
     const script = try gpa.print(
         \\#!/bin/sh
-        \\exec {s}\"$2\" plugin {s} run
+        \\exec {s}"$2" plugin {s} run
         \\
     , .{
         paths.weft_world_exe_prefix,
