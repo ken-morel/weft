@@ -37,10 +37,9 @@ inline fn reply(
     try conn.sendObject(response_buf, T, res);
 }
 
-pub fn handle(daemon: *Daemon, client_permits: *std.Io.Semaphore, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
+pub fn handle(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
     _ = daemon.stats_server.active_warps.fetchAdd(1, .monotonic);
     defer _ = daemon.stats_server.active_warps.fetchSub(1, .monotonic);
-    defer client_permits.post(daemon.io);
     defer stream.close(daemon.io);
 
     _run(daemon, worker_permits, stream) catch |err| {
@@ -77,13 +76,15 @@ fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.S
     var crypt_reader: Crypt.Reader = .init(&reader.interface, auth.read_crypt, crypt_chunk_buf, &crypt_r_buf);
     var crypt_writer: Crypt.Writer = .init(&writer.interface, auth.write_crypt, crypt_w_buf);
 
+    const config = daemon.config.copy(daemon.io);
+
     var warp = try Warp.init(
         daemon.gpa,
         daemon.io,
         &crypt_reader.interface,
         &crypt_writer.interface,
-        @max(4, @as(u16, daemon.config.scale.max_workers) * 2),
-        @max(1, daemon.config.scale.queue_size),
+        @max(4, @as(u16, config.scale.max_workers) * 2),
+        @max(1, config.scale.queue_size),
     );
     defer warp.deinit(daemon.io);
 

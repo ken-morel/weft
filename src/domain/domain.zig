@@ -221,34 +221,74 @@ pub fn createDirPathOwned(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid
 
 pub fn RwLock(comptime T: type) type {
     return struct {
-        value: T,
+        inner: T,
         mutex: std.Io.RwLock,
 
-        pub fn init(value: T) @This() {
+        pub inline fn init(value: T) @This() {
             return .{
-                .value = value,
+                .inner = value,
                 .mutex = .init,
             };
         }
-        pub fn deinit(self: *@This(), io: std.Io) void {
+        pub inline fn deinit(self: *@This(), io: std.Io) void {
             self.mutex.lock(io) catch {};
             self.* = undefined;
         }
 
-        pub fn lock(self: *@This(), io: std.Io) !*T {
+        pub inline fn lock(self: *@This(), io: std.Io) !*T {
             try self.mutex.lock(io);
-            return &self.value;
+            return &self.inner;
         }
-        pub fn unlock(self: *@This(), io: std.Io) void {
+        pub inline fn unlock(self: *@This(), io: std.Io) void {
             try self.mutex.unlock(io);
         }
 
-        pub fn lockShared(self: *@This(), io: std.Io) !*const T {
+        pub inline fn lockShared(self: *@This(), io: std.Io) !*const T {
             try self.mutex.lockShared(io);
-            return &self.value;
+            return &self.inner;
         }
-        pub fn unlockShared(self: *@This(), io: std.Io) void {
+        pub inline fn unlockShared(self: *@This(), io: std.Io) void {
             try self.mutex.unlockShared(io);
+        }
+
+        pub inline fn copy(self: *@This(), io: std.Io) T {
+            self.mutex.lockSharedUncancelable(io);
+            defer self.mutex.unlockShared(io);
+            return self.inner;
+        }
+        pub inline fn write(self: *@This(), io: std.Io, val: T) void {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            self.inner = val;
+        }
+    };
+}
+
+pub fn Atomic(comptime T: type) type {
+    return struct {
+        inner: T,
+        mutex: std.Io.RwLock,
+
+        pub inline fn init(value: T) @This() {
+            return .{
+                .inner = value,
+                .mutex = .init,
+            };
+        }
+        pub inline fn deinit(self: *@This(), io: std.Io) void {
+            self.mutex.lock(io) catch {};
+            self.* = undefined;
+        }
+
+        pub inline fn copy(self: *@This(), io: std.Io) T {
+            self.mutex.lockSharedUncancelable(io);
+            defer self.mutex.unlockShared(io);
+            return self.inner;
+        }
+        pub inline fn write(self: *@This(), io: std.Io, val: *const T) void {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            self.inner = val.*;
         }
     };
 }

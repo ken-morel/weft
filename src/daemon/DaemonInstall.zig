@@ -36,7 +36,7 @@ pub const Isolate = bitpack struct(u8) {
     pub const default = template("kvm") orelse unreachable;
 };
 
-pub const Scale = struct {
+pub const Scale = bitpack struct(u42) {
     max_workers: u8,
     max_clients: u16 = 8,
     queue_size: u8 = 4,
@@ -59,12 +59,12 @@ pub const Scale = struct {
     pub const default = template("small") orelse unreachable;
 };
 
-pub const Retention = struct {
+pub const Retention = bitpack struct(u64) {
     artifacts: u32 = 2,
     archive: u32 = 10,
 };
 
-pub const Config = struct {
+pub const Config = bitpack struct(u130) {
     port: u16 = 9338,
     isolate: Isolate = .default,
     scale: Scale = .default,

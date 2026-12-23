@@ -22,10 +22,9 @@ const PluginManager = @import("PluginManager.zig");
 
 io: std.Io,
 gpa: std.mem.Allocator,
-config_arena: std.heap.ArenaAllocator,
+config: domain.Atomic(DaemonInstall.Config),
 install: DaemonInstall,
 server: Server,
-config: DaemonInstall.Config,
 stats_server: StatsServer,
 clients: ClientManager,
 plugins: PluginManager,
@@ -43,8 +42,8 @@ pub fn deinit(self: *@This()) void {
     self.sig_ev.deinit();
     self.server.deinit(self.io);
     self.stats_server.deinit();
-    self.config_arena.deinit();
     self.clients.deinit(self.io);
+    self.config.deinit(self.io);
     self.* = undefined;
 }
 
@@ -57,13 +56,13 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
 
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer config_arena.deinit();
-    const config = try DaemonInstall.readConfig(config_arena.allocator(), io);
+    const conf = try DaemonInstall.readConfig(config_arena.allocator(), io);
 
-    log.info("{any}", .{config});
+    log.info("{any}", .{conf});
 
     var server = try Server.init(
         io,
-        config.port,
+        conf.port,
     );
     errdefer server.deinit(io);
 
@@ -72,17 +71,18 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     try clients.reload(io, gpa);
 
     var stats_server: StatsServer = try .init(gpa, io);
-    stats_server.setLimits(config.scale.max_clients, config.scale.max_workers);
+    stats_server.setLimits(conf.scale.max_clients, conf.scale.max_workers);
 
     var plugins: PluginManager = try .init(gpa, world);
     try plugins.loadAll(io);
 
     return .{
         .gpa = gpa,
-        .config_arena = config_arena,
         .io = io,
         .install = install,
-        .config = config,
+
+        .config = .init(conf),
+
         .server = server,
         .stats_server = stats_server,
         .clients = clients,
@@ -94,15 +94,16 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
 
 pub fn reload(self: *@This()) !void {
     const log = std.log.scoped(.daemon);
+    log.debug("Acquiring configuraiton lock for reload", .{});
+
     var new_config_arena: std.heap.ArenaAllocator = .init(self.gpa);
     errdefer new_config_arena.deinit();
 
     const new_config = try DaemonInstall.readConfig(new_config_arena.allocator(), self.io);
 
+    self.config.write(self.io, &new_config);
+
     //BUG: Apply a rwlock on configuraton too
-    self.config_arena.deinit();
-    self.config_arena = new_config_arena;
-    self.config = new_config;
     self.stats_server.setLimits(new_config.scale.max_clients, new_config.scale.max_workers);
 
     log.info("reloaded config: {any}", .{self.config});
@@ -113,18 +114,17 @@ pub fn reload(self: *@This()) !void {
 
 pub fn runClientServer(self: *@This()) !void {
     const log = std.log.scoped(.client_server);
-    log.info("listening on TCP :{d}", .{self.config.port});
+    const initial_config = self.config.copy(self.io);
+    log.info("listening on TCP :{d}", .{initial_config.port});
     defer log.debug("client_server exited", .{});
 
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);
 
-    var client_permits: std.Io.Semaphore = .{ .permits = self.config.scale.max_clients };
-    var worker_permits: std.Io.Semaphore = .{ .permits = self.config.scale.max_workers };
+    var client_permits: std.Io.Semaphore = .{ .permits = initial_config.scale.max_clients };
+    var worker_permits: std.Io.Semaphore = .{ .permits = initial_config.scale.max_workers };
 
     while (true) {
-        try client_permits.wait(self.io);
-
         const stream: std.Io.net.Stream = req: while (true)
             break :req self.server.accept(self.io) catch |err| {
                 if (err == error.Canceled)
@@ -134,7 +134,12 @@ pub fn runClientServer(self: *@This()) !void {
                 continue :req;
             };
 
-        _ = try spawn(self.io, handler.handle, .{ self, &client_permits, &worker_permits, stream }, .{ .group = &group });
+        _ = try spawn(
+            self.io,
+            handler.handle,
+            .{ self, &worker_permits, stream },
+            .{ .group = &group, .permits = &client_permits },
+        );
     }
 }
 
@@ -265,12 +270,13 @@ fn recoverActiveTasks(self: *@This()) !void {
 
                 if (spec.restartable) {
                     log.info("respawning inactive restartable task {s}", .{id});
+                    const config = self.config.copy(self.io);
                     supervisor.spawnSupervisor(
                         self.gpa,
                         self.io,
                         task.id,
-                        self.config.isolate,
-                        self.config.scale.max_nix_downloads,
+                        config.isolate,
+                        config.scale.max_nix_downloads,
                         .{ .uuid = world },
                     ) catch |err|
                         log.err("failed to respawn task {s}: {any}", .{ id, err });
@@ -333,27 +339,29 @@ pub fn run(self: *@This()) !void {
     DaemonInstall.setupBin(self.gpa, self.io) catch |err|
         log.warn("could not setup bin dir: {any}", .{err});
 
-    if (self.config.isolate.cgroups) init_cgroup: {
-        var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
-        for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-            try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
+    var group = group: {
+        if (self.config.copy(self.io).isolate.cgroups) init_cgroup: {
+            var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
+            for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
+                try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
 
-        var weft_cg = CGroup2.init(self.gpa, "weft") catch break :init_cgroup;
-        defer weft_cg.deinit(self.gpa);
-        weft_cg.create(self.io) catch |err|
-            log.warn("could not create /sys/fs/cgroup/weft: {any}", .{err});
-        for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-            try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
-    }
-    try self.recoverActiveTasks();
+            var weft_cg = CGroup2.init(self.gpa, "weft") catch break :init_cgroup;
+            defer weft_cg.deinit(self.gpa);
+            weft_cg.create(self.io) catch |err|
+                log.warn("could not create /sys/fs/cgroup/weft: {any}", .{err});
+            for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
+                try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
+        }
+        try self.recoverActiveTasks();
 
-    var group: std.Io.Group = .init;
+        var group: std.Io.Group = .init;
+        _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
+        _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
+        _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
 
-    _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
-    _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
-    _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
-
-    log.info("starting on port {d} (pid {d})", .{ self.config.port, std.os.linux.getpid() });
+        log.info("starting on port {d} (pid {d})", .{ self.config.copy(self.io).port, std.os.linux.getpid() });
+        break :group group;
+    };
 
     while (true)
         if (try self.sig_ev.wait(null))
@@ -400,13 +408,15 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     const temp_dh = std.crypto.dh.X25519.KeyPair.generate(self.io);
     const out_nonce = try Crypt.Nonce.random(self.io);
 
+    const config = self.config.copy(self.io);
+
     const challenge_msg: Crypt.ServerChallenge = .{
         .status = .ok,
         .challenge = challenge,
         .server_temp_pub = temp_dh.public_key,
         .server_nonce = out_nonce.toBytes(),
-        .queue_size = @max(1, self.config.scale.queue_size),
-        .max_zockets = @max(1, self.config.scale.max_workers),
+        .queue_size = @max(1, config.scale.queue_size),
+        .max_zockets = @max(1, config.scale.max_workers),
     };
     try writer.writeAll(std.mem.asBytes(&challenge_msg));
     try writer.flush();

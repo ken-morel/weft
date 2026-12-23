@@ -78,7 +78,8 @@ pub fn pull(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
             return .{ .err = .take("FileNotFound", try resp_ara.print("artifact '{f}' not found", .{req.id})) }
         else
             return err;
-    try transfer.push(gpa, daemon.io, conn, artifact_path, daemon.config.scale.compress, null);
+
+    try transfer.push(gpa, daemon.io, conn, artifact_path, daemon.config.copy(daemon.io).scale.compress, null);
     return .{ .ok = .{} };
 }
 
@@ -110,7 +111,7 @@ pub fn push(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
     var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), artifact_path);
     defer atomic.deinit(gpa, daemon.io);
 
-    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.scale.decompress, null);
+    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.copy(daemon.io).scale.decompress, null);
 
     try atomic.replace(daemon.io);
     return .{ .ok = .{} };

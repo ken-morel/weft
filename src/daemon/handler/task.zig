@@ -381,7 +381,9 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
     if (try task.isActive(gpa, daemon.io))
         return .{ .err = .take("TaskAlreadyRunning", try resp_ara.print("task '{f}' is already running", .{task.id})) };
 
-    try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
+    const config = daemon.config.copy(daemon.io);
+
+    try applyRetention(gpa, daemon.io, spec, config.retention);
 
     const task_dir = try gpa.print(paths.task, task.id.wpd());
     defer gpa.free(task_dir);
@@ -391,7 +393,7 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
 
     try task.writeSpec(gpa, daemon.io, spec);
 
-    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.config.scale.max_nix_downloads, daemon.world);
+    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, config.isolate, config.scale.max_nix_downloads, daemon.world);
 
     return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|
         .{ .ok = .{} }
