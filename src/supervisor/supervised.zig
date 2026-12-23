@@ -13,7 +13,7 @@ pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: pro
 
     var wbuf: [128]u8 = undefined;
     var writer = stream.writer(io, &wbuf);
-    try zoto.serialize(&writer.interface, proto.supervised.Req, req, .{ .header = true });
+    try zoto.serialize(null, &writer.interface, proto.supervised.Req, req, .{ .header = true });
     try writer.interface.flush();
 
     var rbuf: [256]u8 = undefined;

@@ -340,7 +340,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
         var write_buffer: [4 << 10]u8 = undefined;
         var config_writer = config_file.file.writer(io, &write_buffer);
 
-        try zoton.serialize(&config_writer.interface, Config, config);
+        try zoton.serialize(null, &config_writer.interface, Config, config);
         try config_writer.interface.flush();
 
         try config_file.replace(io);

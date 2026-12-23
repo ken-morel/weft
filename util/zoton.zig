@@ -127,7 +127,7 @@ pub fn Map(comptime V: type) type {
                 for (self.items) |entry| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(entry.@"0")});
-                    try serializeValue(V, entry.@"1", out, depth + 1);
+                    try serializeValue(V, null, entry.@"1", out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -139,7 +139,7 @@ pub fn Map(comptime V: type) type {
             try jw.beginObject();
             for (self.items) |entry| {
                 try jw.objectField(entry.@"0");
-                try writeJsonValue(jw, V, entry.@"1");
+                try writeJsonValue(null, jw, V, entry.@"1");
             }
             try jw.endObject();
         }
@@ -200,7 +200,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
                 for (self.items) |item| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(@field(item, key_name))});
-                    try serializeStruct(V, item, out, depth + 1, key_name);
+                    try serializeStruct(V, null, item, out, depth + 1, key_name);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -212,7 +212,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             try jw.beginObject();
             for (self.items) |item| {
                 try jw.objectField(@field(item, key_name));
-                try writeJsonStruct(jw, V, item, key_name);
+                try writeJsonStruct(null, jw, V, item, key_name);
             }
             try jw.endObject();
         }
@@ -289,16 +289,17 @@ fn isAmbiguousErrorUnionPayload(comptime P: type) bool {
     };
 }
 
-pub fn serialize(out: *std.Io.Writer, comptime T: type, val: T) SerializeError(T)!void {
-    try serializeValue(T, val, out, 0);
+pub fn serialize(gpa: ?std.mem.Allocator, out: *std.Io.Writer, comptime T: type, val: T) SerializeError(T)!void {
+    try serializeValue(T, gpa, val, out, 0);
 }
 
-pub fn serializeJson(out: *std.Io.Writer, comptime T: type, val: T) JsonSerializeError(T)!void {
+pub fn serializeJson(gpa: ?std.mem.Allocator, out: *std.Io.Writer, comptime T: type, val: T) JsonSerializeError(T)!void {
     var jw: std.json.Stringify = .{ .writer = out };
-    try writeJsonValue(&jw, T, val);
+    try writeJsonValue(gpa, &jw, T, val);
 }
 
 fn writeJsonStruct(
+    gpa: ?std.mem.Allocator,
     jw: *std.json.Stringify,
     comptime T: type,
     val: T,
@@ -311,16 +312,26 @@ fn writeJsonStruct(
             (if (omit_field) |omit| std.mem.eql(u8, f_name, omit) else false);
         if (!skip) {
             try jw.objectField(f_name);
-            try writeJsonValue(jw, f_type, @field(val, f_name));
+            try writeJsonValue(gpa, jw, f_type, @field(val, f_name));
         }
     }
     try jw.endObject();
 }
 
-fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSerializeError(T)!void {
+fn writeJsonValue(gpa: ?std.mem.Allocator, jw: *std.json.Stringify, comptime T: type, val: T) JsonSerializeError(T)!void {
     if (comptime zoto.hasRepr(T)) {
-        const repr = try zoto.zotoFrom(T)(val);
-        return try writeJsonValue(jw, T.Zoto, repr);
+        var arena: ?std.heap.ArenaAllocator = if (gpa) |g|
+            .init(g)
+        else
+            null;
+        defer if (arena) |a|
+            a.deinit();
+
+        const repr = try zoto.zotoFrom(T)(if (arena) |*a|
+            a.allocator()
+        else
+            null, val);
+        return try writeJsonValue(gpa, jw, T.Zoto, repr);
     } else if (comptime zoto.hasDecl(T, "_jsonSerialize"))
         return try val._jsonSerialize(jw);
 
@@ -338,7 +349,7 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
             try jw.beginObject();
             if (val) |payload| {
                 try jw.objectField("ok");
-                try writeJsonValue(jw, eu.payload, payload);
+                try writeJsonValue(gpa, jw, eu.payload, payload);
             } else |err| {
                 try jw.objectField("err");
                 try jw.write(@errorName(err));
@@ -346,7 +357,7 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
             try jw.endObject();
         },
         .optional => |o| if (val) |payload|
-            try writeJsonValue(jw, o.child, payload)
+            try writeJsonValue(gpa, jw, o.child, payload)
         else
             try jw.write(null),
         .pointer => |p| switch (p.size) {
@@ -355,10 +366,10 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
             else {
                 try jw.beginArray();
                 for (val) |item|
-                    try writeJsonValue(jw, p.child, item);
+                    try writeJsonValue(gpa, jw, p.child, item);
                 try jw.endArray();
             },
-            .one => try writeJsonValue(jw, p.child, val.*),
+            .one => try writeJsonValue(gpa, jw, p.child, val.*),
             else => @compileError("Unsupported pointer size for json: " ++ @typeName(T)),
         },
         .array => |a| if (a.child == u8)
@@ -366,15 +377,15 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
         else {
             try jw.beginArray();
             for (val) |item|
-                try writeJsonValue(jw, a.child, item);
+                try writeJsonValue(gpa, jw, a.child, item);
             try jw.endArray();
         },
         .@"struct" => |s| if (s.is_tuple) {
             try jw.beginArray();
             inline for (s.field_names, s.field_types) |f_name, f_type|
-                try writeJsonValue(jw, f_type, @field(val, f_name));
+                try writeJsonValue(gpa, jw, f_type, @field(val, f_name));
             try jw.endArray();
-        } else try writeJsonStruct(jw, T, val, null),
+        } else try writeJsonStruct(gpa, jw, T, val, null),
         .@"union" => |u| {
             if (u.tag_type == null)
                 @compileError("Union must be tagged for json: " ++ @typeName(T));
@@ -384,7 +395,7 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
                 else {
                     try jw.beginObject();
                     try jw.objectField(@tagName(tag));
-                    try writeJsonValue(jw, @TypeOf(payload), payload);
+                    try writeJsonValue(gpa, jw, @TypeOf(payload), payload);
                     try jw.endObject();
                 },
             }
@@ -395,6 +406,7 @@ fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSeriali
 
 fn serializeStruct(
     comptime T: type,
+    gpa: ?std.mem.Allocator,
     val: T,
     out: *std.Io.Writer,
     depth: usize,
@@ -424,7 +436,7 @@ fn serializeStruct(
             if (!skip) {
                 try indent(out, depth + 1);
                 try out.print(".{f} = ", .{std.zig.fmtId(f_name)});
-                try serializeValue(f_type, @field(val, f_name), out, depth + 1);
+                try serializeValue(f_type, gpa, @field(val, f_name), out, depth + 1);
                 try out.writeAll(",\n");
             }
         }
@@ -433,10 +445,19 @@ fn serializeStruct(
     }
 }
 
-pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) SerializeError(T)!void {
+pub fn serializeValue(comptime T: type, gpa: ?std.mem.Allocator, val: T, out: *std.Io.Writer, depth: usize) SerializeError(T)!void {
     if (comptime zoto.hasRepr(T)) {
-        const repr = try zoto.zotoFrom(T)(val);
-        return try serializeValue(T.Zoto, repr, out, depth);
+        var arena: ?std.heap.ArenaAllocator = if (gpa) |g|
+            .init(g)
+        else
+            null;
+        defer if (arena) |*a|
+            a.deinit();
+        const repr = try zoto.zotoFrom(T)(if (arena) |*a|
+            a.allocator()
+        else
+            null, val);
+        return try serializeValue(T.Zoto, gpa, repr, out, depth);
     }
     if (comptime zoto.hasDecl(T, "_zotonSerialize"))
         return try val._zotonSerialize(out, depth);
@@ -462,11 +483,11 @@ pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usiz
                 try out.writeAll(" }");
             } else |err| try out.print(".{{ .err = .{f} }}", .{std.zig.fmtId(@errorName(err))});
         } else if (val) |payload|
-            try serializeValue(eu.payload, payload, out, depth)
+            try serializeValue(eu.payload, gpa, payload, out, depth)
         else |err|
             try out.print(".{f}", .{std.zig.fmtId(@errorName(err))}),
         .optional => if (val) |payload|
-            try serializeValue(@TypeOf(payload), payload, out, depth)
+            try serializeValue(@TypeOf(payload), gpa, payload, out, depth)
         else
             try out.writeAll("null"),
         .pointer => |p| switch (p.size) {
@@ -476,19 +497,19 @@ pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usiz
                 try out.writeAll(".{}")
             else if (val.len == 1) {
                 try out.writeAll(".{ ");
-                try serializeValue(p.child, val[0], out, depth + 1);
+                try serializeValue(p.child, gpa, val[0], out, depth + 1);
                 try out.writeAll(" }");
             } else {
                 try out.writeAll(".{\n");
                 for (val) |item| {
                     try indent(out, depth + 1);
-                    try serializeValue(p.child, item, out, depth + 1);
+                    try serializeValue(p.child, gpa, item, out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
                 try out.writeAll("}");
             },
-            .one => try serializeValue(p.child, val.*, out, depth),
+            .one => try serializeValue(p.child, gpa, val.*, out, depth),
             else => @compileError("Unsupported pointer size for zoton: " ++ @typeName(T)),
         },
         .array => |a| if (a.child == u8)
@@ -497,13 +518,13 @@ pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usiz
             try out.writeAll(".{}")
         else if (val.len == 1) {
             try out.writeAll(".{ ");
-            try serializeValue(a.child, val[0], out, depth + 1);
+            try serializeValue(a.child, gpa, val[0], out, depth + 1);
             try out.writeAll(" }");
         } else {
             try out.writeAll(".{\n");
             for (val) |item| {
                 try indent(out, depth + 1);
-                try serializeValue(a.child, item, out, depth + 1);
+                try serializeValue(a.child, gpa, item, out, depth + 1);
                 try out.writeAll(",\n");
             }
             try indent(out, depth);
@@ -516,13 +537,13 @@ pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usiz
                 try out.writeAll(".{\n");
                 inline for (s.field_names, s.field_types) |f_name, f_type| {
                     try indent(out, depth + 1);
-                    try serializeValue(f_type, @field(val, f_name), out, depth + 1);
+                    try serializeValue(f_type, gpa, @field(val, f_name), out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
                 try out.writeAll("}");
             }
-        } else try serializeStruct(T, val, out, depth, null),
+        } else try serializeStruct(T, gpa, val, out, depth, null),
         .@"union" => |u| {
             if (u.tag_type == null)
                 @compileError("Union must be tagged for zoton: " ++ @typeName(T));
@@ -531,7 +552,7 @@ pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usiz
                     try out.print(".{f}", .{std.zig.fmtId(@tagName(tag))})
                 else {
                     try out.print(".{{ .{f} = ", .{std.zig.fmtId(@tagName(tag))});
-                    try serializeValue(@TypeOf(payload), payload, out, depth);
+                    try serializeValue(@TypeOf(payload), gpa, payload, out, depth);
                     try out.writeAll(" }");
                 },
             }

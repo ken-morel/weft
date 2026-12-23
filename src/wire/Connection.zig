@@ -42,7 +42,7 @@ pub fn send(self: *@This(), buffer: []const u8) !void {
 
 pub fn sendObject(self: *@This(), buffer: []u8, comptime T: type, data: T) !void {
     var writer: std.Io.Writer = .fixed(buffer);
-    try zoto.serialize(&writer, T, data, zoto_options);
+    try zoto.serialize(null, &writer, T, data, zoto_options);
     return try self.send(writer.buffered());
 }
 

@@ -265,7 +265,7 @@ fn handleSocket(self: *@This(), io: std.Io) void {
 
     var wbuf: [128]u8 = undefined;
     var writer = conn.writer(io, &wbuf);
-    zoto.serialize(&writer.interface, proto.Rm(proto.supervised.Res), res, .{ .header = true }) catch {};
+    zoto.serialize(null, &writer.interface, proto.Rm(proto.supervised.Res), res, .{ .header = true }) catch {};
     writer.interface.flush() catch {};
 }
 

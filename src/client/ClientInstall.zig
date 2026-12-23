@@ -73,7 +73,7 @@ pub fn ensureConfig(io: std.Io, dir: std.Io.Dir) !void {
 
     var buf: [1 << 5]u8 = undefined;
     var writer = file.writer(io, &buf);
-    try zoton.serialize(&writer.interface, Config, .{});
+    try zoton.serialize(null, &writer.interface, Config, .{});
     try writer.flush();
 }
 

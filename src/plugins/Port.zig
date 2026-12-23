@@ -8,6 +8,8 @@ const plugin = @import("../plugin.zig");
 const zoto = @import("zoto");
 const zoton = @import("zoton");
 
+//TODO: Modify to use domain.Atomic(config); Make Config self contained without pointers and use std.Io.net.IpAddress instead of strings
+
 const log = std.log.scoped(.plugin_port);
 
 pub const name = "builtin.port";
@@ -36,12 +38,12 @@ pub const Config = struct {
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
     grace_period_s: i64 = 30,
-
-    fn dupe(self: @This(), gpa: std.mem.Allocator) !Config {
-        var owned = self;
-        owned.default_host = try gpa.dupe(u8, self.default_host);
-        errdefer gpa.free(owned.default_host);
-        return owned;
+    pub fn dupe(self: *const @This(), gpa: std.mem.Allocator) !@This() {
+        const host = try gpa.dupe(u8, self.default_host);
+        errdefer gpa.free(host);
+        var ret = self.*;
+        ret.default_host = host;
+        return ret;
     }
 };
 
@@ -111,7 +113,7 @@ const State = struct {
     fn save(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
         const cwd: std.Io.Dir = .cwd();
         try cwd.createDirPath(io, state_dir);
-        const data = try zoto.serializeAlloc(gpa, @This(), self, zoto_options);
+        const data = try zoto.serializeAlloc(null, gpa, @This(), self, zoto_options);
         defer gpa.free(data);
         try domain.writeFileAtomic(io, cwd, state_path, data, .{ .replace = true });
     }
@@ -270,7 +272,7 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state"
     defer arena.deinit();
 
     const state = try State.loadLeaky(arena.allocator(), io);
-    try zoton.serialize(&writer.interface, State, state);
+    try zoton.serialize(null, &writer.interface, State, state);
     try writer.interface.writeByte('\n');
     try writer.interface.flush();
 }

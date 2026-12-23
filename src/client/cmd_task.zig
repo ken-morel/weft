@@ -334,7 +334,7 @@ pub fn monitor(
 
         if (raw) {
             var writer: std.Io.Writer = .fixed(buffer);
-            try zoto.serialize(&writer, proto.task.poll.Res, item, .{ .header = true });
+            try zoto.serialize(null, &writer, proto.task.poll.Res, item, .{ .header = true });
             try stdout.writeStreamingAll(io, writer.buffered());
             if (is_terminal)
                 return;

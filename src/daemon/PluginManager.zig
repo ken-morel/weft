@@ -151,7 +151,7 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
             defer zocket.close(io) catch |err| {
                 log.err("Error closing zocket: {any}", .{err});
             };
-            const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
+            const payload = try zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
             defer self.gpa.free(payload);
             try zocket.send(io, payload);
         }
@@ -191,7 +191,7 @@ pub fn reloadAll(self: *@This(), io: std.Io) !void {
     try self.lock.lockShared(io);
     defer self.lock.unlockShared(io);
 
-    const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
+    const payload = try zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .reload, .{});
     defer self.gpa.free(payload);
 
     var arena: std.heap.ArenaAllocator = .init(self.gpa);
@@ -250,6 +250,7 @@ pub fn pluginCallLeaky(
 
     {
         const payload = try zoto.serializeAlloc(
+            null,
             self.gpa,
             proto.plugin.DaemonRequest,
             .{ .plugin_call = .{

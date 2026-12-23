@@ -219,30 +219,42 @@ pub fn hashType(comptime T: type) u64 {
     return h;
 }
 
-pub fn serialize(writer: *std.Io.Writer, comptime T: type, value: T, opts: Options) SerializeError(T)!void {
+pub fn serialize(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: type, value: T, opts: Options) SerializeError(T)!void {
     if (opts.header)
         try writer.writeAll("ZOTO");
     if (opts.hash)
         try writeInt(writer, u64, comptime hashType(T));
-    try serializeValue(writer, T, value);
+    try serializeValue(gpa, writer, T, value);
 }
-pub fn serializeAlloc(ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) SerializeAllocError(T)![]const u8 {
+pub fn serializeAlloc(gpa: ?std.mem.Allocator, ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) SerializeAllocError(T)![]const u8 {
     var allocating: std.Io.Writer.Allocating = .init(ara);
     errdefer allocating.deinit();
-    try serialize(&allocating.writer, T, value, opts);
+    try serialize(gpa, &allocating.writer, T, value, opts);
     return try allocating.toOwnedSlice();
 }
-pub fn zotoFrom(T: type) fn (T) ReturnErrUnion(T.zotoFrom)!T.Zoto {
+pub fn zotoFrom(T: type) fn (?std.mem.Allocator, T) ReturnErrUnion(T.zotoFrom)!T.Zoto {
     return T.zotoFrom;
 }
 
 pub fn zotoTo(T: type) fn (?std.mem.Allocator, T.Zoto) ReturnErrUnion(T.zotoTo)!T {
     return T.zotoTo;
 }
-fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeError(T)!void {
+fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: type, value: T) SerializeError(T)!void {
     if (comptime hasRepr(T)) {
-        const repr = try zotoFrom(T)(value);
-        return try serializeValue(writer, T.Zoto, repr);
+        var arena: ?std.heap.ArenaAllocator = if (gpa) |g|
+            .init(g)
+        else
+            null;
+        defer if (arena) |a|
+            a.deinit();
+        const repr = try zotoFrom(T)(
+            if (arena) |*a|
+                a.allocator()
+            else
+                null,
+            value,
+        );
+        return try serializeValue(gpa, writer, T.Zoto, repr);
     }
     const info = @typeInfo(T);
 
@@ -262,12 +274,13 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeE
         ),
         inline .optional => |o| if (value) |payload| {
             try writer.writeByte(std.math.maxInt(u8));
-            try serializeValue(writer, o.child, payload);
+            try serializeValue(gpa, writer, o.child, payload);
         } else try writer.writeByte(std.math.minInt(u8)),
         inline .@"struct" => |s| if (s.layout == .@"bitpack")
             try writeInt(writer, s.backing_integer orelse unreachable, @backingInt(value))
         else inline for (s.field_names, s.field_types) |f_name, f_type|
             try serializeValue(
+                gpa,
                 writer,
                 f_type,
                 @field(value, f_name),
@@ -278,6 +291,7 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeE
             try writer.writeByte(@intCast(@backingInt(std.meta.activeTag(value))));
             switch (value) {
                 inline else => |payload| try serializeValue(
+                    gpa,
                     writer,
                     @TypeOf(payload),
                     payload,
@@ -288,23 +302,23 @@ fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeE
             inline .slice => {
                 try writer.writeInt(u64, value.len, endian);
                 for (value) |item|
-                    try serializeValue(writer, p.child, item);
+                    try serializeValue(gpa, writer, p.child, item);
             },
             inline .one => try serializeValue(writer, p.child, value.*),
             inline else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
         },
         inline .array => |a| for (value) |item|
-            try serializeValue(writer, a.child, item),
+            try serializeValue(gpa, writer, a.child, item),
         inline .error_set => |es| if (es.error_names != null)
-            try serializeValue(writer, []const u8, @errorName(value))
+            try serializeValue(gpa, writer, []const u8, @errorName(value))
         else
-            try serializeValue(writer, u16, @intFromError(value)),
+            try serializeValue(gpa, writer, u16, @intFromError(value)),
         inline .error_union => |eu| if (value) |payload| {
             try writer.writeByte(1);
-            try serializeValue(writer, eu.payload, payload);
+            try serializeValue(gpa, writer, eu.payload, payload);
         } else |err| {
             try writer.writeByte(0);
-            try serializeValue(writer, eu.error_set, err);
+            try serializeValue(gpa, writer, eu.error_set, err);
         },
         inline .void => {},
         else => @compileError("Unsupported type for zoto serialization: " ++ @typeName(T)),

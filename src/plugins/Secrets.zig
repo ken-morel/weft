@@ -140,18 +140,14 @@ pub const SecretStore = struct {
 
 gpa: std.mem.Allocator,
 io: std.Io,
-config: Config,
-config_lock: std.Io.RwLock,
+config: domain.Atomic(Config),
 store: SecretStore,
 
 pub fn getManifest(self: *@This()) plugin.Manifest {
-    const io = self.io;
-
-    self.config_lock.lockSharedUncancelable(io);
-    defer self.config_lock.unlockShared(io);
+    const config = self.config.copy(self.io);
     return .{
-        .ports = self.config.ports,
-        .queue_size = self.config.queue_size,
+        .ports = config.ports,
+        .queue_size = config.queue_size,
     };
 }
 
@@ -159,8 +155,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
     return .{
         .gpa = gpa,
         .io = io,
-        .config = config,
-        .config_lock = .init,
+        .config = .init(config),
         .store = try .init(gpa, state_dir_path),
     };
 }
@@ -274,8 +269,6 @@ pub fn call(
 pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) !void {}
 
 pub fn reload(self: *@This(), _: *plugin.Context, config: Config) !proto.Rm(proto.plugin.reload.Res) {
-    try self.config_lock.lock(self.io);
-    defer self.config_lock.unlock(self.io);
-    self.config = config;
+    self.config.write(self.io, &config);
     return .{ .ok = .{} };
 }

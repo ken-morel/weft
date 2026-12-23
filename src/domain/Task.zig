@@ -166,6 +166,7 @@ pub fn writeSpec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) 
     var buf: [4 << 10]u8 = undefined;
     var writer = atomic.file.writer(io, &buf);
     try zoto.serialize(
+        null,
         &writer.interface,
         Task.Spec,
         spec,
@@ -186,7 +187,7 @@ pub fn readSpec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, i
 pub fn writeStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: Status) !void {
     const log = std.log.scoped(.task_io);
     log.debug("status -> {s}", .{@tagName(status)});
-    const str = try zoto.serializeAlloc(gpa, Status, status, .{ .header = true });
+    const str = try zoto.serializeAlloc(gpa, gpa, Status, status, .{ .header = true });
     defer gpa.free(str);
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);

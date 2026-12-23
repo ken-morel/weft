@@ -147,7 +147,7 @@ pub fn runSystemServer(self: *@This()) !void {
     const log = std.log.scoped(.system_server);
     defer log.debug("system_server exited", .{});
     while (true) {
-        self._runSystemServer() catch |err| {
+        self.runSystemServerInner() catch |err| {
             if (err == error.Canceled)
                 return err
             else {
@@ -158,7 +158,7 @@ pub fn runSystemServer(self: *@This()) !void {
         };
     }
 }
-pub fn _runSystemServer(self: *@This()) !void {
+fn runSystemServerInner(self: *@This()) !void {
     const log = std.log.scoped(.system_server);
     var group: std.Io.Group = .init;
     defer group.cancel(self.io);

@@ -10,9 +10,9 @@ const Daemon = @import("Daemon.zig");
 const log = std.log.scoped(.client_server);
 
 const handlers = struct {
-    const artifact = @import("./handler/artifact.zig");
-    const cache = @import("./handler/cache.zig");
-    const task = @import("./handler/task.zig");
+    const artifact = @import("handler/artifact.zig");
+    const cache = @import("handler/cache.zig");
+    const task = @import("handler/task.zig");
 };
 
 inline fn reply(
@@ -42,7 +42,7 @@ pub fn handle(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io
     defer _ = daemon.stats_server.active_warps.fetchSub(1, .monotonic);
     defer stream.close(daemon.io);
 
-    _run(daemon, worker_permits, stream) catch |err| {
+    runInner(daemon, worker_permits, stream) catch |err| {
         if (err == error.EndOfStream or err == error.Canceled)
             return;
         log.err("worker error: {any}", .{err});
@@ -53,7 +53,7 @@ pub fn handle(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io
     };
 }
 
-fn _run(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
+fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
     const alloc = arena.allocator();

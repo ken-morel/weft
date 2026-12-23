@@ -45,7 +45,7 @@ pub const Id = bitpack struct(u40) {
     pub fn zotoTo(_: ?std.mem.Allocator, z: Zoto) !@This() {
         return parse(&z);
     }
-    pub fn zotoFrom(s: @This()) !Zoto {
+    pub fn zotoFrom(_: ?std.mem.Allocator, s: @This()) !Zoto {
         return s.toString();
     }
 
@@ -354,7 +354,7 @@ pub fn save(self: @This(), io: std.Io, proj: Project) !void {
     });
     defer atomic.deinit(io);
     var writer = atomic.file.writer(io, &buffer);
-    try zoton.serialize(&writer.interface, @This(), self);
+    try zoton.serialize(null, &writer.interface, @This(), self);
     try writer.flush();
     try atomic.replace(io);
 }

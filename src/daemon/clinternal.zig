@@ -21,6 +21,7 @@ pub fn reload(io: std.Io) void {
     var writer = stream.writer(io, &writer_buf);
 
     zoto.serialize(
+        null,
         &writer.interface,
         proto.DaemonMsg,
         .reload,

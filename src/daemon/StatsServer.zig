@@ -91,7 +91,7 @@ pub fn iterator(self: *const @This()) StatsIterator {
 
 fn appendSerialized(self: *@This(), send_buffer: []u8, pending: *std.ArrayList([]u8), stat: Monitor.Stats) !void {
     var hw: std.Io.Writer = .fixed(send_buffer);
-    zoto.serialize(&hw, Monitor.Stats, stat, .{ .header = true }) catch return;
+    zoto.serialize(null, &hw, Monitor.Stats, stat, .{ .header = true }) catch return;
     const pkt = try self.gpa.dupe(u8, hw.buffered());
     errdefer self.gpa.free(pkt);
     return try pending.append(self.gpa, pkt);
@@ -180,7 +180,7 @@ pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
     _ = clients;
     defer log.debug("stats_server exited", .{});
     while (true) {
-        self._run() catch |err| {
+        self.runInner() catch |err| {
             if (err == error.Canceled)
                 return error.Canceled
             else {
@@ -192,7 +192,7 @@ pub fn run(self: *@This(), clients: *ClientManager) error{Canceled}!void {
     }
 }
 
-fn _run(self: *@This()) !void {
+fn runInner(self: *@This()) !void {
     log.info("started background sampling loop", .{});
 
     while (true) {

@@ -78,7 +78,7 @@ pub fn installBuiltin(comptime T: type, gpa: std.mem.Allocator, io: std.Io) !voi
         try cwd.createDirPath(io, config_dir);
         var buf: [4 << 10]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&buf);
-        try zoton.serialize(&writer, T.Config, T.Config{});
+        try zoton.serialize(gpa, &writer, T.Config, T.Config{});
         try writer.writeByte('\n');
         try domain.writeFileAtomic(io, cwd, config_path, writer.buffered(), .{ .replace = false });
         log.info("wrote default config to {s}", .{config_path});
@@ -182,6 +182,7 @@ pub fn Plugin(comptime T: type) type {
                 .plugin_call => |call| {
                     const reply = handle_plugin_call(&self.inner, &ctx, call);
                     const data = try zoto.serializeAlloc(
+                        null,
                         alloc,
                         proto.Rm(proto.plugin.call.Res),
                         .unwrap(reply, "Internal error handling plugin call"),
@@ -196,6 +197,7 @@ pub fn Plugin(comptime T: type) type {
                     };
                     const reply = handle_reload(&self.inner, &ctx, cfg);
                     const data = try zoto.serializeAlloc(
+                        null,
                         alloc,
                         proto.Rm(proto.plugin.reload.Res),
                         .unwrap(reply, null),

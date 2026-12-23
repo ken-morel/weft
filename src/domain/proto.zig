@@ -213,7 +213,7 @@ pub const Request = enum(RR) {
 
     pub const Zoto = RR;
 
-    pub fn zotoFrom(r: Request) !RR {
+    pub fn zotoFrom(_: ?std.mem.Allocator, r: Request) !RR {
         return @backingInt(r);
     }
     pub fn zotoTo(_: ?std.mem.Allocator, v: RR) !@This() {
