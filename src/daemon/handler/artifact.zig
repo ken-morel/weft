@@ -16,7 +16,7 @@ const Daemon = @import("../Daemon.zig");
 const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
 
-pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.has.Res) {
+pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.artifact.has.Res) {
     const log = std.log.scoped(.handle_artifact_has);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -41,14 +41,14 @@ pub fn has(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(pr
         try alloc.print(paths.artifact, req.id.wpd()),
         .{},
     )) |_|
-        .{ .has = true }
+        .{ .ok = .{ .has = true } }
     else |err| if (err == error.FileNotFound)
-        .{ .has = false }
+        .{ .ok = .{ .has = false } }
     else
         err;
 }
 
-pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.pull.Res) {
+pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.artifact.pull.Res) {
     const log = std.log.scoped(.handle_artifact_pull);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -74,10 +74,10 @@ pub fn pull(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
         .{},
     );
     try transfer.push(gpa, daemon.io, conn, artifact_path, daemon.config.scale.compress, null);
-    return .{};
+    return .{ .ok = .{} };
 }
 
-pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.artifact.push.Res) {
+pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.artifact.push.Res) {
     const log = std.log.scoped(.handle_artifact_push);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -106,5 +106,5 @@ pub fn push(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.scale.decompress, null);
 
     try atomic.replace(daemon.io);
-    return .{};
+    return .{ .ok = .{} };
 }

@@ -15,16 +15,18 @@ const handlers = struct {
     const task = @import("./handler/task.zig");
 };
 
-fn reply(
+inline fn reply(
     conn: *Connection,
     response_buf: []u8,
     comptime name: []const u8,
     result: anytype,
 ) !void {
     const res = result catch |err| err: {
-        if (@errorReturnTrace()) |trace|
-            std.debug.dumpErrorReturnTrace(trace);
         log.err(name ++ " failed: {any}", .{err});
+        if (@errorReturnTrace()) |trace|
+            std.debug.dumpErrorReturnTrace(trace)
+        else
+            log.warn("Stack trace not available", .{});
         break :err err;
     };
     try conn.sendObject(response_buf, @TypeOf(res), res);
@@ -41,7 +43,9 @@ pub fn handle(daemon: *Daemon, client_permits: *std.Io.Semaphore, worker_permits
             return;
         log.err("worker error: {any}", .{err});
         if (@errorReturnTrace()) |trace|
-            std.debug.dumpErrorReturnTrace(trace);
+            std.debug.dumpErrorReturnTrace(trace)
+        else
+            log.warn("Stack trace not available", .{});
     };
 }
 

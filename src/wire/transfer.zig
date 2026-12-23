@@ -123,11 +123,11 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
             return error.ExpectedPackHeader;
 
         switch (data[4]) {
-            proto.header => if (status) |s| {
+            @backingInt(proto.PackType.header) => if (status) |s| {
                 const total_files = std.mem.readInt(u64, data[5..13], .little);
                 s.total += total_files;
             },
-            proto.file => {
+            @backingInt(proto.PackType.file) => {
                 const size = std.mem.readInt(u64, data[5..13], .little);
                 try packer.put(io, .{ .file = data[13..] });
                 if (status) |s| {
@@ -136,14 +136,14 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
                     s.sent += 1;
                 }
             },
-            proto.folder => try packer.put(io, .{ .folder = data[5..] }),
-            proto.data => {
+            @backingInt(proto.PackType.folder) => try packer.put(io, .{ .folder = data[5..] }),
+            @backingInt(proto.PackType.data) => {
                 const bytes = data[5..];
                 if (status) |s|
                     s.add(io, bytes.len);
                 try packer.put(io, .{ .data = bytes });
             },
-            proto.compressed_data => {
+            @backingInt(proto.PackType.compressed_data) => {
                 if (!decompress)
                     return error.CompressedData;
 
@@ -156,7 +156,7 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
                 if (status) |s|
                     s.add(io, bytes.len);
             },
-            proto.end => break,
+            @backingInt(proto.PackType.end) => break,
             else => return error.InvalidPack,
         }
     }
@@ -260,13 +260,13 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
             }
             var fsize_buf: [8]u8 = undefined;
             std.mem.writeInt(u64, &fsize_buf, fsize, .little);
-            const file_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}{s}", .{ proto.file, &fsize_buf, path });
+            const file_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}{s}", .{ @backingInt(proto.PackType.file), &fsize_buf, path });
             try conn.send(file_pkt);
             if (status) |s|
                 s.addWire(file_pkt.len);
         },
         .folder => |path| {
-            const folder_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}", .{ proto.folder, path });
+            const folder_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}{s}", .{ @backingInt(proto.PackType.folder), path });
             try conn.send(folder_pkt);
             if (status) |s|
                 s.addWire(folder_pkt.len);
@@ -292,9 +292,9 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
                 "pack{c}{s}",
                 .{
                     if (is_compressed)
-                        proto.compressed_data
+                        @backingInt(proto.PackType.compressed_data)
                     else
-                        proto.data,
+                        @backingInt(proto.PackType.data),
                     data,
                 },
             );
@@ -305,7 +305,7 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
             }
         },
     };
-    const end_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}", .{proto.end});
+    const end_pkt = try std.fmt.bufPrint(send_buffer, "pack{c}", .{@backingInt(proto.PackType.end)});
     try conn.send(end_pkt);
     if (status) |s|
         s.addWire(end_pkt.len);

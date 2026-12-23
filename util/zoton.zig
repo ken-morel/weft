@@ -319,10 +319,7 @@ fn writeJsonStruct(
 
 fn writeJsonValue(jw: *std.json.Stringify, comptime T: type, val: T) JsonSerializeError(T)!void {
     if (comptime zoto.hasRepr(T)) {
-        const repr = if (comptime zoto.methodReturnsError(T, "zotoFrom"))
-            try T.zotoFrom(val)
-        else
-            T.zotoFrom(val);
+        const repr = try zoto.zotoFrom(T)(val);
         return try writeJsonValue(jw, T.Zoto, repr);
     } else if (comptime zoto.hasDecl(T, "_jsonSerialize"))
         return try val._jsonSerialize(jw);
@@ -438,10 +435,7 @@ fn serializeStruct(
 
 pub fn serializeValue(comptime T: type, val: T, out: *std.Io.Writer, depth: usize) SerializeError(T)!void {
     if (comptime zoto.hasRepr(T)) {
-        const repr = if (comptime zoto.methodReturnsError(T, "zotoFrom"))
-            try T.zotoFrom(val)
-        else
-            T.zotoFrom(val);
+        const repr = try zoto.zotoFrom(T)(val);
         return try serializeValue(T.Zoto, repr, out, depth);
     }
     if (comptime zoto.hasDecl(T, "_zotonSerialize"))

@@ -30,8 +30,8 @@ pub const Argz = union(enum) {
 };
 
 pub const Config = struct {
-    ports: u16 = 16,
-    queue_size: u8 = 4,
+    ports: u16 = 4,
+    queue_size: u8 = 2,
     port_min: u16 = 0,
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
@@ -314,20 +314,18 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
             break :newest best;
         };
 
-        if (active_dead) {
-            if (newest) |na| {
-                p.active_port = na.port;
-                p.active_task = na.task;
-                p.created_at = na.created_at;
-                dirty = true;
-                log.info("promoted proxy {s}:{d} -> {s}:{d} ({f})", .{ p.host, p.listen_port, p.target_host, p.active_port, p.active_task });
-            } else {
-                log.info("reaped dead proxy {s}:{d} ({f})", .{ p.host, p.listen_port, p.active_task });
-                swapRemove(Proxy, &state.proxies, idx);
-                dirty = true;
-                continue;
-            }
-        }
+        if (active_dead) if (newest) |na| {
+            p.active_port = na.port;
+            p.active_task = na.task;
+            p.created_at = na.created_at;
+            dirty = true;
+            log.info("promoted proxy {s}:{d} -> {s}:{d} ({f})", .{ p.host, p.listen_port, p.target_host, p.active_port, p.active_task });
+        } else {
+            log.info("reaped dead proxy {s}:{d} ({f})", .{ p.host, p.listen_port, p.active_task });
+            swapRemove(Proxy, &state.proxies, idx);
+            dirty = true;
+            continue;
+        };
 
         const live = self.ensureLiveProxy(
             p.listen_port,
@@ -341,14 +339,13 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
         };
         log.info("restored proxy {s}:{d} -> {s}:{d} ({f})", .{ p.host, p.listen_port, p.target_host, p.active_port, p.active_task });
 
-        if (!active_dead)
-            if (newest) |na|
-                if (na.task.deployment.gt(p.active_task.deployment)) {
-                    const watched = try na.task.dupe(gpa);
-                    errdefer watched.freeDuped(gpa);
-                    log.info("resuming proxy swap watcher {s}:{d} for {f} (backend {d})", .{ p.host, p.listen_port, na.task, na.port });
-                    _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at, config.grace_period_s }, .{});
-                };
+        if (!active_dead) if (newest) |na|
+            if (na.task.deployment.gt(p.active_task.deployment)) {
+                const watched = try na.task.dupe(gpa);
+                errdefer watched.freeDuped(gpa);
+                log.info("resuming proxy swap watcher {s}:{d} for {f} (backend {d})", .{ p.host, p.listen_port, na.task, na.port });
+                _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at, config.grace_period_s }, .{});
+            };
 
         idx += 1;
     }
@@ -379,7 +376,7 @@ pub fn call(
     self: *@This(),
     ctx: *plugin.Context,
     req: proto.plugin.call.Req,
-) proto.plugin.call.Error!proto.plugin.call.Res {
+) !proto.Rm(proto.plugin.call.Res) {
     self.config_lock.lockShared(self.io) catch
         return error.PluginError;
     defer self.config_lock.unlockShared(self.io);
@@ -423,7 +420,9 @@ pub fn call(
         return error.PluginError;
     vars.set(ctx.ara, "port", port_str) catch
         return error.PluginError;
-    return .{ .namespace = .{ .vars = vars } };
+    return .{ .ok = .{
+        .namespace = .{ .vars = vars },
+    } };
 }
 
 fn resolveCallLeaky(
@@ -433,7 +432,7 @@ fn resolveCallLeaky(
     config: Config,
     state: *State,
     req: proto.plugin.call.Req,
-) proto.plugin.call.Error!struct { port: u16, changed: bool } {
+) !struct { port: u16, changed: bool } {
     const host = req.namespace.vars.get("host") orelse config.default_host;
     const target_host = req.namespace.vars.get("target_host") orelse config.default_host;
     const spec = req.spec;
@@ -764,9 +763,9 @@ fn forwardConn(io: std.Io, client: std.Io.net.Stream, target_host: []const u8, t
     try group.await(io);
 }
 
-pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) proto.plugin.call.Error!void {}
+pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) !void {}
 
-pub fn reload(self: *@This(), _: *plugin.Context, config: Config) proto.plugin.call.Error!void {
+pub fn reload(self: *@This(), _: *plugin.Context, config: Config) !proto.Rm(proto.plugin.reload.Res) {
     const owned = config.dupe(self.gpa) catch
         return error.PluginError;
     errdefer self.gpa.free(owned.default_host);
@@ -777,4 +776,5 @@ pub fn reload(self: *@This(), _: *plugin.Context, config: Config) proto.plugin.c
 
     self.gpa.free(self.config.default_host);
     self.config = owned;
+    return .{ .ok = .{} };
 }

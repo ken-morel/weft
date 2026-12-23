@@ -18,7 +18,7 @@ const DaemonInstall = @import("../DaemonInstall.zig");
 const Server = @import("../Server.zig");
 const Scope = @import("../../domain/Scope.zig");
 
-pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_buf: []u8) proto.R(proto.task.poll.Res) {
+pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_buf: []u8) !proto.Rm(proto.task.poll.Res) {
     const cwd: std.Io.Dir = .cwd();
     const gpa = daemon.gpa;
 
@@ -56,14 +56,14 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             if (err == error.FileNotFound) {
                 try conn.sendObject(
                     response_buf,
-                    proto.R(proto.task.poll.Res),
-                    .{
+                    proto.Rm(proto.task.poll.Res),
+                    .{ .ok = .{
                         .task = req.task,
                         .logs = null,
                         .status = .not_found,
                         .usage = null,
                         .limits = null,
-                    },
+                    } },
                 );
                 continue;
             } else return err;
@@ -109,19 +109,19 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
         const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
 
-        try conn.sendObject(response_buf, proto.R(proto.task.poll.Res), .{
+        try conn.sendObject(response_buf, proto.Rm(proto.task.poll.Res), .{ .ok = .{
             .task = req.task,
             .logs = logs,
             .status = status,
             .usage = usage,
             .limits = limits,
-        });
+        } });
     }
 
-    return null;
+    return .{ .ok = null };
 }
 
-pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.kill.Res) {
+pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.kill.Res) {
     const log = std.log.scoped(.handle_task_kill);
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
@@ -130,13 +130,13 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     const req = try conn.recvObject(alloc, proto.task.kill.Req);
     if (!domain.isValidName(req.workspace, true) or !domain.isValidName(req.pipeline, false))
         return error.InvalidName;
-    const can_kill = can: {
-        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can false;
+    const can_kill, const name = can: {
+        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can .{ false, null };
         defer daemon.clients.release(daemon.io);
-        break :can client.workspace(req.workspace).has(.task_kill);
+        break :can .{ client.workspace(req.workspace).has(.task_kill), try alloc.dupe(u8, client.name) };
     };
     if (!can_kill)
-        return error.Unauthorized;
+        return .{ .err = try .from(daemon.gpa, "Unauthorized", try alloc.print("Client {s} is not authorized to perform .task_kill", .{name orelse "nobody"})) };
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
         .pipeline = req.pipeline,
@@ -145,7 +145,7 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(p
     log.info("killing task {f}", .{task.id});
     try task.kill(alloc, daemon.io);
     log.debug("kill request complete", .{});
-    return .{};
+    return .{ .ok = .{} };
 }
 
 fn cmpDeploymentGt(_: void, a: Deployment.Id, b: Deployment.Id) bool {
@@ -296,7 +296,7 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
         try pruneArtifact(gpa, alloc, io, cwd, spec.id.workspace, input, spec.id.deployment, keep_artifacts, active_deps);
 }
 
-pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(proto.task.spawn.Res) {
+pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.spawn.Res) {
     const log = std.log.scoped(.handle_task_spawn);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -358,7 +358,10 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
         for (plan.calls) |call| {
             const in_ns = try scope.applyLinksLeaky(alloc, call.literal, .{ .vars = call.vars });
             const resp = try daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns);
-            try scope.put(alloc, call.bind, resp.namespace);
+            switch (resp) {
+                .ok => |res| try scope.put(alloc, call.bind, res.namespace),
+                .err => |err| return .{ .err = err },
+            }
         }
 
         const base_ns = try plan.base.toNamespaceLeaky(alloc);
@@ -387,7 +390,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) proto.R(
     try supervisor.spawnSupervisor(gpa, daemon.io, task.id, daemon.config.isolate, daemon.config.scale.max_nix_downloads, daemon.world);
 
     return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|
-        .{}
+        .{ .ok = .{} }
     else
-        error.SpawnTimedout;
+        .{ .err = .take("SpawnTimedout", "Spawned task supervisor but could timed out waiting to get task status") };
 }

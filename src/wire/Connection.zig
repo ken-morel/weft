@@ -48,13 +48,13 @@ pub fn sendObject(self: *@This(), buffer: []u8, comptime T: type, data: T) !void
 
 pub fn recv(self: *@This(), alloc: std.mem.Allocator) ![]u8 {
     const raw = (try self.zocket.recv(self.io)) orelse return error.EndOfStream;
-    defer self.zocket.warp.gpa.free(raw);
+    defer self.zocket.free(raw);
     return try alloc.dupe(u8, raw);
 }
 
 pub fn recvBuf(self: *@This(), buf: []u8) ![]u8 {
     const raw = (try self.zocket.recv(self.io)) orelse return error.EndOfStream;
-    defer self.zocket.warp.gpa.free(raw);
+    defer self.zocket.free(raw);
     if (raw.len > buf.len)
         return error.BufferTooSmall;
     @memcpy(buf[0..raw.len], raw);

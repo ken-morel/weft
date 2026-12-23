@@ -23,16 +23,16 @@ pub fn hasRepr(comptime T: type) bool {
     return hasDecl(T, "Zoto");
 }
 
-pub fn MethodErrUnion(comptime T: type, comptime field: []const u8) type {
-    return switch (@typeInfo(@typeInfo(@TypeOf(@field(T, field))).@"fn".return_type orelse unreachable)) {
+pub fn ReturnErrUnion(comptime func: anytype) type {
+    return switch (@typeInfo(@typeInfo(@TypeOf(func)).@"fn".return_type orelse unreachable)) {
         .error_union => |u| u.error_set,
         .error_set => |u| u,
         else => error{},
     };
 }
 
-pub fn methodReturnsError(comptime T: type, comptime field: []const u8) bool {
-    return switch (@typeInfo(@typeInfo(@TypeOf(@field(T, field))).@"fn".return_type orelse unreachable)) {
+pub fn returnsError(comptime func: anytype) bool {
+    return switch (@typeInfo(@typeInfo(@TypeOf(func)).@"fn".return_type orelse unreachable)) {
         .error_union, .error_set => true,
         else => false,
     };
@@ -72,7 +72,7 @@ fn CustomErrorSetSeen(
         if (comptime hasRepr(T)) {
             const self_err = if (comptime repr_method) |m|
                 if (comptime hasDecl(T, m))
-                    MethodErrUnion(T, m)
+                    ReturnErrUnion(@field(T, m))
                 else
                     error{}
             else
@@ -82,7 +82,7 @@ fn CustomErrorSetSeen(
 
         if (comptime custom_method) |m|
             if (comptime hasDecl(T, m))
-                break :res MethodErrUnion(T, m);
+                break :res ReturnErrUnion(@field(T, m));
 
         break :res switch (@typeInfo(T)) {
             .@"struct" => |s| err_set: {
@@ -232,13 +232,16 @@ pub fn serializeAlloc(ara: std.mem.Allocator, comptime T: type, value: T, opts: 
     try serialize(&allocating.writer, T, value, opts);
     return try allocating.toOwnedSlice();
 }
+pub fn zotoFrom(T: type) fn (T) ReturnErrUnion(T.zotoFrom)!T.Zoto {
+    return T.zotoFrom;
+}
 
+pub fn zotoTo(T: type) fn (?std.mem.Allocator, T.Zoto) ReturnErrUnion(T.zotoTo)!T {
+    return T.zotoTo;
+}
 fn serializeValue(writer: *std.Io.Writer, comptime T: type, value: T) SerializeError(T)!void {
     if (comptime hasRepr(T)) {
-        const repr = if (comptime methodReturnsError(T, "zotoFrom"))
-            try T.zotoFrom(value)
-        else
-            T.zotoFrom(value);
+        const repr = try zotoFrom(T)(value);
         return try serializeValue(writer, T.Zoto, repr);
     }
     const info = @typeInfo(T);
@@ -413,10 +416,7 @@ fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!stru
 fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeErrorFor(T)!T {
     if (comptime hasRepr(T)) {
         const repr = try deserializeValue(ara, src, T.Zoto);
-        return if (comptime methodReturnsError(T, "zotoTo"))
-            try T.zotoTo(ara, repr)
-        else
-            T.zotoTo(ara, repr);
+        return zotoTo(T)(ara, repr);
     }
     switch (@typeInfo(T)) {
         inline .int => return try readInt(src, T),

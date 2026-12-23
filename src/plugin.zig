@@ -92,15 +92,15 @@ pub const Context = struct {
 
 pub fn Plugin(comptime T: type) type {
     const ConfigT: type = T.Config;
-    const init_error = @typeInfo(@typeInfo(@TypeOf(T.init)).@"fn".return_type.?).error_union.error_set;
+
     const plugin_name: []const u8 = T.name;
 
     const get_manifest: fn (*T) Manifest = T.getManifest;
-    const plugin_init: fn (std.mem.Allocator, std.Io, ConfigT) init_error!T = T.init;
+    const plugin_init: fn (std.mem.Allocator, std.Io, ConfigT) zoto.ReturnErrUnion(T.init)!T = T.init;
     const plugin_deinit: fn (*T) void = T.deinit;
-    const handle_task_spawn: fn (*T, *Context, Task.Spec) proto.plugin.call.Error!void = T.taskSpawn;
-    const handle_plugin_call: fn (*T, *Context, proto.plugin.call.Req) proto.plugin.call.Error!proto.plugin.call.Res = T.call;
-    const handle_reload: fn (*T, *Context, ConfigT) proto.plugin.call.Error!void = T.reload;
+    const handle_task_spawn: fn (*T, *Context, Task.Spec) zoto.ReturnErrUnion(T.taskSpawn)!void = T.taskSpawn;
+    const handle_plugin_call: fn (*T, *Context, proto.plugin.call.Req) zoto.ReturnErrUnion(T.call)!proto.Rm(proto.plugin.call.Res) = T.call;
+    const handle_reload: fn (*T, *Context, ConfigT) zoto.ReturnErrUnion(T.reload)!proto.Rm(proto.plugin.reload.Res) = T.reload;
 
     return struct {
         warp: Warp,
@@ -109,7 +109,7 @@ pub fn Plugin(comptime T: type) type {
         sig_ev: EventFd,
         inner: T,
 
-        const config_path = std.fmt.comptimePrint(paths.weft_config_plugin_file, .{plugin_name});
+        pub const config_path = std.fmt.comptimePrint(paths.weft_config_plugin_file, .{plugin_name});
 
         pub fn init(
             gpa: std.mem.Allocator,
@@ -183,8 +183,8 @@ pub fn Plugin(comptime T: type) type {
                     const reply = handle_plugin_call(&self.inner, &ctx, call);
                     const data = try zoto.serializeAlloc(
                         alloc,
-                        proto.plugin.call.Error!proto.plugin.call.Res,
-                        reply,
+                        proto.Rm(proto.plugin.call.Res),
+                        .unwrap(reply, "Internal error handling plugin call"),
                         .{},
                     );
                     try zocket.send(self.io, data);
@@ -194,7 +194,14 @@ pub fn Plugin(comptime T: type) type {
                         log.err("{s}: failed to reload config from {s}: {any}", .{ @typeName(T), config_path, err });
                         return;
                     };
-                    try handle_reload(&self.inner, &ctx, cfg);
+                    const reply = handle_reload(&self.inner, &ctx, cfg);
+                    const data = try zoto.serializeAlloc(
+                        alloc,
+                        proto.Rm(proto.plugin.reload.Res),
+                        .unwrap(reply, null),
+                        .{},
+                    );
+                    try zocket.send(self.io, data);
                     log.info("reloaded config from {s}: {any}", .{ config_path, cfg });
                 },
             }

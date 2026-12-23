@@ -27,12 +27,9 @@ pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: pro
     if (slice.len == 0)
         slice = &rbuf;
 
-    const res = try zoto.deserialize(null, &slice, proto.R(proto.supervised.Res), .{ .header = true });
-    const payload = res catch |err| {
-        log.err("supervisor rejected {s}: {s}", .{ @tagName(req), @errorName(err) });
-        return err;
-    };
-    switch (payload) {
+    const res = try zoto.deserialize(null, &slice, proto.Rm(proto.supervised.Res), .{ .header = true });
+    switch (res) {
         .ok => {},
+        .err => |err| log.err("{s}: {s}", .{ err.name, err.desc orelse "..." }),
     }
 }

@@ -7,19 +7,72 @@ const zoto = @import("zoto");
 const World = @import("../daemon/World.zig");
 const Scope = @import("Scope.zig");
 
-pub fn R(comptime T: type) type {
-    return anyerror!T;
+pub const ErrorMessage = struct {
+    name: []const u8,
+    desc: ?[]const u8,
+
+    pub inline fn take(n: []const u8, d: ?[]const u8) @This() {
+        return .{ .name = n, .desc = d };
+    }
+    pub inline fn from(ara: std.mem.Allocator, n: []const u8, d: ?[]const u8) !@This() {
+        return try take(n, d).dupe(ara);
+    }
+    pub fn dupe(self: @This(), ara: std.mem.Allocator) !@This() {
+        return .{
+            .name = try ara.dupe(u8, self.name),
+            .desc = if (self.desc) |d|
+                try ara.dupe(u8, d)
+            else
+                null,
+        };
+    }
+    pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+        gpa.free(self.name);
+        if (self.desc) |d|
+            gpa.free(d);
+        self.* = undefined;
+    }
+};
+pub fn Rm(comptime T: type) type {
+    return union(enum) {
+        pub inline fn unwrap(val: anyerror!@This(), msg: ?[]const u8) @This() {
+            return val catch |err| .{ .err = .take(@errorName(err), msg) };
+        }
+
+        pub inline fn rewrap(val: anyerror!T, msg: ?[]const u8) @This() {
+            return if (val) |v|
+                .{ .ok = v }
+            else |err|
+                .{ .err = .take(@errorName(err), msg) };
+        }
+        ok: T,
+        err: ErrorMessage,
+    };
 }
 
-pub const Pack = union(enum(u8)) {
-    pub const Pull = extern struct {
+pub const PackType = enum(u8) {
+    header = 0x7a,
+    pull = 0x04,
+    push = 0x02,
+    folder = 0xab,
+    file = 0xaa,
+    data = 0xea,
+    compressed_data = 0xeb,
+    end = 0xff,
+};
+pub const Pack = union(PackType) {
+    pub const Pull = bitpack struct(u8) {
         can_decompress: bool,
+        __pad: u7 = 0,
     };
-    pub const Push = extern struct {
+    pub const Push = bitpack struct(u72) {
         compress: bool,
         total_files: u64,
+        __pad: u7 = 0,
     };
     const hash = zoto.hashType(@This());
+
+    header,
     pull: Pull,
     push: Push,
     folder,
@@ -28,13 +81,6 @@ pub const Pack = union(enum(u8)) {
     compressed_data,
     end,
 };
-pub const header: u8 = 0x7a;
-
-pub const file: u8 = 0xaa;
-pub const folder: u8 = 0xab;
-pub const end: u8 = 0xff;
-pub const data: u8 = 0xea;
-pub const compressed_data: u8 = 0xeb;
 
 pub const artifact = struct {
     pub const push = struct {
@@ -155,7 +201,7 @@ pub const Request = enum(RR) {
 
     pub const Zoto = RR;
 
-    pub fn zotoFrom(r: Request) RR {
+    pub fn zotoFrom(r: Request) !RR {
         return @backingInt(r);
     }
     pub fn zotoTo(_: ?std.mem.Allocator, v: RR) !@This() {
@@ -203,19 +249,20 @@ pub const supervised = struct {
         freeze,
         kill,
     };
-    pub const Res = union(enum) {
-        ok,
-    };
+    pub const Res = struct {};
 };
 
 pub const plugin = struct {
+    pub const Error = error.PluginError;
     pub const Manifest = bitpack struct(u64) {
         ports: u16,
         queue_size: u8,
         __pad: u40 = 0,
     };
     pub const Config = bitpack struct(u64) {
-        __pad: u64 = 0,
+        ports: u16,
+        queue_size: u8,
+        __pad: u40 = 0,
     };
     pub const DaemonRequest = union(enum) {
         notify_task_spawn: struct {
@@ -226,17 +273,17 @@ pub const plugin = struct {
     };
 
     pub const call = struct {
-        pub const Error = error{
-            PluginInvalidArgument,
-            PluginError,
-        };
         pub const Req = struct {
             task: Task.Id,
             spec: []const u8,
             namespace: Scope.Namespace,
         };
         pub const Res = struct {
-            namespace: Scope.Namespace = .empty,
+            namespace: Scope.Namespace,
         };
+    };
+    pub const reload = struct {
+        pub const Req = struct {};
+        pub const Res = struct {};
     };
 };

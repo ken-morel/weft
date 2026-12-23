@@ -50,12 +50,15 @@ pub const Plugin = struct {
             .warp_task = null,
         };
 
-        var config: proto.plugin.Config = .{};
-        try self.writer.interface.writeAll(@ptrCast(&config));
-        try self.writer.interface.flush();
-
         var manifest: proto.plugin.Manifest = undefined;
         try self.reader.interface.readSliceAll(@ptrCast(&manifest));
+
+        var config: proto.plugin.Config = .{
+            .ports = manifest.ports,
+            .queue_size = manifest.queue_size,
+        };
+        try self.writer.interface.writeAll(@ptrCast(&config));
+        try self.writer.interface.flush();
 
         self.warp = try .init(gpa, io, &self.reader.interface, &self.writer.interface, manifest.ports, manifest.queue_size);
         self.warp_task = try spawn(io, Warp.run, .{ &self.warp, io, null }, .{}) orelse unreachable;
@@ -200,7 +203,7 @@ pub fn pluginCallLeaky(
     task_id: Task.Id,
     call: []const u8,
     namespace: Scope.Namespace,
-) !proto.plugin.call.Res {
+) !proto.Rm(proto.plugin.call.Res) {
     var iter = std.mem.splitScalar(u8, call, ':');
     const name = iter.next() orelse return error.InvalidPluginCall;
     if (name.len == 0)
@@ -227,14 +230,9 @@ pub fn pluginCallLeaky(
         try zocket.send(io, payload);
     }
     return obj: {
-        const log = std.log.scoped(.plugin_manager);
         const reply = try zocket.recv(io) orelse return error.PluginCallError;
         defer zocket.free(reply);
         var ptr: []const u8 = try ara.dupe(u8, reply);
-        const res = try zoto.deserialize(ara, &ptr, proto.plugin.call.Error!proto.plugin.call.Res, .{});
-        break :obj res catch |err| {
-            log.err("plugin '{s}' call '{s}' failed: {s}", .{ name, spec, @errorName(err) });
-            return err;
-        };
+        break :obj try zoto.deserialize(ara, &ptr, proto.Rm(proto.plugin.call.Res), .{});
     };
 }

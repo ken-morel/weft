@@ -45,7 +45,7 @@ pub const Id = bitpack struct(u40) {
     pub fn zotoTo(_: ?std.mem.Allocator, z: Zoto) !@This() {
         return parse(&z);
     }
-    pub inline fn zotoFrom(s: @This()) Zoto {
+    pub fn zotoFrom(s: @This()) !Zoto {
         return s.toString();
     }
 

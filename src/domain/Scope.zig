@@ -7,7 +7,7 @@ pub const Ref = struct {
 
     pub const Zoto = []const u8;
 
-    pub fn zotoFrom(self: @This()) Zoto {
+    pub fn zotoFrom(self: @This()) !Zoto {
         return self.raw;
     }
 

@@ -65,7 +65,6 @@ pub const types = [_]type{
     proto.plugin.DaemonRequest,
     proto.plugin.call.Req,
     proto.plugin.call.Res,
-    proto.plugin.call.Error!proto.plugin.call.Res,
 
     proto.Pack,
 };
