@@ -194,13 +194,11 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                     .{ "/etc/ssl", "etc/ssl" },
                     .{ "/etc/ca-certificates", "etc/ca-certificates" },
                     .{ "/etc/pki", "etc/pki" },
-                }) |cert_pair| {
-                    if (cwd.openDir(io, cert_pair.@"0", .{})) |dir| {
-                        dir.close(io);
-                        try rootfs_dir.createDirPath(io, cert_pair.@"1");
-                        try mount.bind(cert_pair.@"0", cert_pair.@"1", .{ .read_only = true });
-                    } else |_| {}
-                }
+                }) |cert_pair| if (cwd.openDir(io, cert_pair.@"0", .{})) |dir| {
+                    dir.close(io);
+                    try rootfs_dir.createDirPath(io, cert_pair.@"1");
+                    try mount.bind(cert_pair.@"0", cert_pair.@"1", .{ .read_only = true });
+                } else |_| {};
             }
 
             try mount.bind(host_home, user_home_rel, .{ .read_only = false, .allow_exec = true });

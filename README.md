@@ -1260,8 +1260,8 @@ Optional ZOTON configuration file reloaded live on `sudo weft daemon reload` (`p
 
 ```zig
 .{
-    .ports = 16,               // Warp zocket count
-    .queue_size = 4,           // Warp per-zocket queue size
+    .ports = 4,                // Warp zocket count
+    .queue_size = 2,           // Warp per-zocket queue size
     .port_min = 0,             // Optional lower bound (0 = OS ephemeral ports)
     .port_max = 0,             // Optional upper bound
     .default_host = "127.0.0.1",
@@ -1269,9 +1269,9 @@ Optional ZOTON configuration file reloaded live on `sudo weft daemon reload` (`p
 }
 ```
 
-#### Zero-Downtime Rolling Deploys with `proxy`
+#### Zero-Downtime Rolling Deploys with `@` Proxying
 
-When a pipeline calls `builtin.port:proxy:<listen_port>`, the plugin keeps `<host>:<listen_port>` open across deployments:
+When a pipeline calls `builtin.port:@<port|name>` (or `builtin.port:.@<name>`), the plugin keeps `<host>:<listen_port>` open across deployments:
 1. On first deploy, the proxy starts listening on `<host>:<listen_port>` and forwards to the task's allocated backend port (`$PORT`).
 2. On subsequent deploys of the **same `(workspace, pipeline)`**, the new task receives a fresh backend port while the proxy continues sending traffic to the old instance.
 3. Once the new task transitions to `.serving` (via `.service.ready`), the proxy atomically switches new connections to the new backend port, and the supervisor kills the old sibling (when `.service.siblings = .ready` and `.sibling = .{ .then = .kill }`).
@@ -1316,13 +1316,63 @@ sudo weft plugin port state
         .run = .{ .file = "lookup_bound" },
         .env = .{
             .namespace = .{
-                .calls = .{"get_web"},
-                .vars = .{ .BOUND_PORT = "get_web.port" },
+                .calls = .{"pg_port"},
+                .vars = .{ .PG_PORT = "pg_port.port" },
             },
         },
     },
 },
 ```
+
+### Built-in `builtin.secrets` Plugin
+
+The built-in `secrets` plugin stores per-workspace secrets on the daemon host (as atomic `0600` files under `/var/lib/weft/plugin/builtin.secrets/state/<workspace>/<name>`, up to 32 KiB each) and injects them into task environments at spawn time.
+
+Install it on each daemon host that will use it (then restart the daemon so `PluginManager` loads it):
+
+```bash
+sudo weft plugin secrets install
+```
+
+Manage secrets on the daemon host via CLI:
+
+```bash
+# Set a secret directly or from stdin (omit value to read raw stdin)
+sudo weft plugin secrets set my_app db_password "s3cr3t"
+printf '%s' "s3cr3t" | sudo weft plugin secrets set my_app db_password
+
+# Read a secret
+sudo weft plugin secrets get my_app db_password
+
+# List all secrets across workspaces, or within a single workspace
+sudo weft plugin secrets list
+sudo weft plugin secrets list my_app
+```
+
+#### Call Format & Configuration (`/etc/weft/plugin/builtin.secrets/config.zon`)
+
+Tasks request one or more secrets from their own workspace via `builtin.secrets:get:<name>[,<name>...]`, which returns each secret under its own key in the call's namespace:
+
+```zig
+.calls = .{
+    .app_secrets = .{ .call = "builtin.secrets:get:db_password,jwt_secret" },
+},
+.pipelines = .{
+    .backend = .{
+        .env = .{
+            .namespace = .{
+                .calls = .{"app_secrets"},
+                .vars = .{
+                    .DB_PASSWORD = "app_secrets.db_password",
+                    .JWT_SECRET = "app_secrets.jwt_secret",
+                },
+            },
+        },
+    },
+},
+```
+
+Optional ZOTON config at `/etc/weft/plugin/builtin.secrets/config.zon` (`ports = 16`, `queue_size = 4`), reloaded on `sudo weft daemon reload`.
 
 ### Configuring Plugin Calls in `weft/weft.zon`
 
@@ -1331,7 +1381,7 @@ Plugin calls are defined once in the top-level `.calls` map (guaranteeing global
 ```zig
 .calls = .{
     .http = .{
-        .call = "builtin.port:bind:api", // "<plugin>:<spec>"
+        .call = "builtin.port:api",       // "<plugin>:<spec>"
         .vars = .{ .host = "127.0.0.1" }, // literal vars -> in.vars
     },
     .check = .{

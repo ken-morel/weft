@@ -46,8 +46,11 @@ jobs:
         with:
           version: nightly
           daemon: kvm-small
+          plugins: |
+            builtin.port:
           cache-nix: true
           cache-keep: true
+          cache-plugins: true
 
       - name: Check Weft workspace
         run: weft check

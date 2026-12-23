@@ -42,6 +42,7 @@ pub const TransferItem = struct {
     wire_total: u64 = 0,
     speed: u64,
     started: std.Io.Timestamp,
+    last_progress: std.Io.Timestamp,
 };
 
 pub const TaskPatch = struct {
@@ -208,14 +209,21 @@ pub fn setTransfer(self: *@This(), io: std.Io, name: []const u8, remote: []const
                 break a;
         } else null;
 
+        const now: std.Io.Timestamp = .now(io, .real);
         if (art) |a| {
-            if (a.status == .ready and status != .ready)
-                a.started = .now(io, .real);
+            if (a.status == .ready and status != .ready) {
+                a.started = now;
+                a.last_progress = now;
+            }
+            const next_total = total orelse a.total;
+            const next_wire = wire_total orelse a.wire_total;
+            if (next_total > a.total or next_wire > a.wire_total)
+                a.last_progress = now;
             a.status = status;
             a.percent = percent;
             a.compress = compress orelse a.compress;
-            a.total = total orelse a.total;
-            a.wire_total = wire_total orelse a.wire_total;
+            a.total = next_total;
+            a.wire_total = next_wire;
             a.speed = speed orelse a.speed;
         } else {
             try self.transfers.append(self.gpa, .{
@@ -227,7 +235,8 @@ pub fn setTransfer(self: *@This(), io: std.Io, name: []const u8, remote: []const
                 .total = total orelse 0,
                 .wire_total = wire_total orelse 0,
                 .speed = speed orelse 0,
-                .started = .now(io, .real),
+                .started = now,
+                .last_progress = now,
             });
         }
     }
@@ -429,17 +438,27 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
             lines += 1;
             const pct: u32 = @intFromFloat(@max(0.0, @min(100.0, a.percent * 100.0)));
             const comp = compressedUi(a.compress);
+            const idle_ms: u64 = @intCast(@max(0, a.last_progress.durationTo(.now(io, .real)).toMilliseconds()));
+            const effective_speed: u64 = if (idle_ms > 500)
+                a.speed >> @intCast(@min(63, idle_ms / 500))
+            else
+                a.speed;
             var total_buf: [1 << 5]u8 = undefined;
             var wire_buf: [1 << 5]u8 = undefined;
             var speed_buf: [1 << 5]u8 = undefined;
+            var stall_buf: [32]u8 = undefined;
             const total = try sizes.formatBytes(&total_buf, a.total);
             const wire = try sizes.formatBytes(&wire_buf, a.wire_total);
-            const speed = try sizes.formatSpeedBytes(&speed_buf, a.speed);
+            const speed = try sizes.formatSpeedBytes(&speed_buf, effective_speed);
+            const stall = if (idle_ms >= 2000)
+                try std.fmt.bufPrint(&stall_buf, " (stalled {d}s)", .{idle_ms / 1000})
+            else
+                "";
 
             if (a.status == .pulling)
-                self.term.styledLn(.cyan, "< {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed })
+                self.term.styledLn(.cyan, "< {s}@{s}{s} {s}(using {s})~{d}% @{s}{s}", .{ a.name, a.remote, comp, total, wire, pct, speed, stall })
             else if (a.status == .pushing)
-                self.term.styledLn(.yellow, "> {s}@{s}{s} {s}(using {s})~{d}% @{s}", .{ a.name, a.remote, comp, total, wire, pct, speed });
+                self.term.styledLn(.yellow, "> {s}@{s}{s} {s}(using {s})~{d}% @{s}{s}", .{ a.name, a.remote, comp, total, wire, pct, speed, stall });
         }
     }
 

@@ -1,5 +1,5 @@
 .{
-    .workspace = "weft",
+    .workspace = "github.ken-morel.weft",
     .modes = .{ "default", "pages" },
     .remotes = .{
         .local = .{ .groups = "local" },
@@ -12,7 +12,7 @@
     },
     .calls = .{
         .port = .{
-            .call = "builtin.port:alloc",
+            .call = "builtin.port:test-failure",
         },
     },
     .environments = .{
@@ -56,9 +56,6 @@
                 .vars = .{
                     .@"pages:BASE_PATH" = "/weft",
                 },
-                .namespace = .{
-                    .calls = .{"port"},
-                },
             },
         },
         .site_run = .{
@@ -70,8 +67,11 @@
             },
             .env = .{
                 .uses = .{"bun"},
-                .vars = .{
-                    .PORT = "6080",
+                .namespace = .{
+                    .calls = .{"port"},
+                    .vars = .{
+                        .PORT = "port.port",
+                    },
                 },
             },
         },

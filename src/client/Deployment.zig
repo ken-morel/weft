@@ -319,11 +319,23 @@ pub fn addFailed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void {
     for (self.failed) |*f| {
         if (std.mem.eql(u8, f.pipeline, failed.pipeline)) {
             f.retries_left -|= 1;
+            f.remote = failed.remote;
+            f.status = failed.status;
             break;
         }
     } else {
         self.failed = try gpa.realloc(self.failed, self.failed.len + 1);
         self.failed[self.failed.len - 1] = failed;
+    }
+}
+
+pub fn removeFailed(self: *@This(), gpa: std.mem.Allocator, pipeline: []const u8) void {
+    var idx: usize = 0;
+    while (idx < self.failed.len) {
+        if (std.mem.eql(u8, self.failed[idx].pipeline, pipeline)) {
+            self.failed[idx] = self.failed[self.failed.len - 1];
+            self.failed = gpa.realloc(self.failed, self.failed.len - 1) catch self.failed[0 .. self.failed.len - 1];
+        } else idx += 1;
     }
 }
 

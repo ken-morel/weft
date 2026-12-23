@@ -94,14 +94,6 @@ pub fn runDeployment(
         if (deployment.completed() and fetcher.isIdle(io))
             break;
 
-        if (view.hasError(io) and deployment.running.len == 0) {
-            try deployment.save(io, project);
-            log.err("Error during deployment", .{});
-            try std.Io.sleep(io, .fromSeconds(5), .awake);
-            try view.update(io);
-            return error.DeploymentFailed;
-        }
-
         while (try deployment.nextStep(term)) |step| {
             const remote = for (remotes) |*remote| {
                 if (std.mem.eql(u8, remote.name, step.remote))
@@ -124,6 +116,14 @@ pub fn runDeployment(
                 .{ gpa, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
                 .{ .group = &group },
             );
+        }
+
+        if (view.hasError(io) and deployment.running.len == 0) {
+            try deployment.save(io, project);
+            log.err("Error during deployment", .{});
+            try std.Io.sleep(io, .fromSeconds(5), .awake);
+            try view.update(io);
+            return error.DeploymentFailed;
         }
 
         for (remotes) |*remote| {
@@ -462,6 +462,7 @@ fn pollItem(
             if (follow)
                 return;
             deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeFailed(gpa, pipeline_name);
             try deployment.addDone(gpa, pipeline_name);
             if (deployment.config.getPipeline(pipeline_name)) |p| {
                 const is_target = for (deployment.targets) |target| {
@@ -484,6 +485,7 @@ fn pollItem(
         },
         .done => {
             deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeFailed(gpa, pipeline_name);
             try deployment.addDone(gpa, pipeline_name);
             const pipeline = deployment.config.getPipeline(pipeline_name);
             if (pipeline) |p| {
@@ -508,13 +510,15 @@ fn pollItem(
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .done });
         },
         .failed => |code| {
+            const log = std.log.scoped(.runner);
             deployment.removeRunning(gpa, remote_name, pipeline_name);
             const err_msg = if (code) |c|
                 try gpa.print("task failed with exit code {d}", .{c})
             else |e|
-                try gpa.print("task failed with error {any}", .{e});
+                try gpa.print("task failed with error {s}", .{@errorName(e)});
 
             defer gpa.free(err_msg);
+            log.err("task '{s}' on '{s}': {s}", .{ pipeline_name, remote_name, err_msg });
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .{ .failed = code }, .err = err_msg });
 
             if (deployment.config.getPipeline(pipeline_name)) |pipeline|
@@ -527,6 +531,7 @@ fn pollItem(
         },
         .skipped => {
             deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeFailed(gpa, pipeline_name);
             try deployment.addDone(gpa, pipeline_name);
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .skipped });
         },
@@ -656,15 +661,6 @@ pub fn runTask(
         }
     }
 
-    const is_in_targets = for (deployment.targets) |target| {
-        if (std.mem.eql(u8, target.pipeline, step.pipeline))
-            break true;
-    } else false;
-    if (!is_in_targets) {
-        deployment.targets = try alloc.realloc(deployment.targets, deployment.targets.len + 1);
-        deployment.targets[deployment.targets.len - 1] = step;
-    }
-
     var depl_buf = deployment.id.toString();
     var view: View = .init(gpa, term, &depl_buf);
     defer view.deinit();
@@ -779,6 +775,15 @@ pub fn runTask(
         .skipped => term.success("Task {s} skipped", .{step.pipeline}),
         .killed => {
             log.err("Task {s} stopped", .{step.pipeline});
+            return error.DeploymentFailed;
+        },
+        .failed => |code| {
+            if (final_task.err) |msg|
+                log.err("Task {s} failed: {s}", .{ step.pipeline, msg })
+            else if (code) |c|
+                log.err("Task {s} failed with exit code {d}", .{ step.pipeline, c })
+            else |e|
+                log.err("Task {s} failed with error {s}", .{ step.pipeline, @errorName(e) });
             return error.DeploymentFailed;
         },
         else => {

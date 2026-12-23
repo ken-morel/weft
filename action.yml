@@ -1,41 +1,49 @@
 name: "Setup Weft"
-description: "Install Weft, optionally configure client/daemon, authorize keys, and cache Nix store and workspace keep directories"
+description: "Install Weft (Linux/Windows client; Linux daemon), configure client/daemon/plugins, authorize keys, and cache Nix store, plugin state, and workspace directories"
 
 inputs:
   version:
-    description: "Release tag to install (e.g. nightly, latest, or a specific release tag like v0.1.0)"
+    description: "Release tag to install (e.g. nightly, latest, or v0.4.0)"
     required: false
     default: "nightly"
   daemon:
-    description: "Daemon install template (e.g. kvm, kvm-small, lxc, vz, or default). Omit to skip installing the local daemon."
+    description: "Linux daemon install template (kvm, kvm-small, lxc, vz, or default). Omit for client-only setup."
     required: false
     default: ""
   client-config:
-    description: "Contents of the client configuration file (~/.config/weft/client.zon)"
+    description: "Contents of ~/.config/weft/client.zon"
     required: false
     default: ""
   client-key:
-    description: "Client Ed25519 private key seed (64-char hex or base64 of the 32-byte key file) written to ~/.config/weft/key"
+    description: "Client Ed25519 private key seed as a 64-char hex string (from `weft key priv`), written to ~/.config/weft/key"
     required: false
     default: ""
   daemon-config:
-    description: "Contents of the daemon configuration file (/etc/weft/weft.zon)"
+    description: "Contents of /etc/weft/weft.zon (Linux only)"
     required: false
     default: ""
   authorized-keys:
-    description: "Newline-separated authorized client entries (`<64hex> [daemon_perms] [pattern=perms ...]` or `<name> <64hex> [daemon_perms] [pattern=perms ...]`) registered via `weft daemon client add`"
+    description: "Newline-separated client entries (`<name> <64hex> [daemon_perms] [pattern=perms ...]`) registered via `weft daemon client add`"
+    required: false
+    default: ""
+  plugins:
+    description: "YAML mapping of plugins keyed by name (`builtin.<name>` auto-installs via `weft plugin <name> install`). Supports optional `install` command and `config` written to `/etc/weft/plugin/<name>/config.zon`."
     required: false
     default: ""
   cache-nix:
-    description: "Cache Weft's Nix store (/var/lib/weft/nix/store) across workflow runs (true/false)"
+    description: "Cache /var/lib/weft/nix/store across runs (true/false, Linux only)"
+    required: false
+    default: "false"
+  cache-plugins:
+    description: "Cache /var/lib/weft/plugin/*/state in a single cache entry (true/false, Linux only)"
     required: false
     default: "false"
   cache-keep:
-    description: "Cache workspace keep directories (/var/lib/weft/workspace/<ws>/keep). Set to 'true' to auto-detect the workspace from weft/weft.zon, or pass workspace name(s) separated by commas or newlines."
+    description: "Cache workspace keep directories: 'true' (auto-detect from weft/weft.zon) or newline-separated workspace names (Linux only)"
     required: false
     default: ""
   cache-home:
-    description: "Cache workspace home directories (/var/lib/weft/workspace/<ws>/home). Set to 'true' to auto-detect the workspace from weft/weft.zon, or pass workspace name(s) separated by commas or newlines."
+    description: "Cache workspace home directories: 'true' (auto-detect from weft/weft.zon) or newline-separated workspace names (Linux only)"
     required: false
     default: ""
   cache-key-prefix:
@@ -45,7 +53,7 @@ inputs:
 
 outputs:
   arch:
-    description: "Detected Linux architecture (x86_64 or aarch64)"
+    description: "Detected architecture (x86_64, aarch64, or riscv64)"
     value: ${{ steps.install.outputs.arch }}
   public-key:
     description: "Client 64-character hex Ed25519 public key"
@@ -62,32 +70,41 @@ runs:
       run: |
         set -euo pipefail
 
-        OS="$(uname -s)"
-        if [ "$OS" != "Linux" ]; then
-          echo "::error::Weft only supports Linux runners (detected: ${OS})"
-          exit 1
-        fi
+        case "$(uname -s)" in
+          Linux) OS="linux" ;;
+          MINGW*|MSYS*|CYGWIN*) OS="windows" ;;
+          *) echo "::error::Unsupported OS: $(uname -s) (supported: Linux, Windows)"; exit 1 ;;
+        esac
 
         case "$(uname -m)" in
           x86_64|amd64) ARCH="x86_64" ;;
           aarch64|arm64) ARCH="aarch64" ;;
-          *)
-            echo "::error::Unsupported architecture: $(uname -m)"
-            exit 1
-            ;;
+          riscv64) ARCH="riscv64" ;;
+          *) echo "::error::Unsupported architecture: $(uname -m)"; exit 1 ;;
         esac
 
         echo "arch=${ARCH}" >> "$GITHUB_OUTPUT"
-        echo "Installing Weft (${WEFT_VERSION}, linux-${ARCH})..."
+        BASE_URL="https://github.com/ken-morel/weft/releases"
         if [ "$WEFT_VERSION" = "latest" ]; then
-          DOWNLOAD_URL="https://github.com/ken-morel/weft/releases/latest/download/weft-linux-${ARCH}.tar.gz"
+          BASE_URL="${BASE_URL}/latest/download"
         else
-          DOWNLOAD_URL="https://github.com/ken-morel/weft/releases/download/${WEFT_VERSION}/weft-linux-${ARCH}.tar.gz"
+          BASE_URL="${BASE_URL}/download/${WEFT_VERSION}"
         fi
-        curl -fsSL "$DOWNLOAD_URL" | sudo tar -xz -C /usr/local/bin
-        sudo chmod +x /usr/local/bin/weft
+
+        echo "Installing Weft (${WEFT_VERSION}, ${OS}-${ARCH})..."
+        if [ "$OS" = "linux" ]; then
+          curl -fsSL "${BASE_URL}/weft-linux-${ARCH}.tar.gz" | sudo tar -xz -C /usr/local/bin
+          sudo chmod +x /usr/local/bin/weft
+        else
+          BIN_DIR="${RUNNER_TEMP}/weft-bin"
+          mkdir -p "$BIN_DIR"
+          curl -fsSL "${BASE_URL}/weft-windows-${ARCH}.zip" -o "${BIN_DIR}/weft.zip"
+          unzip -qo "${BIN_DIR}/weft.zip" -d "$BIN_DIR"
+          rm -f "${BIN_DIR}/weft.zip"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="${BIN_DIR}:${PATH}"
+        fi
         weft version
-        echo "Weft installed successfully to /usr/local/bin/weft"
 
     - name: Configure Weft client
       id: client
@@ -102,78 +119,62 @@ runs:
         mkdir -p "$CONFIG_DIR"
 
         if [ -n "$CLIENT_KEY" ]; then
-          TRIMMED="$(printf '%s' "$CLIENT_KEY" | tr -d '[:space:]')"
-          umask 077
-          if [[ "$TRIMMED" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            if command -v xxd >/dev/null 2>&1; then
-              printf '%s' "$TRIMMED" | xxd -r -p > "$CONFIG_DIR/key"
-            elif command -v python3 >/dev/null 2>&1; then
-              python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$TRIMMED" > "$CONFIG_DIR/key"
-            else
-              printf "$(printf '%s' "$TRIMMED" | sed 's/../\\x&/g')" > "$CONFIG_DIR/key"
-            fi
-          else
-            printf '%s' "$TRIMMED" | base64 -d > "$CONFIG_DIR/key"
-          fi
-          chmod 600 "$CONFIG_DIR/key"
-          KEY_SIZE="$(wc -c < "$CONFIG_DIR/key")"
-          if [ "$KEY_SIZE" -ne 32 ]; then
-            rm -f "$CONFIG_DIR/key"
-            echo "::error::client-key must decode to exactly 32 bytes (got ${KEY_SIZE}). Provide a 64-char hex string or base64-encoded 32-byte key."
+          KEY="$(printf '%s' "$CLIENT_KEY" | tr -d '[:space:]')"
+          if [[ ! "$KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::client-key must be a 64-character hex string (from 'weft key priv')"
             exit 1
           fi
-          echo "Configured client key at ${CONFIG_DIR}/key"
+          umask 077
+          python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$KEY" > "$CONFIG_DIR/key"
+          chmod 600 "$CONFIG_DIR/key"
         fi
 
         if [ -n "$CLIENT_CONFIG" ]; then
           printf '%s\n' "$CLIENT_CONFIG" > "$CONFIG_DIR/client.zon"
-          echo "Configured client config at ${CONFIG_DIR}/client.zon"
         fi
 
-        PUBKEY="$(weft key pub)"
-        echo "public-key=${PUBKEY}" >> "$GITHUB_OUTPUT"
+        echo "public-key=$(weft key pub)" >> "$GITHUB_OUTPUT"
 
     - name: Prepare Weft cache directories
       id: prep-cache
-      if: ${{ inputs.cache-nix == 'true' || (inputs.cache-keep != '' && inputs.cache-keep != 'false') || (inputs.cache-home != '' && inputs.cache-home != 'false') }}
+      if: ${{ inputs.cache-nix == 'true' || inputs.cache-plugins == 'true' || (inputs.cache-keep != '' && inputs.cache-keep != 'false') || (inputs.cache-home != '' && inputs.cache-home != 'false') }}
       shell: bash
       env:
         CACHE_NIX: ${{ inputs.cache-nix }}
+        CACHE_PLUGINS: ${{ inputs.cache-plugins }}
         CACHE_KEEP: ${{ inputs.cache-keep }}
         CACHE_HOME: ${{ inputs.cache-home }}
+        PLUGINS: ${{ inputs.plugins }}
       run: |
         set -euo pipefail
+        [ "$(uname -s)" = "Linux" ] || { echo "::error::Weft caching is only supported on Linux runners"; exit 1; }
 
         RUNNER_UID="$(id -u)"
         RUNNER_GID="$(id -g)"
 
-        resolve_workspaces() {
-          local spec="$1"
-          local flag="$2"
+        prep_ws_cache() {
+          local spec="$1" subdir="$2" out_paths="$3" out_slug="$4"
+          local paths="" slug=""
+          local list
           if [ "$spec" = "true" ]; then
-            if [ ! -f "weft/weft.zon" ]; then
-              echo "::error::${flag}=true requires weft/weft.zon in the working directory. Run actions/checkout first or pass explicit workspace name(s) in ${flag}."
-              exit 1
-            fi
-            local ws
-            ws="$(sed -nE 's/^[[:space:]]*\.workspace[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' weft/weft.zon | head -n1)"
-            if [ -z "$ws" ]; then
-              echo "::error::Could not detect .workspace in weft/weft.zon. Pass explicit workspace name(s) in ${flag}."
-              exit 1
-            fi
-            printf '%s\n' "$ws"
+            list="$(sed -nE 's/^[[:space:]]*\.workspace[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' weft/weft.zon | head -n1)"
+            [ -n "$list" ] || { echo "::error::Could not detect .workspace in weft/weft.zon"; exit 1; }
           else
-            while IFS= read -r token; do
-              token="${token#"${token%%[![:space:]]*}"}"
-              token="${token%"${token##*[![:space:]]}"}"
-              [ -z "$token" ] && continue
-              if [[ ! "$token" =~ ^@?[A-Za-z0-9._-]+$ ]]; then
-                echo "::error::Invalid workspace name in ${flag}: '${token}'"
-                exit 1
-              fi
-              printf '%s\n' "$token"
-            done < <(printf '%s\n' "$spec" | tr ',' '\n')
+            list="$spec"
           fi
+          while IFS= read -r ws; do
+            ws="${ws#"${ws%%[![:space:]]*}"}"
+            ws="${ws%"${ws##*[![:space:]]}"}"
+            [ -z "$ws" ] && continue
+            [[ "$ws" =~ ^@?[A-Za-z0-9._-]+$ ]] || { echo "::error::Invalid workspace name: '${ws}'"; exit 1; }
+            local dir="/var/lib/weft/workspace/${ws}"
+            sudo mkdir -p "${dir}/${subdir}"
+            sudo chown "${RUNNER_UID}:${RUNNER_GID}" "$dir" "${dir}/${subdir}"
+            [ -f "${dir}/uid" ] || printf '%s\n' "$RUNNER_UID" | sudo tee "${dir}/uid" >/dev/null
+            paths+="${dir}/${subdir}"$'\n'
+            slug="${slug:+${slug}-}${ws}"
+          done <<< "$list"
+          { echo "${out_paths}<<EOF"; printf '%s' "$paths"; echo "EOF"; echo "${out_slug}=${slug}"; } >> "$GITHUB_OUTPUT"
         }
 
         if [ "$CACHE_NIX" = "true" ]; then
@@ -181,59 +182,30 @@ runs:
           sudo chown "${RUNNER_UID}:${RUNNER_GID}" /var/lib/weft/nix /var/lib/weft/nix/store
         fi
 
-        if [ -n "$CACHE_KEEP" ] && [ "$CACHE_KEEP" != "false" ]; then
-          KEEP_PATHS=""
-          WS_SLUG=""
-          while IFS= read -r ws; do
-            [ -z "$ws" ] && continue
-            WS_DIR="/var/lib/weft/workspace/${ws}"
-            sudo mkdir -p "${WS_DIR}/keep"
-            sudo chown "${RUNNER_UID}:${RUNNER_GID}" "${WS_DIR}" "${WS_DIR}/keep"
-            if [ ! -f "${WS_DIR}/uid" ]; then
-              printf '%s\n' "$RUNNER_UID" | sudo tee "${WS_DIR}/uid" >/dev/null
-            fi
-            KEEP_PATHS+="${WS_DIR}/keep"$'\n'
-            if [ -n "$WS_SLUG" ]; then
-              WS_SLUG+="-${ws}"
-            else
-              WS_SLUG="${ws}"
-            fi
-          done < <(resolve_workspaces "$CACHE_KEEP" "cache-keep")
-
-          {
-            echo "keep-paths<<EOF_KEEP_PATHS"
-            printf '%s' "$KEEP_PATHS"
-            echo "EOF_KEEP_PATHS"
-          } >> "$GITHUB_OUTPUT"
-          echo "workspaces=${WS_SLUG}" >> "$GITHUB_OUTPUT"
+        if [ "$CACHE_PLUGINS" = "true" ]; then
+          sudo mkdir -p /var/lib/weft/plugin
+          sudo chown "${RUNNER_UID}:${RUNNER_GID}" /var/lib/weft/plugin
+          if [ -n "$PLUGINS" ]; then
+            while IFS= read -r pname; do
+              [ -z "$pname" ] && continue
+              sudo mkdir -p "/var/lib/weft/plugin/${pname}/state"
+              sudo chown "${RUNNER_UID}:${RUNNER_GID}" "/var/lib/weft/plugin/${pname}" "/var/lib/weft/plugin/${pname}/state"
+            done < <(python3 -c '
+        import os, re, yaml
+        data = yaml.safe_load(os.environ.get("PLUGINS", "")) or {}
+        if not isinstance(data, dict):
+            raise SystemExit("::error::plugins input must be a YAML mapping keyed by plugin name")
+        for name in data:
+            if not re.match(r"^[A-Za-z0-9._-]+$", str(name)):
+                raise SystemExit(f"::error::Invalid plugin name: {name!r}")
+            print(name)
+        ')
+          fi
         fi
 
-        if [ -n "$CACHE_HOME" ] && [ "$CACHE_HOME" != "false" ]; then
-          HOME_PATHS=""
-          HOME_SLUG=""
-          while IFS= read -r ws; do
-            [ -z "$ws" ] && continue
-            WS_DIR="/var/lib/weft/workspace/${ws}"
-            sudo mkdir -p "${WS_DIR}/home"
-            sudo chown "${RUNNER_UID}:${RUNNER_GID}" "${WS_DIR}" "${WS_DIR}/home"
-            if [ ! -f "${WS_DIR}/uid" ]; then
-              printf '%s\n' "$RUNNER_UID" | sudo tee "${WS_DIR}/uid" >/dev/null
-            fi
-            HOME_PATHS+="${WS_DIR}/home"$'\n'
-            if [ -n "$HOME_SLUG" ]; then
-              HOME_SLUG+="-${ws}"
-            else
-              HOME_SLUG="${ws}"
-            fi
-          done < <(resolve_workspaces "$CACHE_HOME" "cache-home")
-
-          {
-            echo "home-paths<<EOF_HOME_PATHS"
-            printf '%s' "$HOME_PATHS"
-            echo "EOF_HOME_PATHS"
-          } >> "$GITHUB_OUTPUT"
-          echo "home-workspaces=${HOME_SLUG}" >> "$GITHUB_OUTPUT"
-        fi
+        [ -n "$CACHE_KEEP" ] && [ "$CACHE_KEEP" != "false" ] && prep_ws_cache "$CACHE_KEEP" keep keep-paths workspaces
+        [ -n "$CACHE_HOME" ] && [ "$CACHE_HOME" != "false" ] && prep_ws_cache "$CACHE_HOME" home home-paths home-workspaces
+        true
 
     - name: Cache Weft Nix store
       if: ${{ inputs.cache-nix == 'true' }}
@@ -264,6 +236,57 @@ runs:
           ${{ inputs.cache-key-prefix }}-home-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.home-workspaces }}-${{ github.ref_name }}-
           ${{ inputs.cache-key-prefix }}-home-${{ steps.install.outputs.arch }}-${{ steps.prep-cache.outputs.home-workspaces }}-
 
+    - name: Cache Weft plugin state directories
+      if: ${{ inputs.cache-plugins == 'true' }}
+      uses: actions/cache@v4
+      with:
+        path: /var/lib/weft/plugin/*/state
+        key: ${{ inputs.cache-key-prefix }}-plugins-${{ steps.install.outputs.arch }}-${{ github.ref_name }}-${{ github.sha }}
+        restore-keys: |
+          ${{ inputs.cache-key-prefix }}-plugins-${{ steps.install.outputs.arch }}-${{ github.ref_name }}-
+          ${{ inputs.cache-key-prefix }}-plugins-${{ steps.install.outputs.arch }}-
+
+    - name: Install and configure Weft plugins
+      if: ${{ inputs.plugins != '' }}
+      shell: bash
+      env:
+        PLUGINS: ${{ inputs.plugins }}
+      run: |
+        set -euo pipefail
+        [ "$(uname -s)" = "Linux" ] || { echo "::error::Weft plugins are only supported on Linux runners"; exit 1; }
+        python3 - <<'PY'
+        import os, re, subprocess, sys, yaml
+
+        data = yaml.safe_load(os.environ.get("PLUGINS", "")) or {}
+        if not isinstance(data, dict):
+            sys.exit("::error::plugins input must be a YAML mapping keyed by plugin name")
+
+        for raw_name, entry in data.items():
+            name = str(raw_name)
+            if not re.match(r"^[A-Za-z0-9._-]+$", name):
+                sys.exit(f"::error::Invalid plugin name: {name!r}")
+            entry = {} if entry is None else entry
+            if not isinstance(entry, dict):
+                sys.exit(f"::error::Plugin '{name}' entry must be a mapping (optional 'install' and 'config' keys)")
+
+            if entry.get("install"):
+                subprocess.run(["bash", "-ceu", str(entry["install"])], check=True)
+            elif name.startswith("builtin."):
+                subprocess.run(["sudo", "weft", "plugin", name[len("builtin."):], "install"], check=True)
+            else:
+                sys.exit(f"::error::Non-builtin plugin '{name}' requires an 'install' command")
+
+            if entry.get("config") is not None:
+                cfg_dir = f"/etc/weft/plugin/{name}"
+                cfg_path = f"{cfg_dir}/config.zon"
+                body = str(entry["config"])
+                if not body.endswith("\n"):
+                    body += "\n"
+                subprocess.run(["sudo", "mkdir", "-p", cfg_dir], check=True)
+                subprocess.run(["sudo", "tee", cfg_path], input=body.encode(), stdout=subprocess.DEVNULL, check=True)
+                subprocess.run(["sudo", "chmod", "600", cfg_path], check=True)
+        PY
+
     - name: Install and configure Weft daemon
       if: ${{ inputs.daemon != '' || inputs.daemon-config != '' || inputs.authorized-keys != '' }}
       shell: bash
@@ -274,13 +297,12 @@ runs:
         CLIENT_PUBKEY: ${{ steps.client.outputs.public-key }}
       run: |
         set -euo pipefail
+        [ "$(uname -s)" = "Linux" ] || { echo "::error::Weft daemon is only supported on Linux runners"; exit 1; }
 
         sudo mkdir -p /etc/weft/clients
 
         upsert_client() {
-          local cname="$1"
-          local ckey="$2"
-          local cdaemon="$3"
+          local cname="$1" ckey="$2" cdaemon="$3"
           shift 3
           if sudo weft daemon client path "key=${ckey}" >/dev/null 2>&1; then
             sudo weft daemon client update "key=${ckey}" -daemon "$cdaemon" "$@"
@@ -292,7 +314,7 @@ runs:
         }
 
         if [ -n "$DAEMON_TEMPLATE" ]; then
-          if [ "$DAEMON_TEMPLATE" = "default" ] || [ "$DAEMON_TEMPLATE" = "true" ]; then
+          if [ "$DAEMON_TEMPLATE" = "default" ]; then
             sudo weft daemon install
           else
             sudo weft daemon install "$DAEMON_TEMPLATE"
@@ -302,55 +324,31 @@ runs:
         if [ -n "$DAEMON_CONFIG" ]; then
           printf '%s\n' "$DAEMON_CONFIG" | sudo tee /etc/weft/weft.zon >/dev/null
           sudo chmod 600 /etc/weft/weft.zon
-          echo "Configured daemon config at /etc/weft/weft.zon"
-
           if [ -n "$DAEMON_TEMPLATE" ]; then
-            if [ -d /run/systemd/system ]; then
-              sudo systemctl restart weft.service
-            elif [ -d /run/runit/runsvdir ]; then
-              sudo sv restart weft
-            elif [ -d /run/openrc ]; then
-              sudo rc-service weft restart
-            else
-              sudo weft daemon reload
+            if [ -d /run/systemd/system ]; then sudo systemctl restart weft.service
+            elif [ -d /run/runit/runsvdir ]; then sudo sv restart weft
+            elif [ -d /run/openrc ]; then sudo rc-service weft restart
+            else sudo weft daemon reload
             fi
           fi
         fi
 
         if [ -n "$DAEMON_TEMPLATE" ]; then
-          for _ in $(seq 1 50); do
-            [ -S /run/weft/weft.pipe ] && break
-            sleep 0.1
-          done
+          for _ in $(seq 1 50); do [ -S /run/weft/weft.pipe ] && break; sleep 0.1; done
           upsert_client github-runner "$CLIENT_PUBKEY" sudo
-          echo "Registered runner client key with local daemon"
         fi
 
         if [ -n "$AUTHORIZED_KEYS" ]; then
-          idx=0
           while IFS= read -r line; do
             line="${line%%#*}"
             line="${line#"${line%%[![:space:]]*}"}"
             line="${line%"${line##*[![:space:]]}"}"
             [ -z "$line" ] && continue
             read -r -a parts <<< "$line"
-            if [[ "${parts[0]}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-              idx=$((idx + 1))
-              cname="ci-${idx}"
-              ckey="${parts[0]}"
-              cdaemon="${parts[1]:-sudo}"
-              ws_specs=("${parts[@]:2}")
-            else
-              if [ "${#parts[@]}" -lt 2 ]; then
-                echo "::error::Invalid authorized-keys entry (expected '<64hex>' or '<name> <64hex> [daemon_perms] [pattern=perms ...]'): ${line}"
-                exit 1
-              fi
-              cname="${parts[0]}"
-              ckey="${parts[1]}"
-              cdaemon="${parts[2]:-sudo}"
-              ws_specs=("${parts[@]:3}")
+            if [ "${#parts[@]}" -lt 2 ] || [[ ! "${parts[1]}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              echo "::error::Invalid authorized-keys entry (expected '<name> <64hex> [daemon_perms] [pattern=perms ...]'): ${line}"
+              exit 1
             fi
-            upsert_client "$cname" "$ckey" "$cdaemon" "${ws_specs[@]}"
+            upsert_client "${parts[0]}" "${parts[1]}" "${parts[2]:-sudo}" "${parts[@]:3}"
           done <<< "$AUTHORIZED_KEYS"
-          echo "Configured authorized daemon clients"
         fi
