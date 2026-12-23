@@ -90,7 +90,13 @@ fn ensurePackages(
     try conn.sendObject(buffer, proto.task.spawn.Req, .{
         .plan = .{ .base = spec },
     });
-    _ = try try conn.recvObjectBuf(buffer, proto.R(proto.task.spawn.Res));
+    switch (try conn.recvObjectBuf(buffer, proto.Rm(proto.task.spawn.Res))) {
+        .ok => {},
+        .err => |err| {
+            err.log(log, "Could not spawn task");
+            return error.TaskSpawnFailed;
+        },
+    }
 
     var req_arena: std.heap.ArenaAllocator = .init(gpa);
     defer req_arena.deinit();
@@ -105,8 +111,14 @@ fn ensurePackages(
             .logs_offset = offset,
         });
 
-        const res = try conn.recvObject(req_alloc, proto.R(proto.task.poll.Res));
-        const item = try res orelse break null;
+        const res = try conn.recvObject(req_alloc, proto.Rm(proto.task.poll.Res));
+        const item = switch (res) {
+            .ok => |v| v orelse break null,
+            .err => |err| {
+                err.log(log, "Error during task poll");
+                return error.PollFailed;
+            },
+        };
 
         const more = if (item.logs) |logs| logs: {
             if (logs.data.len > 0)
@@ -131,16 +143,13 @@ fn ensurePackages(
     };
 
     try conn.sendObject(buffer, proto.task.poll.Req, null);
-    if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res| {
-        _ = res catch {};
-    } else |_| {}
+    _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
 
     try view.update(io);
     try term.flush();
 
-    if (final_status) |f|
-        if (f != .done)
-            return error.EnvSetupFailed;
+    if (final_status) |f| if (f != .done)
+        return error.EnvSetupFailed;
 }
 
 fn resolveEnvsLeaky(

@@ -171,6 +171,19 @@ pub fn reload(self: *@This(), io: std.Io, name: []const u8) !void {
     const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
     defer self.gpa.free(payload);
     try zocket.send(io, payload);
+
+    const reply = try zocket.recv(io) orelse return error.PluginReloadError;
+    defer zocket.free(reply);
+    var arena: std.heap.ArenaAllocator = .init(self.gpa);
+    defer arena.deinit();
+    var ptr: []const u8 = reply;
+    switch (try zoto.deserialize(arena.allocator(), &ptr, proto.Rm(proto.plugin.reload.Res), .{})) {
+        .ok => {},
+        .err => |err| {
+            err.log(log, "Plugin reload failed");
+            return error.PluginReloadError;
+        },
+    }
 }
 
 pub fn reloadAll(self: *@This(), io: std.Io) !void {
@@ -181,8 +194,12 @@ pub fn reloadAll(self: *@This(), io: std.Io) !void {
     const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
     defer self.gpa.free(payload);
 
+    var arena: std.heap.ArenaAllocator = .init(self.gpa);
+    defer arena.deinit();
+
     var iter = self.plugins.iterator();
     while (iter.next()) |entry| {
+        defer _ = arena.reset(.retain_capacity);
         log.info("Reloading plugin: {s}", .{entry.key_ptr.*});
         const plugin = entry.value_ptr.*;
         var zocket = plugin.warp.connect(io) catch |err| {
@@ -191,8 +208,24 @@ pub fn reloadAll(self: *@This(), io: std.Io) !void {
         };
         defer zocket.close(io) catch |err|
             log.err("Error closing zocket: {any}", .{err});
-        zocket.send(io, payload) catch |err|
+        zocket.send(io, payload) catch |err| {
             log.err("Error sending reload to plugin '{s}': {any}", .{ entry.key_ptr.*, err });
+            continue;
+        };
+        const reply = (zocket.recv(io) catch |err| {
+            log.err("Error receiving reload reply from plugin '{s}': {any}", .{ entry.key_ptr.*, err });
+            continue;
+        }) orelse continue;
+        defer zocket.free(reply);
+        var ptr: []const u8 = reply;
+        const res = zoto.deserialize(arena.allocator(), &ptr, proto.Rm(proto.plugin.reload.Res), .{}) catch |err| {
+            log.err("Error decoding reload reply from plugin '{s}': {any}", .{ entry.key_ptr.*, err });
+            continue;
+        };
+        switch (res) {
+            .ok => {},
+            .err => |err| err.log(log, entry.key_ptr.*),
+        }
     }
 }
 
@@ -230,9 +263,13 @@ pub fn pluginCallLeaky(
         try zocket.send(io, payload);
     }
     return obj: {
+        const log = std.log.scoped(.plugin_manager);
         const reply = try zocket.recv(io) orelse return error.PluginCallError;
         defer zocket.free(reply);
         var ptr: []const u8 = try ara.dupe(u8, reply);
-        break :obj try zoto.deserialize(ara, &ptr, proto.Rm(proto.plugin.call.Res), .{});
+        const res = try zoto.deserialize(ara, &ptr, proto.Rm(proto.plugin.call.Res), .{});
+        if (res == .err)
+            res.err.log(log, call);
+        break :obj res;
     };
 }

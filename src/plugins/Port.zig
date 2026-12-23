@@ -377,8 +377,8 @@ pub fn call(
     ctx: *plugin.Context,
     req: proto.plugin.call.Req,
 ) !proto.Rm(proto.plugin.call.Res) {
-    self.config_lock.lockShared(self.io) catch
-        return error.PluginError;
+    self.config_lock.lockShared(self.io) catch |err|
+        return .{ .err = .take(@errorName(err), "failed to acquire config lock") };
     defer self.config_lock.unlockShared(self.io);
     const config = self.config;
     const is_cross_ws = if (std.mem.lastIndexOfScalar(u8, req.spec, '.')) |dot|
@@ -394,13 +394,13 @@ pub fn call(
             .exclusive,
     ) catch |err| {
         log.err("failed to acquire state lock: {any}", .{err});
-        return error.PluginError;
+        return .{ .err = .take(@errorName(err), "failed to acquire port state lock") };
     };
     defer lock_file.close(self.io);
 
     var state = State.loadLeaky(ctx.ara, self.io) catch |err| {
         log.err("failed to load state: {any}", .{err});
-        return error.PluginError;
+        return .{ .err = .take(@errorName(err), "failed to load port state") };
     };
 
     const reaped = if (is_cross_ws)
@@ -408,18 +408,19 @@ pub fn call(
     else
         state.reap(self.gpa, self.io, config.grace_period_s);
 
-    const result = try self.resolveCallLeaky(ctx.ara, self.io, config, &state, req);
+    const result = switch (try self.resolveCallLeaky(ctx.ara, self.io, config, &state, req)) {
+        .ok => |v| v,
+        .err => |err| return .{ .err = err },
+    };
     if (!is_cross_ws and (result.changed or reaped))
         state.save(self.gpa, self.io) catch |err| {
             log.err("failed to save state: {any}", .{err});
-            return error.PluginError;
+            return .{ .err = .take(@errorName(err), "failed to save port state") };
         };
 
     var vars: zoton.Map([]const u8) = .empty;
-    const port_str = ctx.ara.print("{d}", .{result.port}) catch
-        return error.PluginError;
-    vars.set(ctx.ara, "port", port_str) catch
-        return error.PluginError;
+    const port_str = try ctx.ara.print("{d}", .{result.port});
+    try vars.set(ctx.ara, "port", port_str);
     return .{ .ok = .{
         .namespace = .{ .vars = vars },
     } };
@@ -432,7 +433,7 @@ fn resolveCallLeaky(
     config: Config,
     state: *State,
     req: proto.plugin.call.Req,
-) !struct { port: u16, changed: bool } {
+) !proto.Rm(struct { port: u16, changed: bool }) {
     const host = req.namespace.vars.get("host") orelse config.default_host;
     const target_host = req.namespace.vars.get("target_host") orelse config.default_host;
     const spec = req.spec;
@@ -440,9 +441,9 @@ fn resolveCallLeaky(
     if (spec.len == 0) {
         const port = state.allocPortLeaky(ara, io, req.task, host, config) catch |err| {
             log.err("alloc failed for {f}: {any}", .{ req.task, err });
-            return error.PluginError;
+            return .{ .err = .take(@errorName(err), try ara.print("failed to allocate port on {s}", .{host})) };
         };
-        return .{ .port = port, .changed = true };
+        return .{ .ok = .{ .port = port, .changed = true } };
     }
 
     const parsed: struct { port: u16, changed: bool, is_proxy: bool } = if (std.mem.lastIndexOfScalar(u8, spec, '.')) |dot| dot: {
@@ -454,19 +455,19 @@ fn resolveCallLeaky(
             else
                 tail;
             if (!domain.isValidName(bind_name, false))
-                return error.PluginInvalidArgument;
+                return .{ .err = .take("InvalidArgument", try ara.print("invalid exposed port name '{s}'", .{bind_name})) };
             const res = state.bindPortLeaky(ara, io, req.task.workspace, bind_name, true, host, config) catch |err| {
                 log.err("bind '.{s}' failed for {f}: {any}", .{ bind_name, req.task, err });
-                return error.PluginError;
+                return .{ .err = .take(@errorName(err), try ara.print("failed to bind exposed port '.{s}' on {s}", .{ bind_name, host })) };
             };
             break :dot .{ .port = res.port, .changed = res.changed, .is_proxy = is_proxy };
         } else {
             const target_ws = spec[0..dot];
             if (!domain.isValidName(target_ws, true) or !domain.isValidName(tail, false))
-                return error.PluginInvalidArgument;
+                return .{ .err = .take("InvalidArgument", try ara.print("invalid port reference '{s}'", .{spec})) };
             const port = state.getExposedBinding(target_ws, tail) orelse {
                 log.debug("exposed port {s}.{s} not found", .{ target_ws, tail });
-                return error.PluginInvalidArgument;
+                return .{ .err = .take("NotFound", try ara.print("exposed port '{s}.{s}' not found", .{ target_ws, tail })) };
             };
             break :dot .{ .port = port, .changed = false, .is_proxy = false };
         }
@@ -478,26 +479,26 @@ fn resolveCallLeaky(
             spec;
         if (std.fmt.parseInt(u16, raw, 10)) |fixed_port| {
             if (fixed_port == 0 or !is_proxy)
-                return error.PluginInvalidArgument;
+                return .{ .err = .take("InvalidArgument", try ara.print("invalid port spec '{s}' (fixed ports require '@' prefix and must be non-zero)", .{spec})) };
             break :local .{ .port = fixed_port, .changed = false, .is_proxy = true };
         } else |_| {}
         if (!domain.isValidName(raw, false))
-            return error.PluginInvalidArgument;
+            return .{ .err = .take("InvalidArgument", try ara.print("invalid port name '{s}'", .{raw})) };
         const res = state.bindPortLeaky(ara, io, req.task.workspace, raw, false, host, config) catch |err| {
             log.err("bind '{s}' failed for {f}: {any}", .{ raw, req.task, err });
-            return error.PluginError;
+            return .{ .err = .take(@errorName(err), try ara.print("failed to bind port '{s}' on {s}", .{ raw, host })) };
         };
         break :local .{ .port = res.port, .changed = res.changed, .is_proxy = is_proxy };
     };
 
     if (!parsed.is_proxy)
-        return .{ .port = parsed.port, .changed = parsed.changed };
+        return .{ .ok = .{ .port = parsed.port, .changed = parsed.changed } };
 
     const backend_port = self.setupProxyLeaky(ara, io, config, state, req.task, host, target_host, parsed.port) catch |err| {
         log.err("proxy {s}:{d} failed for {f}: {any}", .{ host, parsed.port, req.task, err });
-        return error.PluginError;
+        return .{ .err = .take(@errorName(err), try ara.print("failed to setup proxy on {s}:{d}", .{ host, parsed.port })) };
     };
-    return .{ .port = backend_port, .changed = true };
+    return .{ .ok = .{ .port = backend_port, .changed = true } };
 }
 
 fn sameOwner(a: Task.Id, b: Task.Id) bool {

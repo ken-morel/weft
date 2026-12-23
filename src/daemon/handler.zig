@@ -21,15 +21,20 @@ inline fn reply(
     comptime name: []const u8,
     result: anytype,
 ) !void {
-    const res = result catch |err| err: {
+    const T = @typeInfo(@TypeOf(result)).error_union.payload;
+    const res: T = if (result) |v| ok: {
+        if (v == .err)
+            v.err.log(log, name ++ " failed");
+        break :ok v;
+    } else |err| err: {
         log.err(name ++ " failed: {any}", .{err});
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace)
         else
             log.warn("Stack trace not available", .{});
-        break :err err;
+        break :err .{ .err = .take(@errorName(err), null) };
     };
-    try conn.sendObject(response_buf, @TypeOf(res), res);
+    try conn.sendObject(response_buf, T, res);
 }
 
 pub fn handle(daemon: *Daemon, client_permits: *std.Io.Semaphore, worker_permits: *std.Io.Semaphore, stream: std.Io.net.Stream) !void {
@@ -109,8 +114,13 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
     defer conn.deinit();
 
     var response_buf: [4 << 10]u8 = undefined;
+    var resp_arena: std.heap.ArenaAllocator = .init(daemon.gpa);
+    defer resp_arena.deinit();
 
     while (true) {
+        defer _ = resp_arena.reset(.retain_capacity);
+        const resp_ara = resp_arena.allocator();
+
         var req_buffer: [1 << 5]u8 = undefined;
         const request = conn.recvObjectBuf(&req_buffer, proto.Request) catch |err| {
             if (err == error.EndOfStream or err == error.Closed)
@@ -126,14 +136,14 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
             log.debug("request: {any}", .{request});
 
         switch (request) {
-            .artifact_push => try reply(&conn, &response_buf, "artifact_push", handlers.artifact.push(daemon, client_key, &conn)),
-            .task_spawn => try reply(&conn, &response_buf, "task_spawn", handlers.task.spawn(daemon, client_key, &conn)),
-            .artifact_pull => try reply(&conn, &response_buf, "artifact_pull", handlers.artifact.pull(daemon, client_key, &conn)),
+            .artifact_push => try reply(&conn, &response_buf, "artifact_push", handlers.artifact.push(daemon, resp_ara, client_key, &conn)),
+            .task_spawn => try reply(&conn, &response_buf, "task_spawn", handlers.task.spawn(daemon, resp_ara, client_key, &conn)),
+            .artifact_pull => try reply(&conn, &response_buf, "artifact_pull", handlers.artifact.pull(daemon, resp_ara, client_key, &conn)),
             .task_poll => try reply(&conn, &response_buf, "task_poll", handlers.task.poll(daemon, client_key, &conn, &response_buf)),
-            .artifact_has => try reply(&conn, &response_buf, "artifact_has", handlers.artifact.has(daemon, client_key, &conn)),
-            .cache_push => try reply(&conn, &response_buf, "cache_push", handlers.cache.push(daemon, client_key, &conn)),
-            .cache_pull => try reply(&conn, &response_buf, "cache_pull", handlers.cache.pull(daemon, client_key, &conn)),
-            .cache_has => try reply(&conn, &response_buf, "cache_has", handlers.cache.has(daemon, client_key, &conn)),
+            .artifact_has => try reply(&conn, &response_buf, "artifact_has", handlers.artifact.has(daemon, resp_ara, client_key, &conn)),
+            .cache_push => try reply(&conn, &response_buf, "cache_push", handlers.cache.push(daemon, resp_ara, client_key, &conn)),
+            .cache_pull => try reply(&conn, &response_buf, "cache_pull", handlers.cache.pull(daemon, resp_ara, client_key, &conn)),
+            .cache_has => try reply(&conn, &response_buf, "cache_has", handlers.cache.has(daemon, resp_ara, client_key, &conn)),
             .system_stats => {
                 const req = try conn.recvObjectBuf(&response_buf, proto.system.stats.Req);
                 const can_monitor = can: {
@@ -148,7 +158,7 @@ fn handleZocket(daemon: *Daemon, client_key: Crypt.Key, zocket: Warp.Zocket) !vo
                 try daemon.stats_server.serveListener(&daemon.clients, &conn, client_key, req.from);
                 return;
             },
-            .task_kill => try reply(&conn, &response_buf, "task_kill", handlers.task.kill(daemon, client_key, &conn)),
+            .task_kill => try reply(&conn, &response_buf, "task_kill", handlers.task.kill(daemon, resp_ara, client_key, &conn)),
             _ => {
                 const hash = request.hash();
                 const req = request.req();

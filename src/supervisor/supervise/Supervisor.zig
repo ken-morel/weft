@@ -261,28 +261,28 @@ fn handleSocket(self: *@This(), io: std.Io) void {
     var slice: []const u8 = reader.interface.buffered();
 
     const req = zoto.deserialize(null, &slice, proto.supervised.Req, .{ .header = true }) catch return;
-    const res: proto.R(proto.supervised.Res) = self.handleRequest(req);
+    const res: proto.Rm(proto.supervised.Res) = self.handleRequest(req);
 
     var wbuf: [128]u8 = undefined;
     var writer = conn.writer(io, &wbuf);
-    zoto.serialize(&writer.interface, proto.R(proto.supervised.Res), res, .{ .header = true }) catch {};
+    zoto.serialize(&writer.interface, proto.Rm(proto.supervised.Res), res, .{ .header = true }) catch {};
     writer.interface.flush() catch {};
 }
 
-fn handleRequest(self: *@This(), req: proto.supervised.Req) proto.R(proto.supervised.Res) {
+fn handleRequest(self: *@This(), req: proto.supervised.Req) proto.Rm(proto.supervised.Res) {
     return switch (req) {
         .ready => if (self.spec.service != null) ready: {
             if (!self.serving)
                 self.enter_serving = true;
-            break :ready .ok;
-        } else error.NotAService,
+            break :ready .{ .ok = .{} };
+        } else .{ .err = .take("NotAService", "task is not configured as a service") },
         .kill => kill: {
             self.pending_action = .kill;
-            break :kill .ok;
+            break :kill .{ .ok = .{} };
         },
         .freeze => freeze: {
             self.pending_action = .freeze;
-            break :freeze .ok;
+            break :freeze .{ .ok = .{} };
         },
     };
 }

@@ -36,35 +36,41 @@ pub const types = [_]type{
     proto.Request,
     proto.DaemonMsg,
 
+    proto.ErrorMessage,
+
     proto.artifact.push.Req,
     proto.artifact.push.Res,
-    proto.R(proto.artifact.push.Res),
+    proto.Rm(proto.artifact.push.Res),
 
     proto.artifact.pull.Req,
     proto.artifact.pull.Res,
-    proto.R(proto.artifact.pull.Res),
+    proto.Rm(proto.artifact.pull.Res),
 
     proto.artifact.has.Req,
     proto.artifact.has.Res,
-    proto.R(proto.artifact.has.Res),
+    proto.Rm(proto.artifact.has.Res),
 
     proto.task.spawn.Req,
     proto.task.spawn.Res,
-    proto.R(proto.task.spawn.Res),
+    proto.Rm(proto.task.spawn.Res),
 
     proto.task.poll.Req,
     proto.task.poll.Res,
-    proto.R(proto.task.poll.Res),
+    proto.Rm(proto.task.poll.Res),
 
     proto.task.kill.Req,
     proto.task.kill.Res,
-    proto.R(proto.task.kill.Res),
+    proto.Rm(proto.task.kill.Res),
 
     proto.system.stats.Req,
 
     proto.plugin.DaemonRequest,
     proto.plugin.call.Req,
     proto.plugin.call.Res,
+    proto.Rm(proto.plugin.call.Res),
+    proto.plugin.reload.Req,
+    proto.plugin.reload.Res,
+    proto.Rm(proto.plugin.reload.Res),
 
     proto.Pack,
 };

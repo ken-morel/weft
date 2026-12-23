@@ -30,6 +30,9 @@ pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: pro
     const res = try zoto.deserialize(null, &slice, proto.Rm(proto.supervised.Res), .{ .header = true });
     switch (res) {
         .ok => {},
-        .err => |err| log.err("{s}: {s}", .{ err.name, err.desc orelse "..." }),
+        .err => |err| {
+            err.log(log, "Supervisor rejected request");
+            return error.SupervisorError;
+        },
     }
 }

@@ -136,11 +136,11 @@ pub fn Plugin(comptime T: type) type {
             var warp: Warp = try .init(gpa, io, reader, writer, manifest.ports, manifest.queue_size);
             errdefer warp.deinit(io);
 
-            var daemon_config: proto.plugin.Config = undefined;
-            try reader.readSliceAll(@ptrCast(&daemon_config));
-
             try writer.writeAll(@ptrCast(&@backingInt(manifest)));
             try writer.flush();
+
+            var daemon_config: proto.plugin.Config = undefined;
+            try reader.readSliceAll(@ptrCast(&daemon_config));
 
             return .{
                 .io = io,

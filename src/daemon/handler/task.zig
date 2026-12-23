@@ -121,7 +121,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
     return .{ .ok = null };
 }
 
-pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.kill.Res) {
+pub fn kill(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.kill.Res) {
     const log = std.log.scoped(.handle_task_kill);
     var arena: std.heap.ArenaAllocator = .init(daemon.gpa);
     defer arena.deinit();
@@ -129,14 +129,14 @@ pub fn kill(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm
 
     const req = try conn.recvObject(alloc, proto.task.kill.Req);
     if (!domain.isValidName(req.workspace, true) or !domain.isValidName(req.pipeline, false))
-        return error.InvalidName;
+        return .{ .err = .take("InvalidName", "invalid workspace or pipeline name") };
     const can_kill, const name = can: {
         const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse break :can .{ false, null };
         defer daemon.clients.release(daemon.io);
         break :can .{ client.workspace(req.workspace).has(.task_kill), try alloc.dupe(u8, client.name) };
     };
     if (!can_kill)
-        return .{ .err = try .from(daemon.gpa, "Unauthorized", try alloc.print("Client {s} is not authorized to perform .task_kill", .{name orelse "nobody"})) };
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' is not authorized to perform .task_kill in '{s}'", .{ name orelse "nobody", req.workspace })) };
     const task: Task = .{ .id = .{
         .deployment = req.deployment,
         .pipeline = req.pipeline,
@@ -296,7 +296,7 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
         try pruneArtifact(gpa, alloc, io, cwd, spec.id.workspace, input, spec.id.deployment, keep_artifacts, active_deps);
 }
 
-pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.spawn.Res) {
+pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key, conn: *Connection) !proto.Rm(proto.task.spawn.Res) {
     const log = std.log.scoped(.handle_task_spawn);
     const gpa = daemon.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -305,48 +305,51 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.R
 
     const plan = (try conn.recvObject(alloc, proto.task.spawn.Req)).plan;
 
-    Workspace.validateWorkspaceName(plan.base.id.workspace) catch return error.InvalidName;
+    Workspace.validateWorkspaceName(plan.base.id.workspace) catch
+        return .{ .err = .take("InvalidName", try resp_ara.print("invalid workspace name '{s}'", .{plan.base.id.workspace})) };
     const auth = auth: {
-        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse return error.Unauthorized;
+        const client = (try daemon.clients.lock(daemon.io, .{ .key = client_key }, true)) orelse
+            return .{ .err = .take("Unauthorized", "client key not recognized") };
         defer daemon.clients.release(daemon.io);
         break :auth .{
+            .name = try alloc.dupe(u8, client.name),
             .perms = client.workspace(plan.base.id.workspace),
             .host_mount = client.daemon.has(.host_mount),
         };
     };
     if (!auth.perms.has(.task_spawn))
-        return error.Unauthorized;
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .task_spawn permission in workspace '{s}'", .{ auth.name, plan.base.id.workspace })) };
     if (!try (Workspace{ .name = plan.base.id.workspace }).exists(gpa, daemon.io) and !auth.perms.has(.create))
-        return error.Unauthorized;
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .create permission for workspace '{s}'", .{ auth.name, plan.base.id.workspace })) };
     if (plan.base.sibling.then == .kill and !auth.perms.has(.task_kill))
-        return error.Unauthorized;
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .task_kill permission in workspace '{s}'", .{ auth.name, plan.base.id.workspace })) };
     if (plan.base.restartable and !auth.perms.has(.task_restart))
-        return error.Unauthorized;
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .task_restart permission in workspace '{s}'", .{ auth.name, plan.base.id.workspace })) };
     if (!domain.isValidName(plan.base.id.pipeline, false))
-        return error.InvalidName;
+        return .{ .err = .take("InvalidName", try resp_ara.print("invalid pipeline name '{s}'", .{plan.base.id.pipeline})) };
     for (plan.base.inputs) |inp|
         if (!domain.isValidName(inp, true))
-            return error.InvalidName;
+            return .{ .err = .take("InvalidName", try resp_ara.print("invalid input name '{s}'", .{inp})) };
     for (plan.base.outputs) |out|
         if (!domain.isValidName(out, false))
-            return error.InvalidName;
+            return .{ .err = .take("InvalidName", try resp_ara.print("invalid output name '{s}'", .{out})) };
     for (plan.base.keep) |k| {
         if (!domain.isValidName(k.@"0", false))
-            return error.InvalidName;
+            return .{ .err = .take("InvalidName", try resp_ara.print("invalid keep name '{s}'", .{k.@"0"})) };
         if (!domain.isSafeRelPath(k.@"1"))
-            return error.InvalidPath;
+            return .{ .err = .take("InvalidPath", try resp_ara.print("unsafe keep path '{s}'", .{k.@"1"})) };
     }
     for (plan.base.tune.io.mount) |m| {
         if (!domain.isSafeRelPath(m.@"0"))
-            return error.InvalidPath;
+            return .{ .err = .take("InvalidPath", try resp_ara.print("unsafe mount target '{s}'", .{m.@"0"})) };
         if (m.@"1" != .tmpfs) {
             if (std.fs.path.isAbsolute(m.@"2")) {
                 if (!domain.isSafeAbsPath(m.@"2"))
-                    return error.InvalidPath;
+                    return .{ .err = .take("InvalidPath", try resp_ara.print("unsafe host mount source '{s}'", .{m.@"2"})) };
                 if (!auth.host_mount)
-                    return error.Unauthorized;
+                    return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .host_mount permission", .{auth.name})) };
             } else if (!domain.isSafeRelPath(m.@"2"))
-                return error.InvalidPath;
+                return .{ .err = .take("InvalidPath", try resp_ara.print("unsafe mount source '{s}'", .{m.@"2"})) };
         }
     }
 
@@ -357,10 +360,11 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.R
         var scope: Scope = .empty;
         for (plan.calls) |call| {
             const in_ns = try scope.applyLinksLeaky(alloc, call.literal, .{ .vars = call.vars });
-            const resp = try daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns);
+            const resp = daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns) catch |err|
+                return .{ .err = .take(@errorName(err), try resp_ara.print("plugin call '{s}' failed", .{call.call})) };
             switch (resp) {
                 .ok => |res| try scope.put(alloc, call.bind, res.namespace),
-                .err => |err| return .{ .err = err },
+                .err => |err| return .{ .err = try err.dupe(resp_ara) },
             }
         }
 
@@ -375,7 +379,7 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.R
     try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
     if (try task.isActive(gpa, daemon.io))
-        return error.TaskAlreadyRunning;
+        return .{ .err = .take("TaskAlreadyRunning", try resp_ara.print("task '{f}' is already running", .{task.id})) };
 
     try applyRetention(gpa, daemon.io, spec, daemon.config.retention);
 
@@ -392,5 +396,5 @@ pub fn spawn(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection) !proto.R
     return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|
         .{ .ok = .{} }
     else
-        .{ .err = .take("SpawnTimedout", "Spawned task supervisor but could timed out waiting to get task status") };
+        .{ .err = .take("SpawnTimedout", "spawned task supervisor but timed out waiting for task status") };
 }

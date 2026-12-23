@@ -236,9 +236,14 @@ fn reconcileOnResume(
 
         var idx: usize = 0;
         while (idx < reqs.items.len) : (idx += 1) {
-            const res = try conn.recvObject(alloc, proto.R(proto.task.poll.Res));
-            const item = try res;
-            const poll_res = item orelse break;
+            const res = try conn.recvObject(alloc, proto.Rm(proto.task.poll.Res));
+            const poll_res = switch (res) {
+                .ok => |v| v orelse break,
+                .err => |err| {
+                    err.log(log, "Task poll failed while reconciling");
+                    return error.PollFailed;
+                },
+            };
 
             const step = for (steps.items) |s| {
                 if (std.mem.eql(u8, s.pipeline, poll_res.task.pipeline))
@@ -275,9 +280,7 @@ fn reconcileOnResume(
         }
 
         try conn.sendObject(log_buffer, proto.task.poll.Req, null);
-        if (conn.recvObjectBuf(log_buffer, proto.R(proto.task.poll.Res))) |r| {
-            _ = r catch {};
-        } else |_| {}
+        _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch {};
     }
 }
 
@@ -357,9 +360,14 @@ fn pollBatch(
 
         var count: usize = 0;
         while (count < pending.items.len) : (count += 1) {
-            const res = try conn.recvObject(alloc, proto.R(proto.task.poll.Res));
-            const item = try res;
-            const poll_res = item orelse break;
+            const res = try conn.recvObject(alloc, proto.Rm(proto.task.poll.Res));
+            const poll_res = switch (res) {
+                .ok => |v| v orelse break,
+                .err => |err| {
+                    err.log(std.log.scoped(.runner_poll), "Task poll failed");
+                    return error.PollFailed;
+                },
+            };
 
             const pipeline_name = poll_res.task.pipeline;
             var next_offset: ?u64 = null;
@@ -411,9 +419,7 @@ fn pollBatch(
     }
 
     try conn.sendObject(log_buffer, proto.task.poll.Req, null);
-    if (conn.recvObjectBuf(log_buffer, proto.R(proto.task.poll.Res))) |res| {
-        _ = res catch {};
-    } else |_| {}
+    _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch {};
 }
 
 fn failStep(
@@ -875,21 +881,27 @@ pub fn spawnStep(
 
         const res = conn.recvObjectBuf(
             buffer,
-            proto.R(proto.task.spawn.Res),
+            proto.Rm(proto.task.spawn.Res),
         ) catch |err| {
             failStep(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
             return;
         };
 
-        if (res) |_| {
-            log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
-            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
-        } else |err| if (err == error.TaskAlreadyRunning) {
-            log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
-            try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
-        } else {
-            failStep(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
-            return;
+        switch (res) {
+            .ok => {
+                log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
+                try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
+            },
+            .err => |err| if (std.mem.eql(u8, err.name, "TaskAlreadyRunning")) {
+                log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
+                try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
+            } else {
+                var err_buf: [512]u8 = undefined;
+                const msg = std.fmt.bufPrint(&err_buf, "{f}", .{err}) catch err.name;
+                err.log(log, "Failed to spawn task");
+                failStep(gpa, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError);
+                return;
+            },
         }
         break :spawn_task;
     }

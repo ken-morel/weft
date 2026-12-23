@@ -52,6 +52,7 @@ pub fn deinit(self: *@This(), io: std.Io) void {
 }
 
 pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: []const u8) !bool {
+    const log = std.log.scoped(.artifact_has);
     var conn = try self.clients.connect(io, remote.address);
     defer conn.deinit();
 
@@ -67,8 +68,15 @@ pub fn hasArtifact(self: *@This(), io: std.Io, remote: *const Remote, artifact: 
     try conn.sendObject(buffer, proto.Request, .artifact_has);
     try conn.sendObject(buffer, proto.artifact.has.Req, .{ .id = task_id });
 
-    const reply = try try conn.recvObject(self.gpa, proto.R(proto.artifact.has.Res));
-    return reply.has;
+    var arena: std.heap.ArenaAllocator = .init(self.gpa);
+    defer arena.deinit();
+    return switch (try conn.recvObject(arena.allocator(), proto.Rm(proto.artifact.has.Res))) {
+        .ok => |reply| reply.has,
+        .err => |err| {
+            err.log(log, "artifact_has failed");
+            return error.RemoteError;
+        },
+    };
 }
 
 fn getMutex(self: *@This(), io: std.Io, map: *std.StringHashMapUnmanaged(*std.Io.Mutex), key_str: []const u8) !*std.Io.Mutex {

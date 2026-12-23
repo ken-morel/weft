@@ -32,6 +32,18 @@ pub const ErrorMessage = struct {
             gpa.free(d);
         self.* = undefined;
     }
+    pub fn log(self: @This(), l: anytype, msg: ?[]const u8) void {
+        if (self.desc) |d|
+            l.err("{s}: {s}: {s}", .{ msg orelse "Error", self.name, d })
+        else
+            l.err("{s}: {s}", .{ msg orelse "Error", self.name });
+    }
+    pub fn format(self: @This(), writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.desc) |d|
+            try writer.print("{s}: {s}", .{ self.name, d })
+        else
+            try writer.writeAll(self.name);
+    }
 };
 pub fn Rm(comptime T: type) type {
     return union(enum) {

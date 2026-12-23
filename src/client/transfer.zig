@@ -44,7 +44,13 @@ pub fn pullDir(
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.artifact.pull.Res));
+    switch (try conn.recvObjectBuf(conn_buffer, proto.Rm(proto.artifact.pull.Res))) {
+        .ok => {},
+        .err => |err| {
+            err.log(std.log.scoped(.artifact_pull), "artifact pull failed");
+            return error.TransferFailed;
+        },
+    }
     try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
@@ -80,7 +86,13 @@ pub fn pushDir(
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.artifact.push.Res));
+    switch (try conn.recvObjectBuf(conn_buffer, proto.Rm(proto.artifact.push.Res))) {
+        .ok => {},
+        .err => |err| {
+            err.log(std.log.scoped(.artifact_push), "artifact push failed");
+            return error.TransferFailed;
+        },
+    }
     try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
@@ -130,7 +142,13 @@ pub fn pullCache(
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.cache.pull.Res));
+    switch (try conn.recvObjectBuf(conn_buffer, proto.Rm(proto.cache.pull.Res))) {
+        .ok => {},
+        .err => |err| {
+            err.log(std.log.scoped(.cache_pull), "cache pull failed");
+            return error.TransferFailed;
+        },
+    }
     try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 
@@ -164,7 +182,13 @@ pub fn pushCache(
     if (status.err) |err|
         return err;
 
-    _ = try try conn.recvObjectBuf(conn_buffer, proto.R(proto.cache.push.Res));
+    switch (try conn.recvObjectBuf(conn_buffer, proto.Rm(proto.cache.push.Res))) {
+        .ok => {},
+        .err => |err| {
+            err.log(std.log.scoped(.cache_push), "cache push failed");
+            return error.TransferFailed;
+        },
+    }
     try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
 }
 

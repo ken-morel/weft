@@ -292,9 +292,7 @@ pub fn monitor(
     try conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
         conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
-        if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
-            _ = res catch {}
-        else |_| {}
+        _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
     }
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
@@ -315,9 +313,14 @@ pub fn monitor(
             .include_limits = samples_count == 0,
         });
 
-        const res = try conn.recvObject(frame_arena.allocator(), proto.R(proto.task.poll.Res));
-        const maybe_item = try res;
-        const item = maybe_item orelse return;
+        const res = try conn.recvObject(frame_arena.allocator(), proto.Rm(proto.task.poll.Res));
+        const item = switch (res) {
+            .ok => |v| v orelse return,
+            .err => |err| {
+                err.log(log, "Task poll failed");
+                return error.PollFailed;
+            },
+        };
 
         if (item.limits) |lim|
             cached_limits = lim;
@@ -513,11 +516,17 @@ pub fn kill(
         .pipeline = target.task_id.pipeline,
     });
 
-    const res = conn.recvObject(alloc, proto.R(proto.task.kill.Res)) catch |err| {
+    const res = conn.recvObject(alloc, proto.Rm(proto.task.kill.Res)) catch |err| {
         log.err("remote failed to kill task: {any}", .{err});
         return err;
     };
-    _ = try res;
+    switch (res) {
+        .ok => {},
+        .err => |err| {
+            err.log(log, "Failed to kill task");
+            return error.TaskKillFailed;
+        },
+    }
 }
 
 pub fn logs(
@@ -563,9 +572,7 @@ pub fn logs(
     try conn.sendObject(buffer, proto.Request, .task_poll);
     defer {
         conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
-        if (conn.recvObjectBuf(buffer, proto.R(proto.task.poll.Res))) |res|
-            _ = res catch {}
-        else |_| {}
+        _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
     }
 
     var header_printed = false;
@@ -578,17 +585,18 @@ pub fn logs(
             .logs_offset = offset,
         });
 
-        const res = conn.recvObject(req_alloc, proto.R(proto.task.poll.Res)) catch |e| {
+        const res = conn.recvObject(req_alloc, proto.Rm(proto.task.poll.Res)) catch |e| {
             log.err("failed to receive poll reply: {any}", .{e});
             return e;
         };
 
-        const data = res catch |e| {
-            log.err("poll error from remote: {any}", .{e});
-            return e;
+        const item = switch (res) {
+            .ok => |v| v orelse break,
+            .err => |err| {
+                err.log(log, "Poll error from remote");
+                return error.PollFailed;
+            },
         };
-
-        const item = data orelse break;
         status = item.status;
 
         if (status) |s| if (s == .not_found) {
