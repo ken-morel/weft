@@ -1,24 +1,23 @@
 const std = @import("std");
-const plugin = @import("../plugin.zig");
-const zoto = @import("zoto");
-const zoton = @import("zoton");
 const domain = @import("../domain/domain.zig");
-const proto = @import("../domain/proto.zig");
-
 const paths = @import("../domain/paths.zig");
-const log = std.log.scoped(.plugin_secrets);
-
+const proto = @import("../domain/proto.zig");
 const Scope = @import("../domain/Scope.zig");
+const Task = @import("../domain/Task.zig");
+const plugin = @import("../plugin.zig");
+
+const log = std.log.scoped(.plugin_secrets);
 
 pub const name = "builtin.secrets";
 
 pub const max_secret_size = 32 << 10;
 
 pub const Argz = union(enum) {
-    pub const doc = "Workspace-scoped port allocation, discovery, and zero-downtime TCP proxying";
+    pub const doc = "Workspace-scoped secret storage and injection";
     pub const doc_run = "Run the plugin process over stdin/stdout (invoked by the daemon)";
     pub const doc_install = "Install the plugin launcher under /var/lib/weft/plugin/ (requires root)";
-    pub const doc_set = "Save a secret into the workspace";
+    pub const doc_get = "Read a secret from a workspace";
+    pub const doc_set = "Save a secret into a workspace (reads stdin if -value is omitted)";
     pub const doc_list = "List workspaces and secrets";
 
     run: struct {
@@ -27,11 +26,19 @@ pub const Argz = union(enum) {
     install: struct {
         pub const doc = doc_install;
     },
-    set: struct {
-        pub const doc = doc_set;
+    get: struct {
+        pub const doc = doc_get;
 
         workspace: []const u8,
         name: []const u8,
+    },
+    set: struct {
+        pub const doc = doc_set;
+        pub const doc_value = "Secret value (reads from stdin if omitted)";
+
+        workspace: []const u8,
+        name: []const u8,
+        value: ?[]const u8 = null,
     },
     list: struct {
         pub const doc = doc_list;
@@ -52,23 +59,26 @@ pub const SecretStore = struct {
     path: []const u8,
 
     pub const Iterator = struct {
+        dir: std.Io.Dir,
         inner: std.Io.Dir.Iterator,
 
         pub fn iterate(io: std.Io, path: []const u8) !@This() {
             const dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
-            defer dir.close(io);
-
             return .{
+                .dir = dir,
                 .inner = dir.iterate(),
             };
         }
-        pub fn next(self: *@This(), io: std.Io) ![]const u8 {
+
+        pub fn next(self: *@This(), io: std.Io) !?[]const u8 {
             return if (try self.inner.next(io)) |e|
                 e.name
             else
                 null;
         }
-        pub fn deinit(self: *@This()) void {
+
+        pub fn deinit(self: *@This(), io: std.Io) void {
+            self.dir.close(io);
             self.* = undefined;
         }
     };
@@ -78,23 +88,28 @@ pub const SecretStore = struct {
             .path = try gpa.dupe(u8, path),
         };
     }
+
     pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
         gpa.free(self.path);
         self.* = undefined;
     }
 
-    pub fn iterStores(self: @This(), io: std.Io) Iterator {
-        return .iterate(io, self.path);
+    pub fn iterStores(self: @This(), io: std.Io) !Iterator {
+        return try .iterate(io, self.path);
     }
 
-    pub fn iterSecrets(self: @This(), gpa: std.mem.Allocator, io: std.Io, store: []const u8) Iterator {
+    pub fn iterSecrets(self: @This(), gpa: std.mem.Allocator, io: std.Io, store: []const u8) !Iterator {
         const path = try std.fs.path.join(gpa, &.{ self.path, store });
         defer gpa.free(path);
-        return .iterate(io, path);
+        return try .iterate(io, path);
     }
 
     pub fn set(self: @This(), gpa: std.mem.Allocator, io: std.Io, store: []const u8, secret: []const u8, data: []const u8) !void {
-        const path = try std.fs.path.join(gpa, &.{ self.path, store, secret });
+        const store_dir = try std.fs.path.join(gpa, &.{ self.path, store });
+        defer gpa.free(store_dir);
+        try std.Io.Dir.cwd().createDirPath(io, store_dir);
+
+        const path = try std.fs.path.join(gpa, &.{ store_dir, secret });
         defer gpa.free(path);
 
         try domain.writeFileAtomic(
@@ -146,39 +161,121 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
         .io = io,
         .config = config,
         .config_lock = .init,
-        .store = .init(gpa, state_dir_path),
+        .store = try .init(gpa, state_dir_path),
     };
 }
+
 pub fn deinit(self: *@This()) void {
-    self.config_lock.lockUncancelable(self.io);
     self.store.deinit(self.gpa);
     self.* = undefined;
+}
+
+pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, cmd: anytype) !void {
+    const store: SecretStore = .{ .path = state_dir_path };
+    var stdout: std.Io.File = .stdout();
+    var write_buf: [4 << 10]u8 = undefined;
+    var writer = stdout.writer(io, &write_buf);
+
+    switch (@TypeOf(cmd)) {
+        @FieldType(Argz, "get") => {
+            if (!domain.isValidName(cmd.workspace, true) or !domain.isValidName(cmd.name, false))
+                return error.InvalidName;
+            const content = try store.get(gpa, io, cmd.workspace, cmd.name) orelse {
+                log.err("secret '{s}' not found in workspace '{s}'", .{ cmd.name, cmd.workspace });
+                return error.SecretNotFound;
+            };
+            defer gpa.free(content);
+            try writer.interface.writeAll(content);
+            try writer.interface.flush();
+        },
+        @FieldType(Argz, "set") => {
+            if (!domain.isValidName(cmd.workspace, true) or !domain.isValidName(cmd.name, false))
+                return error.InvalidName;
+            if (cmd.value) |val| {
+                if (val.len > max_secret_size)
+                    return error.SecretTooLarge;
+                try store.set(gpa, io, cmd.workspace, cmd.name, val);
+            } else {
+                var stdin: std.Io.File = .stdin();
+                var read_buf: [4 << 10]u8 = undefined;
+                var reader = stdin.reader(io, &read_buf);
+                const data = try reader.interface.allocRemaining(gpa, .limited(max_secret_size));
+                defer gpa.free(data);
+                try store.set(gpa, io, cmd.workspace, cmd.name, data);
+            }
+            log.info("saved secret '{s}' in workspace '{s}'", .{ cmd.name, cmd.workspace });
+        },
+        @FieldType(Argz, "list") => {
+            if (cmd.workspace) |ws| {
+                if (!domain.isValidName(ws, true))
+                    return error.InvalidName;
+                var iter = store.iterSecrets(gpa, io, ws) catch |err|
+                    if (err == error.FileNotFound)
+                        return
+                    else
+                        return err;
+                defer iter.deinit(io);
+                while (try iter.next(io)) |secret|
+                    try writer.interface.print("{s}\n", .{secret});
+            } else {
+                var stores = store.iterStores(io) catch |err|
+                    if (err == error.FileNotFound)
+                        return
+                    else
+                        return err;
+                defer stores.deinit(io);
+                while (try stores.next(io)) |ws| {
+                    var secrets = store.iterSecrets(gpa, io, ws) catch continue;
+                    defer secrets.deinit(io);
+                    while (try secrets.next(io)) |secret|
+                        try writer.interface.print("{s}/{s}\n", .{ ws, secret });
+                }
+            }
+            try writer.interface.flush();
+        },
+        else => unreachable,
+    }
 }
 
 pub fn call(
     self: *@This(),
     ctx: *plugin.Context,
     req: proto.plugin.call.Req,
-) proto.plugin.call.Res {
+) !proto.Rm(proto.plugin.call.Res) {
     const io = self.io;
-    const gpa = self.gpa;
     var namespace: Scope.Namespace = .empty;
 
     if (std.mem.cutPrefix(u8, req.spec, "get:")) |names| {
+        if (names.len == 0)
+            return .{ .err = .take("InvalidArgument", "expected at least one secret name after 'get:'") };
+
         var iter = std.mem.splitScalar(u8, names, ',');
         while (iter.next()) |entry| {
+            if (!domain.isValidName(entry, false))
+                return .{ .err = .take("InvalidArgument", try ctx.ara.print("invalid secret name '{s}'", .{entry})) };
+
             const content = try self.store.get(
-                gpa,
+                ctx.ara,
                 io,
                 req.task.workspace,
                 entry,
             ) orelse
-                return error.PluginError;
-            errdefer gpa.free(content);
+                return .{ .err = .take("NotFound", try ctx.ara.print("secret '{s}' not found in workspace '{s}'", .{ entry, req.task.workspace })) };
+
             try namespace.vars.set(ctx.ara, entry, content);
         }
-    } else return proto.plugin.call.Error.PluginInvalidArgument;
-    return .{
+    } else return .{ .err = .take("InvalidArgument", try ctx.ara.print("invalid call '{s}', expected 'get:<name>[,<name>...]'", .{req.spec})) };
+
+    return .{ .ok = .{
         .namespace = namespace,
-    };
+    } };
+}
+
+pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) !void {}
+
+pub fn reload(self: *@This(), _: *plugin.Context, config: Config) !proto.Rm(proto.plugin.reload.Res) {
+    try self.config_lock.lock(self.io);
+    defer self.config_lock.unlock(self.io);
+    self.config = config;
+    return .{ .ok = .{} };
 }

@@ -3,11 +3,13 @@ const plugin = @import("plugin.zig");
 
 pub const list = struct {
     const port = @import("plugins/Port.zig");
+    const secrets = @import("plugins/Secrets.zig");
 };
 
 pub const Argz = union(enum) {
     pub const doc = "Run, install, or manage built-in weft plugins";
     port: list.port.Argz,
+    secrets: list.secrets.Argz,
 };
 
 pub fn handle(gpa: std.mem.Allocator, io: std.Io, cmd: Argz) !void {
