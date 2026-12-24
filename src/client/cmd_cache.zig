@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
@@ -169,7 +170,7 @@ pub fn pull(
 
         try view.setTransfer(io, cache_name, target.remote, null, .pulling, 0.0, null, null, null);
 
-        var atomic = try domain.createDirAtomic(gpa, io, .cwd(), local_path);
+        var atomic = try race.createDirAtomic(gpa, io, .cwd(), local_path);
         defer atomic.deinit(gpa, io);
         transfer.pullCache(
             gpa,

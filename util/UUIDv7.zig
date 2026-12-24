@@ -9,7 +9,7 @@ pub fn now(io: std.Io) !UUIDv7 {
 
     try io.randomSecure(&bytes);
 
-    const now_ms = std.Io.Clock.now(.awake, io).toMilliseconds();
+    const now_ms = std.Io.Clock.now(.real, io).toMilliseconds();
     std.mem.writeInt(u48, bytes[0..6], @intCast(now_ms), .big);
 
     bytes[6] = (bytes[6] & 0b00001111) | 0b01110000;
@@ -20,27 +20,24 @@ pub fn now(io: std.Io) !UUIDv7 {
     };
 }
 
-pub fn formatNumber(
+pub fn format(
     self: @This(),
     writer: *std.Io.Writer,
-    num: std.fmt.Number,
 ) !void {
-    const base = num.mode.base() orelse 16;
-    const opts: std.fmt.Options = .{
-        .alignment = num.alignment,
-        .fill = num.fill,
-        .precision = num.precision,
-        .width = num.width,
-    };
     inline for (0..16) |i| {
-        if (i == 4 or i == 6 or i == 8 or i == 10)
+        if (comptime i == 4 or i == 6 or i == 8 or i == 10)
             try writer.writeByte('-');
-        try writer.printInt(self.bytes[i], base, num.case, opts);
+        try writer.printInt(
+            self.bytes[i],
+            16,
+            .upper,
+            .{ .width = 2, .fill = '0' },
+        );
     }
 }
 pub fn toString(self: UUIDv7) [36]u8 {
     var buf: [36]u8 = undefined;
-    _ = std.fmt.bufPrint(&buf, "{x:0>2}", .{self}) catch unreachable;
+    _ = std.fmt.bufPrint(&buf, "{f}", .{self}) catch unreachable;
     return buf;
 }
 

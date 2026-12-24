@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const proto = @import("../domain/proto.zig");
 const Task = @import("../domain/Task.zig");
@@ -84,7 +85,7 @@ pub fn run(
         };
         try transfer.pushDir(gpa, io, &conn, task_id, artifact_path, &view, remote_name, name, inst.config.compress);
     } else {
-        var atomic = try domain.createDirAtomic(gpa, io, .cwd(), artifact_path);
+        var atomic = try race.createDirAtomic(gpa, io, .cwd(), artifact_path);
         defer atomic.deinit(gpa, io);
         transfer.pullDir(gpa, io, &conn, task_id, atomic.staging_path, &view, remote_name, name, inst.config.decompress) catch |err| {
             if (err == error.ArtifactNotFound)

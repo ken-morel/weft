@@ -5,6 +5,7 @@ const Workspace = @import("../domain/Workspace.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const clinternal = @import("clinternal.zig");
 const Daemon = @import("Daemon.zig");
+const race = @import("race");
 
 clients_arena: std.heap.ArenaAllocator,
 clients: []const Client,
@@ -347,7 +348,7 @@ pub fn add(
     defer client_dir.close(io);
     errdefer clients_dir.deleteTree(io, name) catch {};
 
-    try domain.writeFileAtomic(io, client_dir, "key", &key_lower, .{
+    try race.writeFileAtomic(io, client_dir, "key", &key_lower, .{
         .replace = true,
         .permissions = domain.readable_file_permissions,
     });
@@ -507,7 +508,7 @@ pub fn update(
     }
 
     if (parsed_new_key) |key_lower|
-        try domain.writeFileAtomic(io, client_dir, "key", &key_lower, .{
+        try race.writeFileAtomic(io, client_dir, "key", &key_lower, .{
             .replace = true,
             .permissions = domain.readable_file_permissions,
         });

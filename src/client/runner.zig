@@ -63,7 +63,7 @@ pub fn runDeployment(
     var group: std.Io.Group = .init;
     errdefer {
         view.update(io) catch {};
-        log.err("Deployment {d} failed", .{deployment.id});
+        log.err("Deployment {f} failed", .{deployment.id});
         group.await(io) catch {};
     }
 

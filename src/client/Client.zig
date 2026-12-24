@@ -131,7 +131,7 @@ fn createTake(
     return self;
 }
 
-fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
+fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: Identity, env: ?*const std.process.Environ.Map, timeout: std.Io.Timeout) !*@This() {
     const transport: Transport = transport: switch (addr) {
         .provided => return error.UnresolvedAddress,
         .stdio => |cmd| {
@@ -157,7 +157,9 @@ fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: I
             const stream = try ip.connect(io, .{
                 .mode = .stream,
                 .protocol = .tcp,
+                // .timeout = timeout, //TODO: Reactivate as timeouts get's stabilized in master
             });
+            _ = timeout;
             break :transport .{
                 .net = .{
                     .stream = stream,
@@ -210,6 +212,11 @@ pub const Manager = struct {
     env: ?*const std.process.Environ.Map,
     inst: ?ClientInstall = null,
     project: ?Project = null,
+
+    timeout: std.Io.Timeout = .{ .duration = .{
+        .raw = .fromSeconds(30),
+        .clock = .awake,
+    } },
 
     pub fn create(gpa: std.mem.Allocator, identity: Identity, env: ?*const std.process.Environ.Map) !*@This() {
         const self = try gpa.create(@This());
@@ -311,6 +318,7 @@ pub const Manager = struct {
             addr,
             self.identity,
             self.env,
+            self.timeout,
         );
         errdefer client.destroy(self.gpa, io);
 

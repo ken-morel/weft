@@ -66,13 +66,13 @@ transfers: std.ArrayList(TransferItem) = .empty,
 mutex: std.Io.Mutex = .init,
 render_mutex: std.Io.Mutex = .init,
 dirty: std.atomic.Value(bool) = .init(false),
-prev_log_level: ?log_mod.Level = null,
+prev_log_level: ?std.log.Level = null,
 
 pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
-    var prev_log_level: ?log_mod.Level = null;
+    var prev_log_level: ?std.log.Level = null;
     if (term.is_tty) {
-        if (@backingInt(log_mod.log_level.load(.monotonic)) > @backingInt(log_mod.Level.info))
-            prev_log_level = log_mod.log_level.swap(.info, .monotonic);
+        if (log_mod.log_level.load(.monotonic) > @backingInt(std.log.Level.info))
+            prev_log_level = @fromBackingInt(@truncate(log_mod.log_level.swap(@backingInt(std.log.Level.info), .monotonic)));
     }
     return .{
         .gpa = gpa,
@@ -84,7 +84,7 @@ pub fn init(gpa: std.mem.Allocator, term: *Term, header: ?[]const u8) @This() {
 
 pub fn deinit(self: *@This()) void {
     if (self.prev_log_level) |prev|
-        log_mod.log_level.store(prev, .monotonic);
+        log_mod.log_level.store(@backingInt(prev), .monotonic);
     self.term.flush() catch {};
     for (self.tasks.items) |t| {
         self.gpa.free(t.remote);

@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const ClientInstall = @import("../client/ClientInstall.zig");
 const Deployment = @import("../client/Deployment.zig");
@@ -421,7 +422,7 @@ fn writeOutput(io: std.Io, out_path: []const u8, bytes: []const u8) !void {
         var stdout_writer = std.Io.File.stdout().writerStreaming(io, &buf);
         try stdout_writer.interface.writeAll(bytes);
         try stdout_writer.interface.flush();
-    } else try domain.writeFileAtomic(io, .cwd(), out_path, bytes, .{ .replace = true });
+    } else try race.writeFileAtomic(io, .cwd(), out_path, bytes, .{ .replace = true });
 }
 
 pub fn runDecode(
@@ -447,7 +448,7 @@ pub fn runDecode(
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         try decodeStream(gpa, &in_reader.interface, &out.writer, format);
-        try domain.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
+        try race.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
     }
 }
 
@@ -475,7 +476,7 @@ pub fn runEncode(
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();
         try encodeStream(gpa, &in_reader.interface, &out.writer, type_override, header_override);
-        try domain.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
+        try race.writeFileAtomic(io, .cwd(), out_path, out.written(), .{ .replace = true });
     }
 }
 

@@ -11,6 +11,7 @@ const Glob = @import("Glob");
 const zoton = @import("zoton");
 const Crypt = @import("../wire/Crypt.zig");
 const Workspace = @import("../domain/Workspace.zig");
+const ClientManager = @import("ClientManager.zig");
 
 pub const weft_binary = "/usr/local/bin/weft";
 
@@ -291,7 +292,7 @@ pub const InitSystem = enum {
     }
 };
 
-pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void {
+pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, template: ?[]const u8) !void {
     const log = std.log.scoped(.daemon_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -359,6 +360,14 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, template: ?[]const u8) !void 
     log.info("configuring service with init system: {s}", .{@tagName(pid1)});
     try pid1.setupWeftSvc(io);
     try setupBin(gpa, io);
+
+    log.info("Setting up root client", .{});
+
+    const client_install = try ClientInstall.init(gpa, alloc, io, env);
+
+    const pub_key = client_install.identity.publicKey();
+    try ClientManager.add(gpa, io, "root", &std.fmt.bytesToHex(pub_key, .upper), "root", &.{});
+
     log.info("weft daemon successfully installed and started", .{});
 }
 

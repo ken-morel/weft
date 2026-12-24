@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const domain = @import("../../domain/domain.zig");
 const paths = @import("../../domain/paths.zig");
@@ -35,7 +36,7 @@ pub fn has(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key, 
     };
     if (!perms.has(.artifact_pull) and !perms.has(.artifact_push))
         return .{ .err = .take("Unauthorized", try resp_ara.print("not authorized to access artifacts in workspace '{s}'", .{req.id.workspace})) };
-    log.debug("has {s}/{s}/{d}?", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.debug("has {s}/{s}/{f}?", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
 
     return if (std.Io.Dir.cwd().access(
         io,
@@ -66,7 +67,7 @@ pub fn pull(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
     if (!can_pull)
         return .{ .err = .take("Unauthorized", try resp_ara.print("not authorized to pull artifacts from workspace '{s}'", .{req.id.workspace})) };
 
-    log.debug("pulling artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.debug("pulling artifact {f}", .{req.id});
 
     const artifact_path = try alloc.print(paths.artifact, req.id.wpd());
     std.Io.Dir.cwd().access(
@@ -79,7 +80,7 @@ pub fn pull(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
         else
             return err;
 
-    try transfer.push(gpa, daemon.io, conn, artifact_path, daemon.config.copy(daemon.io).scale.compress, null);
+    try transfer.push(gpa, daemon.io, conn, artifact_path, daemon.config.clone(daemon.io).scale.compress, null);
     return .{ .ok = .{} };
 }
 
@@ -105,13 +106,13 @@ pub fn push(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
     if (!try (Workspace{ .name = req.id.workspace }).exists(gpa, daemon.io) and !perms.has(.create))
         return .{ .err = .take("Unauthorized", try resp_ara.print("not authorized to create workspace '{s}'", .{req.id.workspace})) };
 
-    log.info("pushing artifact {s}/{s}/{d}", .{ req.id.workspace, req.id.pipeline, req.id.deployment });
+    log.info("pushing artifact {f}", .{req.id});
 
     const artifact_path = try alloc.print(paths.artifact, req.id.wpd());
-    var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), artifact_path);
+    var atomic = try race.createDirAtomic(gpa, daemon.io, .cwd(), artifact_path);
     defer atomic.deinit(gpa, daemon.io);
 
-    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.copy(daemon.io).scale.decompress, null);
+    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.clone(daemon.io).scale.decompress, null);
 
     try atomic.replace(daemon.io);
     return .{ .ok = .{} };

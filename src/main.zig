@@ -1,11 +1,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const argz = @import("argz");
 const build = @import("build");
-pub const proto = @import("domain/proto.zig");
-
-pub const plugin = @import("plugin.zig");
-const plugins = @import("plugins.zig");
+pub const version_str: []const u8 = build.version_str;
+const sizes = @import("sizes");
 
 const ClientInstall = @import("client/ClientInstall.zig");
 const cmd_artifact = @import("client/cmd_artifact.zig");
@@ -15,29 +14,28 @@ const cmd_env = @import("client/cmd_env.zig");
 const cmd_init = @import("client/cmd_init.zig");
 const cmd_remote = @import("client/cmd_remote.zig");
 const cmd_task = @import("client/cmd_task.zig");
+const cmd_zoto = @import("client/cmd_zoto.zig");
 const Deployment = @import("client/Deployment.zig");
 const cmd_do = @import("client/do.zig");
 const Project = @import("client/Project.zig");
 const Remote = @import("client/Remote.zig");
 const Step = @import("client/Step.zig");
-const cmd_zoto = @import("client/cmd_zoto.zig");
-const clinternal = @import("daemon/clinternal.zig");
 const ClientManager = @import("daemon/ClientManager.zig");
+const clinternal = @import("daemon/clinternal.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
+pub const proto = @import("domain/proto.zig");
 pub const Task = @import("domain/Task.zig");
 pub const Term = @import("domain/Term.zig");
 pub const Weft = @import("domain/Weft.zig");
 const nix = @import("nix/nix.zig");
+pub const plugin = @import("plugin.zig");
+const plugins = @import("plugins.zig");
 const supervisor = @import("supervisor/supervisor.zig");
-const argz = @import("argz");
-const sizes = @import("sizes");
-const log = std.log.scoped(.default);
 pub const Identity = @import("wire/Identity.zig");
-
+const log = std.log.scoped(.default);
 const include_daemon = builtin.target.os.tag == .linux;
 
-pub const version_str: []const u8 = build.version_str;
 pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
 
 const version_desc = std.fmt.comptimePrint(
@@ -575,15 +573,15 @@ const Argz = union(enum) {
 
 pub fn main(minimal: std.process.Init.Minimal) !void {
     var safe_alloc = switch (builtin.mode) {
-        .debug => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
+        inline .debug => std.heap.SafeAllocator.init(std.heap.page_allocator, .{
             .check_write_after_free = true,
             .stack_trace_frames = 11,
         }),
-        .safe, .fast, .small => {},
+        inline .safe, .fast, .small => {},
     };
     const gpa = switch (builtin.mode) {
-        .debug => safe_alloc.allocator(),
-        .safe, .fast, .small => std.heap.smp_allocator,
+        inline .debug => safe_alloc.allocator(),
+        inline .safe, .fast, .small => std.heap.smp_allocator,
     };
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -639,7 +637,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
         .daemon => |d| if (include_daemon) switch (d) {
             .install => |i| {
-                try DaemonInstall.install(gpa, io, i.template);
+                try DaemonInstall.install(gpa, io, &environ_map, i.template);
             },
             .run => {
                 try Daemon.start(gpa, io);

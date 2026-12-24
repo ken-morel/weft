@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
@@ -112,7 +113,7 @@ pub const SecretStore = struct {
         const path = try std.fs.path.join(gpa, &.{ store_dir, secret });
         defer gpa.free(path);
 
-        try domain.writeFileAtomic(
+        try race.writeFileAtomic(
             io,
             .cwd(),
             path,
@@ -140,11 +141,11 @@ pub const SecretStore = struct {
 
 gpa: std.mem.Allocator,
 io: std.Io,
-config: domain.Atomic(Config),
+config: race.RwLock(Config),
 store: SecretStore,
 
 pub fn getManifest(self: *@This()) plugin.Manifest {
-    const config = self.config.copy(self.io);
+    const config = self.config.clone(self.io);
     return .{
         .ports = config.ports,
         .queue_size = config.queue_size,

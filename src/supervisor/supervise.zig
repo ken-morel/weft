@@ -6,6 +6,7 @@ const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 const EventFd = @import("EventFd");
+const race = @import("race");
 
 const fs = @import("supervise/fs.zig");
 const pkgs = @import("supervise/pkgs.zig");
@@ -53,7 +54,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     const world: World = try World.locate(io, gpa) orelse return error.InWhilchWorldAmI;
 
-    log.info("supervising task {f} in world {d}", .{ task.id, world.uuid });
+    log.info("supervising task {f} in world {f}", .{ task.id, world.uuid });
 
     var sig_fd: EventFd = try .init(.{ .signal = .{ .signals = &.{ .TERM, .TSTP, .CONT } } });
     defer sig_fd.deinit();
@@ -70,7 +71,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
         defer pid_arena.deinit();
         const pid_alloc = pid_arena.allocator();
 
-        try domain.writeFileAtomic(
+        try race.writeFileAtomic(
             io,
             cwd,
             try pid_alloc.print(paths.task_run_pid, task.id.wpd()),

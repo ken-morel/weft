@@ -76,7 +76,7 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     var crypt_reader: Crypt.Reader = .init(&reader.interface, auth.read_crypt, crypt_chunk_buf, &crypt_r_buf);
     var crypt_writer: Crypt.Writer = .init(&writer.interface, auth.write_crypt, crypt_w_buf);
 
-    const config = daemon.config.copy(daemon.io);
+    const config = daemon.config.clone(daemon.io);
 
     var warp = try Warp.init(
         daemon.gpa,
@@ -92,10 +92,14 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     defer zocket_group.cancel(daemon.io);
 
     while (true) {
-        const zocket = warp.accept(daemon.io) catch |err| {
-            if (err == error.EndOfStream or err == error.Canceled)
-                return;
-            return err;
+        const zocket = zocket: {
+            try worker_permits.wait(daemon.io);
+            worker_permits.post(daemon.io);
+            break :zocket warp.accept(daemon.io) catch |err| {
+                if (err == error.EndOfStream or err == error.Canceled)
+                    return;
+                return err;
+            };
         };
         _ = daemon.stats_server.active_zockets.fetchAdd(1, .monotonic);
         _ = spawn(daemon.io, handleZocket, .{ daemon, client_key, zocket }, .{

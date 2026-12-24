@@ -381,7 +381,7 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
     if (try task.isActive(gpa, daemon.io))
         return .{ .err = .take("TaskAlreadyRunning", try resp_ara.print("task '{f}' is already running", .{task.id})) };
 
-    const config = daemon.config.copy(daemon.io);
+    const config = daemon.config.clone(daemon.io);
 
     try applyRetention(gpa, daemon.io, spec, config.retention);
 

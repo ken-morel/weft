@@ -3,6 +3,7 @@ const std = @import("std");
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const Glob = @import("Glob");
+const race = @import("race");
 const Compermit = @import("compermit").Compermit;
 
 name: []const u8,
@@ -132,7 +133,7 @@ pub fn uid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
         const local_uid_txt = try gpa.print("{d}\n", .{next_uid});
         defer gpa.free(local_uid_txt);
 
-        try domain.writeFileAtomic(io, cwd, uid_path, local_uid_txt, .{ .replace = true });
+        try race.writeFileAtomic(io, cwd, uid_path, local_uid_txt, .{ .replace = true });
         return next_uid;
     } else return e;
 }

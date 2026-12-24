@@ -36,11 +36,6 @@ pub const Id = bitpack struct(u40) {
         try writer.writeAll(&self.toString());
     }
 
-    pub fn formatNumber(self: @This(), writer: *std.Io.Writer, num: std.fmt.Number) !void {
-        _ = num;
-        return self.format(writer);
-    }
-
     pub const Zoto = [8]u8;
     pub fn zotoTo(_: ?std.mem.Allocator, z: Zoto) !@This() {
         return parse(&z);

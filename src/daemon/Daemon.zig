@@ -19,10 +19,11 @@ const ClientManager = @import("ClientManager.zig");
 const Compermit = @import("compermit").Compermit;
 const World = @import("World.zig");
 const PluginManager = @import("PluginManager.zig");
+const race = @import("race");
 
 io: std.Io,
 gpa: std.mem.Allocator,
-config: domain.Atomic(DaemonInstall.Config),
+config: race.RwLock(DaemonInstall.Config),
 install: DaemonInstall,
 server: Server,
 stats_server: StatsServer,
@@ -114,7 +115,7 @@ pub fn reload(self: *@This()) !void {
 
 pub fn runClientServer(self: *@This()) !void {
     const log = std.log.scoped(.client_server);
-    const initial_config = self.config.copy(self.io);
+    const initial_config = self.config.clone(self.io);
     log.info("listening on TCP :{d}", .{initial_config.port});
     defer log.debug("client_server exited", .{});
 
@@ -270,7 +271,7 @@ fn recoverActiveTasks(self: *@This()) !void {
 
                 if (spec.restartable) {
                     log.info("respawning inactive restartable task {s}", .{id});
-                    const config = self.config.copy(self.io);
+                    const config = self.config.clone(self.io);
                     supervisor.spawnSupervisor(
                         self.gpa,
                         self.io,
@@ -333,14 +334,14 @@ pub fn run(self: *@This()) !void {
     var pid_buf: [16]u8 = undefined;
     const pid_str = std.fmt.bufPrint(&pid_buf, "{d}\n", .{pid}) catch unreachable;
     try cwd.createDirPath(self.io, paths.weft_run);
-    try domain.writeFileAtomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
+    try race.writeFileAtomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
     defer std.Io.Dir.cwd().deleteFile(self.io, paths.weft_pid) catch {};
 
     DaemonInstall.setupBin(self.gpa, self.io) catch |err|
         log.warn("could not setup bin dir: {any}", .{err});
 
     var group = group: {
-        if (self.config.copy(self.io).isolate.cgroups) init_cgroup: {
+        if (self.config.clone(self.io).isolate.cgroups) init_cgroup: {
             var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
             for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
                 try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
@@ -359,7 +360,7 @@ pub fn run(self: *@This()) !void {
         _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
         _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
 
-        log.info("starting on port {d} (pid {d})", .{ self.config.copy(self.io).port, std.os.linux.getpid() });
+        log.info("starting on port {d} (pid {d})", .{ self.config.clone(self.io).port, std.os.linux.getpid() });
         break :group group;
     };
 
@@ -408,7 +409,7 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     const temp_dh = std.crypto.dh.X25519.KeyPair.generate(self.io);
     const out_nonce = try Crypt.Nonce.random(self.io);
 
-    const config = self.config.copy(self.io);
+    const config = self.config.clone(self.io);
 
     const challenge_msg: Crypt.ServerChallenge = .{
         .status = .ok,

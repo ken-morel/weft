@@ -44,3 +44,63 @@ pub fn decode(comptime T: type, str: []const u8) !T {
     }
     return val;
 }
+
+pub fn Id(comptime T: type, comptime R: type, comptime opts: struct {
+    precision: u96 = 1000,
+}) type {
+    _ = @typeInfo(T).int;
+    _ = @typeInfo(R).int;
+    std.debug.assert(opts.precision > 0);
+    return bitpack struct {
+        timestamp: T,
+        random: R,
+        const Int = std.meta.BackingInt(@This());
+        const This = @This();
+
+        pub fn now(io: std.Io) !@This() {
+            return .{
+                .timestamp = t: {
+                    const timestamp: std.Io.Timestamp = .now(io, .real);
+                    break :t @as(T, @truncate(timestamp.nanoseconds / opts.precision));
+                },
+                .random = r: {
+                    var r: R = undefined;
+                    try io.randomSecure(@ptrCast(&r));
+                    break :r r;
+                },
+            };
+        }
+        pub inline fn format(self: @This(), w: *std.Io.Writer) !void {
+            w.print("{s}", .{&self.toString()});
+        }
+        pub inline fn toString(self: @This()) [encodedLen(Int)]u8 {
+            return encode(Int, @backingInt(self));
+        }
+        pub inline fn parse(input: []const u8) !@This() {
+            return @fromBackingInt(try decode(Int, input));
+        }
+
+        pub inline fn eql(a: @This(), b: @This()) bool {
+            return @backingInt(a) == @backingInt(b);
+        }
+        pub inline fn gt(a: @This(), b: @This()) bool {
+            return @backingInt(a) > @backingInt(b);
+        }
+        pub inline fn lt(a: @This(), b: @This()) bool {
+            return @backingInt(a) < @backingInt(b);
+        }
+
+        pub const HashMapContext = struct {
+            pub fn hash(_: @This(), s: This) u64 {
+                return std.hash.Wyhash.hash(0, @ptrCast(&s));
+            }
+            pub fn eql(_: @This(), a: This, b: This) bool {
+                return a.eql(b);
+            }
+        };
+        pub fn HashMap(comptime V: type) type {
+            return std.HashMapUnmanaged(@This(), V, HashMapContext, std.hash_map.default_max_load_percentage);
+        }
+    };
+}
+pub const CCId = Id(u96, u32, .{});

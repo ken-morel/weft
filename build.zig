@@ -126,6 +126,13 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const race = b.addModule("race", .{
+        .root_source_file = b.path("util/race.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+
     const weft = b.addModule("weft", .{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -146,6 +153,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "wgraph", .module = wgraph },
             .{ .name = "zoto", .module = zoto },
             .{ .name = "zoton", .module = zoton },
+            .{ .name = "race", .module = race },
         },
     });
 

@@ -540,20 +540,6 @@ pub const SocketAddr = struct {
     }
 };
 
-pub const ExistingPath = struct {
-    value: []const u8,
-    pub fn argzParse(_: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!@This() {
-        if (io) |i|
-            std.Io.Dir.cwd().access(i, str, .{}) catch return error.FileNotFound
-        else
-            return error.ArgzParseNeedsIo;
-
-        return .{
-            .value = str,
-        };
-    }
-};
-
 pub const Duration = struct {
     ns: i96,
 

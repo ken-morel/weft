@@ -1,5 +1,5 @@
 .{
-    .workspace = "github.ken-morel.weft",
+    .workspace = "github.ken_morel.weft",
     .modes = .{ "default", "pages" },
     .remotes = .{
         .local = .{ .groups = "local" },

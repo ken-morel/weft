@@ -11,6 +11,7 @@ const Workspace = @import("../domain/Workspace.zig");
 const CGroup2 = @import("CGroup2");
 const zoto = @import("zoto");
 const zoton = @import("zoton");
+const race = @import("race");
 const UUIDv7 = @import("UUIDv7");
 
 const Task = @This();
@@ -191,7 +192,7 @@ pub fn writeStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io, status: St
     defer gpa.free(str);
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
     defer gpa.free(status_path);
-    try domain.writeFileAtomic(io, .cwd(), status_path, str, .{ .replace = true });
+    try race.writeFileAtomic(io, .cwd(), status_path, str, .{ .replace = true });
 }
 pub fn readStatus(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Status {
     const status_path = try gpa.print(paths.task_status, self.id.wpd());
@@ -234,7 +235,7 @@ pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUID
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
-    try domain.writeFileAtomic(io, .cwd(), path, &world.toString(), .{ .replace = true });
+    try race.writeFileAtomic(io, .cwd(), path, &world.toString(), .{ .replace = true });
 }
 pub fn readWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());

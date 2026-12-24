@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const domain = @import("../../domain/domain.zig");
 const paths = @import("../../domain/paths.zig");
@@ -68,7 +69,7 @@ pub fn pull(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
             return .{ .err = .take("FileNotFound", try resp_ara.print("cache '{s}/{s}' not found", .{ req.id.workspace, req.id.name })) }
         else
             return err;
-    try transfer.push(gpa, daemon.io, conn, cache_path, daemon.config.copy(daemon.io).scale.compress, null);
+    try transfer.push(gpa, daemon.io, conn, cache_path, daemon.config.clone(daemon.io).scale.compress, null);
     return .{ .ok = .{} };
 }
 
@@ -97,10 +98,10 @@ pub fn push(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key,
     log.info("pushing cache {s}/{s}", .{ req.id.workspace, req.id.name });
 
     const cache_path = try alloc.print(paths.keep, .{ req.id.workspace, req.id.name });
-    var atomic = try domain.createDirAtomic(gpa, daemon.io, .cwd(), cache_path);
+    var atomic = try race.createDirAtomic(gpa, daemon.io, .cwd(), cache_path);
     defer atomic.deinit(gpa, daemon.io);
 
-    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.copy(daemon.io).scale.decompress, null);
+    try transfer.pull(gpa, daemon.io, conn, atomic.staging_path, daemon.config.clone(daemon.io).scale.decompress, null);
     try atomic.replace(daemon.io);
     return .{ .ok = .{} };
 }

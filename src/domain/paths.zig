@@ -65,13 +65,13 @@ pub const workspace_scratch = workspace ++ "scratch/";
 pub const workspace_keep = workspace ++ "keep/";
 
 /// fmt: workspace, artifact, deployment
-pub const artifact = workspace ++ "artifact/{s}/{d}/";
+pub const artifact = workspace ++ "artifact/{s}/{f}/";
 //BUG: This will lead to errors if the same artifact is uploaded twice.
 /// fmt: workspace, artifact, deployment
-pub const artifact_tmp = workspace ++ "artifact/{s}/tmp.{d}/";
+pub const artifact_tmp = workspace ++ "artifact/{s}/tmp.{f}/";
 
 /// fmt: workspace, pipeline, deployment (Persistent task record)
-pub const task = workspace ++ "task/{s}/{d}/";
+pub const task = workspace ++ "task/{s}/{f}/";
 /// fmt: workspace, pipeline, deployment (Serialized Task.Spec)
 pub const task_spec = task ++ "spec";
 /// fmt: workspace, pipeline, deployment (Executable world age uuid)
@@ -83,7 +83,7 @@ pub const task_status = task ++ "status";
 /// fmt: workspace, pipeline, deployment (Supervisor exclusive flock)
 pub const task_lock = task ++ "lock";
 ///fmt: workspace, pipeline, duployment
-pub const task_id_string = "{s}-{s}-{d}";
+pub const task_id_string = "{s}-{s}-{f}";
 
 /// fmt: workspace, keep
 pub const keep = workspace_keep ++ "{s}/";
@@ -93,7 +93,7 @@ pub const workspace_run = weft_run ++ "{s}/";
 /// fmt: workspace, pipeline
 pub const tasks_run_parent = workspace_run ++ "{s}/";
 /// fmt: workspace, pipeline, deployment (Scratch space for running task)
-pub const task_run = workspace_run ++ "{s}/{d}/";
+pub const task_run = workspace_run ++ "{s}/{f}/";
 /// fmt: workspace, pipeline, deployment (FIFO for stdin)
 pub const task_run_in = task_run ++ "in";
 /// fmt: workspace, pipeline, deployment (Supervisor's host PID)
@@ -106,7 +106,7 @@ pub const task_run_root = task_run ++ "root/";
 pub const task_run_root_script = task_run_root ++ "script";
 
 /// fmt: workspace, pipeline, deployment
-pub const scratch = workspace_scratch ++ "{s}/{d}/";
+pub const scratch = workspace_scratch ++ "{s}/{f}/";
 /// fmt: workspace, pipeline, deployment
 pub const scratch_cwd = scratch ++ "cwd/";
 /// fmt: workspace, pipeline, deployment

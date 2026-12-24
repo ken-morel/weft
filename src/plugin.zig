@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 const EventFd = @import("EventFd");
 const Warp = @import("Warp");
 const domain = @import("domain/domain.zig");
@@ -80,7 +81,7 @@ pub fn installBuiltin(comptime T: type, gpa: std.mem.Allocator, io: std.Io) !voi
         var writer: std.Io.Writer = .fixed(&buf);
         try zoton.serialize(gpa, &writer, T.Config, T.Config{});
         try writer.writeByte('\n');
-        try domain.writeFileAtomic(io, cwd, config_path, writer.buffered(), .{ .replace = false });
+        try race.writeFileAtomic(io, cwd, config_path, writer.buffered(), .{ .replace = false });
         log.info("wrote default config to {s}", .{config_path});
     } else return err;
 }

@@ -1,12 +1,11 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Level = enum(u8) { err, warn, info, debug };
-pub const default_level: Level = switch (builtin.mode) {
+pub const default_level: std.log.Level = switch (builtin.mode) {
     .debug => .debug,
     .safe, .fast, .small => .info,
 };
-pub var log_level: std.atomic.Value(Level) = .init(default_level);
+pub var log_level: std.atomic.Value(u8) = .init(@backingInt(default_level));
 
 pub fn logFn(
     comptime level: std.log.Level,
@@ -14,7 +13,7 @@ pub fn logFn(
     comptime fmt: []const u8,
     args: anytype,
 ) void {
-    if (@backingInt(level) > @backingInt(log_level.load(.monotonic)))
+    if (@backingInt(level) > log_level.load(.monotonic))
         return;
     std.log.defaultLog(level, scope, fmt, args);
 }

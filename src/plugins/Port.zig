@@ -7,6 +7,7 @@ const Task = @import("../domain/Task.zig");
 const plugin = @import("../plugin.zig");
 const zoto = @import("zoto");
 const zoton = @import("zoton");
+const race = @import("race");
 
 //TODO: Modify to use domain.Atomic(config); Make Config self contained without pointers and use std.Io.net.IpAddress instead of strings
 
@@ -115,7 +116,7 @@ const State = struct {
         try cwd.createDirPath(io, state_dir);
         const data = try zoto.serializeAlloc(null, gpa, @This(), self, zoto_options);
         defer gpa.free(data);
-        try domain.writeFileAtomic(io, cwd, state_path, data, .{ .replace = true });
+        try race.writeFileAtomic(io, cwd, state_path, data, .{ .replace = true });
     }
 
     fn isPortReserved(self: @This(), port: u16) bool {
