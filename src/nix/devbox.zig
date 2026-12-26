@@ -100,36 +100,46 @@ pub const Package = struct {
     }
 };
 
+const max_response_size: usize = 8 << 20;
+
+fn isQueryParamChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~';
+}
+
 pub fn queryPackage(
     gpa: std.mem.Allocator,
     client: *std.http.Client,
     name: []const u8,
 ) !std.json.Parsed(Package) {
-    const url = try std.fmt.allocPrint(
-        gpa,
-        "https://search.devbox.sh/v2/pkg?name={s}",
-        .{name},
-    );
-    defer gpa.free(url);
+    var url_w: std.Io.Writer.Allocating = .init(gpa);
+    defer url_w.deinit();
+    try url_w.writer.writeAll("https://search.devbox.sh/v2/pkg?name=");
+    try std.Uri.Component.percentEncode(&url_w.writer, name, isQueryParamChar);
 
-    var allocating: std.Io.Writer.Allocating = .init(gpa);
-    defer allocating.deinit();
+    var redirect_buf: [8 << 10]u8 = undefined;
+    var transfer_buf: [4 << 10]u8 = undefined;
 
-    const res = try client.fetch(.{
-        .location = .{ .url = url },
+    var req = try client.request(.GET, try .parse(url_w.written()), .{
+        .redirect_behavior = @fromBackingInt(@intCast(5)),
         .extra_headers = &.{
             .{ .name = "Accept", .value = "application/json" },
         },
-        .response_writer = &allocating.writer,
     });
+    defer req.deinit();
 
-    switch (res.status) {
+    try req.sendBodiless();
+
+    var resp = try req.receiveHead(&redirect_buf);
+    switch (resp.head.status) {
         .ok => {},
         .not_found => return error.PackageNotFound,
         else => return error.InvalidHttpResponse,
     }
 
-    return try std.json.parseFromSlice(Package, gpa, allocating.written(), .{
+    const body = try resp.reader(&transfer_buf).allocRemaining(gpa, .limited(max_response_size));
+    defer gpa.free(body);
+
+    return try std.json.parseFromSlice(Package, gpa, body, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     });
@@ -153,31 +163,35 @@ pub fn search(
     options: struct {},
 ) !std.json.Parsed(SearchResponse) {
     _ = options;
-    const url = try std.fmt.allocPrint(
-        gpa,
-        "https://search.devbox.sh/v2/search?q={s}",
-        .{query_str},
-    );
-    defer gpa.free(url);
+    var url_w: std.Io.Writer.Allocating = .init(gpa);
+    defer url_w.deinit();
+    try url_w.writer.writeAll("https://search.devbox.sh/v2/search?q=");
+    try std.Uri.Component.percentEncode(&url_w.writer, query_str, isQueryParamChar);
 
-    var allocating: std.Io.Writer.Allocating = .init(gpa);
-    defer allocating.deinit();
+    var redirect_buf: [8 << 10]u8 = undefined;
+    var transfer_buf: [4 << 10]u8 = undefined;
 
-    const res = try client.fetch(.{
-        .location = .{ .url = url },
+    var req = try client.request(.GET, try .parse(url_w.written()), .{
+        .redirect_behavior = @fromBackingInt(@intCast(5)),
         .extra_headers = &.{
             .{ .name = "Accept", .value = "application/json" },
         },
-        .response_writer = &allocating.writer,
     });
+    defer req.deinit();
 
-    switch (res.status) {
+    try req.sendBodiless();
+
+    var resp = try req.receiveHead(&redirect_buf);
+    switch (resp.head.status) {
         .ok => {},
         .not_found => return error.SearchFailed,
         else => return error.InvalidHttpResponse,
     }
 
-    return try std.json.parseFromSlice(SearchResponse, gpa, allocating.written(), .{
+    const body = try resp.reader(&transfer_buf).allocRemaining(gpa, .limited(max_response_size));
+    defer gpa.free(body);
+
+    return try std.json.parseFromSlice(SearchResponse, gpa, body, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     });

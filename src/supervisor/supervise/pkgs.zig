@@ -30,34 +30,25 @@ pub fn prepare(
     var group: std.Io.Group = .init;
     defer group.cancel(io);
     var first_err: std.atomic.Value(u16) = .init(0);
-    var permits: std.Io.Semaphore = .{ .permits = @max(1, max_downloads) };
 
-    for (pkg_list) |pkg|
-        _ = try spawn(io, struct {
-            fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, p: []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), sem: *std.Io.Semaphore) !void {
-                defer ev.notify(1) catch {};
-                log.debug("installing nix package {s}", .{p});
-                nix.installPackage(
-                    g,
-                    i,
-                    c,
-                    p,
-                    sem,
-                ) catch |err| {
-                    if (err != error.Canceled)
-                        _ = err_out.cmpxchgStrong(
-                            0,
-                            @intFromError(err),
-                            .acq_rel,
-                            .monotonic,
-                        );
-                    return err;
-                };
-            }
-        }.run, .{ gpa, io, &client, pkg, done_ev, &first_err, &permits }, .{ .group = &group });
+    _ = try spawn(io, struct {
+        fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, pkgs: []const []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), max_dl: u8) !void {
+            defer ev.notify(1) catch {};
+            nix.installPackages(g, i, c, pkgs, max_dl) catch |err| {
+                if (err != error.Canceled)
+                    _ = err_out.cmpxchgStrong(
+                        0,
+                        @intFromError(err),
+                        .acq_rel,
+                        .monotonic,
+                    );
+                return err;
+            };
+        }
+    }.run, .{ gpa, io, &client, pkg_list, done_ev, &first_err, max_downloads }, .{ .group = &group });
 
     var done: u64 = 0;
-    while (done < pkg_list.len) {
+    while (done < 1) {
         const ready = try EventFd.poll(2, .{ done_ev, sig_fd }, null);
         if (ready.isReadable(1))
             while (sig_fd.readSignal()) |sig|
