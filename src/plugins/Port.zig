@@ -38,6 +38,7 @@ pub const Config = struct {
     port_min: u16 = 0,
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
+    allow_public_bind: bool = false,
     grace_period_s: i64 = 30,
     pub fn dupe(self: *const @This(), gpa: std.mem.Allocator) !@This() {
         const host = try gpa.dupe(u8, self.default_host);
@@ -125,6 +126,9 @@ const State = struct {
                 return true;
         for (self.bindings) |b|
             if (b.port == port)
+                return true;
+        for (self.proxies) |p|
+            if (p.listen_port == port)
                 return true;
         return false;
     }
@@ -233,9 +237,12 @@ const State = struct {
 const LiveProxy = struct {
     listen_port: u16,
     host: []const u8,
-    target_host: []const u8,
+    target_lock: std.Io.Mutex = .init,
+    target_addr: std.Io.net.IpAddress,
     active_port: std.atomic.Value(u16),
+    closing: std.atomic.Value(bool) = .init(false),
     server: std.Io.net.Server,
+    accept_group: std.Io.Group = .init,
 };
 
 gpa: std.mem.Allocator,
@@ -244,6 +251,7 @@ config_lock: std.Io.RwLock = .init,
 config: Config,
 proxies_lock: std.Io.Mutex = .init,
 proxies: std.ArrayList(*LiveProxy) = .empty,
+bg_group: *std.Io.Group,
 
 pub fn getManifest(self: *@This()) plugin.Manifest {
     self.config_lock.lockUncancelable(self.io);
@@ -279,12 +287,28 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, _: @FieldType(Argz, "state"
 }
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
+    const bg_group = try gpa.create(std.Io.Group);
+    bg_group.* = .init;
+    errdefer gpa.destroy(bg_group);
+
     var self: @This() = .{
         .gpa = gpa,
         .io = io,
         .config = try config.dupe(gpa),
+        .bg_group = bg_group,
     };
-    errdefer self.deinit();
+    errdefer {
+        self.bg_group.cancel(self.io);
+        for (self.proxies.items) |proxy| {
+            proxy.closing.store(true, .release);
+            proxy.server.deinit(self.io);
+            proxy.accept_group.cancel(self.io);
+            self.gpa.free(proxy.host);
+            self.gpa.destroy(proxy);
+        }
+        self.proxies.deinit(self.gpa);
+        self.gpa.free(self.config.default_host);
+    }
 
     const lock_file = try State.lock(io, .exclusive);
     defer lock_file.close(io);
@@ -347,7 +371,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
                 const watched = try na.task.dupe(gpa);
                 errdefer watched.freeDuped(gpa);
                 log.info("resuming proxy swap watcher {s}:{d} for {f} (backend {d})", .{ p.host, p.listen_port, na.task, na.port });
-                _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at, config.grace_period_s }, .{});
+                _ = try spawn(io, watchSwap, .{ gpa, io, live, watched, na.port, na.created_at, config.grace_period_s }, .{ .group = self.bg_group });
             };
 
         idx += 1;
@@ -364,13 +388,16 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
 }
 
 pub fn deinit(self: *@This()) void {
+    self.bg_group.cancel(self.io);
     for (self.proxies.items) |proxy| {
+        proxy.closing.store(true, .release);
         proxy.server.deinit(self.io);
+        proxy.accept_group.cancel(self.io);
         self.gpa.free(proxy.host);
-        self.gpa.free(proxy.target_host);
         self.gpa.destroy(proxy);
     }
     self.proxies.deinit(self.gpa);
+    self.gpa.destroy(self.bg_group);
     self.gpa.free(self.config.default_host);
     self.* = undefined;
 }
@@ -439,6 +466,10 @@ fn resolveCallLeaky(
 ) !proto.Rm(struct { port: u16, changed: bool }) {
     const host = req.namespace.vars.get("host") orelse config.default_host;
     const target_host = req.namespace.vars.get("target_host") orelse config.default_host;
+    if (!isAllowedHost(host, config))
+        return .{ .err = .take("Unauthorized", try ara.print("host '{s}' is not permitted (set allow_public_bind = true to allow non-loopback binds)", .{host})) };
+    if (!isAllowedHost(target_host, config))
+        return .{ .err = .take("Unauthorized", try ara.print("target_host '{s}' is not permitted", .{target_host})) };
     const spec = req.spec;
 
     if (spec.len == 0) {
@@ -504,6 +535,16 @@ fn resolveCallLeaky(
     return .{ .ok = .{ .port = backend_port, .changed = true } };
 }
 
+fn isAllowedHost(host: []const u8, config: Config) bool {
+    const addr = std.Io.net.IpAddress.parse(host, 0) catch return false;
+    if (config.allow_public_bind or std.mem.eql(u8, host, config.default_host))
+        return true;
+    return switch (addr) {
+        .ip4 => |v4| v4.bytes[0] == 127,
+        .ip6 => |v6| std.mem.eql(u8, &v6.bytes, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }),
+    };
+}
+
 fn sameOwner(a: Task.Id, b: Task.Id) bool {
     return std.mem.eql(u8, a.workspace, b.workspace) and std.mem.eql(u8, a.pipeline, b.pipeline);
 }
@@ -534,6 +575,8 @@ fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: i64, 
 }
 
 fn ensureLiveProxy(self: *@This(), listen_port: u16, host: []const u8, target_host: []const u8, active_port: u16) !*LiveProxy {
+    const parsed_target = try std.Io.net.IpAddress.parse(target_host, 0);
+
     try self.proxies_lock.lock(self.io);
     defer self.proxies_lock.unlock(self.io);
 
@@ -542,18 +585,24 @@ fn ensureLiveProxy(self: *@This(), listen_port: u16, host: []const u8, target_ho
             continue;
         if (!std.mem.eql(u8, proxy.host, host)) {
             const addr = try std.Io.net.IpAddress.parse(host, listen_port);
-            proxy.server.deinit(self.io);
-            proxy.server = try addr.listen(self.io, .{ .reuse_address = true });
+            var new_srv = try addr.listen(self.io, .{ .reuse_address = true });
+            errdefer new_srv.deinit(self.io);
             const owned_host = try self.gpa.dupe(u8, host);
+            errdefer self.gpa.free(owned_host);
+
+            proxy.closing.store(true, .release);
+            proxy.server.deinit(self.io);
+            proxy.accept_group.cancel(self.io);
+            proxy.accept_group = .init;
+            proxy.closing.store(false, .release);
+            proxy.server = new_srv;
             self.gpa.free(proxy.host);
             proxy.host = owned_host;
-            _ = try spawn(self.io, acceptLoop, .{ self.io, proxy }, .{});
+            _ = try spawn(self.io, acceptLoop, .{ self.io, self.bg_group, proxy }, .{ .group = &proxy.accept_group });
         }
-        if (!std.mem.eql(u8, proxy.target_host, target_host)) {
-            const owned_target = try self.gpa.dupe(u8, target_host);
-            self.gpa.free(proxy.target_host);
-            proxy.target_host = owned_target;
-        }
+        try proxy.target_lock.lock(self.io);
+        proxy.target_addr = parsed_target;
+        proxy.target_lock.unlock(self.io);
         proxy.active_port.store(active_port, .release);
         return proxy;
     }
@@ -565,21 +614,18 @@ fn ensureLiveProxy(self: *@This(), listen_port: u16, host: []const u8, target_ho
     const owned_host = try self.gpa.dupe(u8, host);
     errdefer self.gpa.free(owned_host);
 
-    const owned_target = try self.gpa.dupe(u8, target_host);
-    errdefer self.gpa.free(owned_target);
-
     const proxy = try self.gpa.create(LiveProxy);
     errdefer self.gpa.destroy(proxy);
     proxy.* = .{
         .listen_port = listen_port,
         .host = owned_host,
-        .target_host = owned_target,
+        .target_addr = parsed_target,
         .active_port = .init(active_port),
         .server = srv,
     };
 
     try self.proxies.append(self.gpa, proxy);
-    _ = try spawn(self.io, acceptLoop, .{ self.io, proxy }, .{});
+    _ = try spawn(self.io, acceptLoop, .{ self.io, self.bg_group, proxy }, .{ .group = &proxy.accept_group });
     return proxy;
 }
 
@@ -596,6 +642,13 @@ fn setupProxyLeaky(
 ) !u16 {
     const now = nowSeconds(io);
     const grace_period_s = config.grace_period_s;
+
+    for (state.bindings) |b|
+        if (b.port == listen_port and !std.mem.eql(u8, b.workspace, task_id.workspace))
+            return error.PortInUseByOther;
+    for (state.allocations) |a|
+        if (a.port == listen_port and !sameOwner(a.task, task_id) and !isTaskDead(self.gpa, io, a.task, a.created_at, grace_period_s))
+            return error.PortInUseByOther;
 
     if (state.findProxy(listen_port)) |existing| {
         const old_dead = isTaskDead(self.gpa, io, existing.active_task, existing.created_at, grace_period_s);
@@ -625,7 +678,7 @@ fn setupProxyLeaky(
             const watched = try task_id.dupe(self.gpa);
             errdefer watched.freeDuped(self.gpa);
             log.info("proxy {s}:{d} watching {f} (backend {d}) for swap", .{ existing.host, listen_port, task_id, backend_port });
-            _ = try spawn(io, watchSwap, .{ self.gpa, io, live, watched, backend_port, now, grace_period_s }, .{});
+            _ = try spawn(io, watchSwap, .{ self.gpa, io, live, watched, backend_port, now, grace_period_s }, .{ .group = self.bg_group });
         }
         return backend_port;
     } else {
@@ -719,18 +772,28 @@ fn watchSwap(
     }
 }
 
-fn acceptLoop(io: std.Io, proxy: *LiveProxy) !void {
-    while (true) {
-        const client = proxy.server.accept(io) catch |err|
-            if (err == error.Canceled)
-                return
-            else
-                continue;
+fn acceptLoop(io: std.Io, bg_group: *std.Io.Group, proxy: *LiveProxy) !void {
+    while (!proxy.closing.load(.acquire)) {
+        const client = proxy.server.accept(io) catch |err| {
+            if (err == error.Canceled or proxy.closing.load(.acquire))
+                return;
+            switch (err) {
+                error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded, error.SystemResources => continue,
+                else => return,
+            }
+        };
+        proxy.target_lock.lock(io) catch {
+            client.close(io);
+            return;
+        };
+        var target = proxy.target_addr;
+        proxy.target_lock.unlock(io);
+        target.setPort(proxy.active_port.load(.acquire));
         _ = spawn(
             io,
             forwardConn,
-            .{ io, client, proxy.target_host, proxy.active_port.load(.acquire) },
-            .{},
+            .{ io, client, target },
+            .{ .group = bg_group },
         ) catch
             client.close(io);
     }
@@ -754,10 +817,9 @@ fn pipeHalf(io: std.Io, src: std.Io.net.Stream, dst: std.Io.net.Stream) !void {
     }
 }
 
-fn forwardConn(io: std.Io, client: std.Io.net.Stream, target_host: []const u8, target_port: u16) !void {
+fn forwardConn(io: std.Io, client: std.Io.net.Stream, target: std.Io.net.IpAddress) !void {
     defer client.close(io);
-    const addr = try std.Io.net.IpAddress.parse(target_host, target_port);
-    const upstream = addr.connect(io, .{ .mode = .stream }) catch return;
+    const upstream = target.connect(io, .{ .mode = .stream }) catch return;
     defer upstream.close(io);
 
     var group: std.Io.Group = .init;
