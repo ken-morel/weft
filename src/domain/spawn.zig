@@ -25,6 +25,8 @@ pub fn spawn(
     };
     if (opts.permits) |p|
         try p.wait(io);
+    errdefer if (opts.permits) |p|
+        p.post(io);
     if (opts.group) |group|
         try group.concurrent(io, S.runner, .{ io, args, opts.permits })
     else

@@ -11,11 +11,11 @@ name: []const u8,
 pub fn validatePattern(pattern: []const u8) !void {
     if (pattern.len == 0 or (pattern[0] == '@' and pattern.len == 1))
         return error.EmptyPattern;
-    if (std.mem.eql(u8, pattern, "."))
-        return error.InvalidPatternGlob;
     var pat = pattern;
     if (pat[0] == '@')
         pat = pat[1..];
+    if (std.mem.eql(u8, pat, ".") or pat[0] == '.' or std.mem.indexOf(u8, pat, "..") != null)
+        return error.InvalidPatternGlob;
     var pat_it = std.mem.splitScalar(u8, pat, '.');
     while (pat_it.next()) |part| {
         if (part.len == 0 and pat_it.rest().len != 0)
@@ -80,6 +80,7 @@ pub inline fn isSystemWorkspaceName(name: []const u8) bool {
 
 pub fn exists(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
     const w = try gpa.print(paths.workspace, .{self.name});
+    defer gpa.free(w);
     return if (std.Io.Dir.cwd().access(io, w, .{})) |_|
         true
     else |err| if (err == error.FileNotFound)
@@ -91,19 +92,11 @@ pub fn exists(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
 pub fn uid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
     const cwd: std.Io.Dir = .cwd();
 
-    const lock = lock: {
-        break :lock cwd.openFile(io, paths.weft_workspace_uid, .{
-            .lock = .exclusive,
-            .mode = .read_write,
-        }) catch |err|
-            if (err == error.FileNotFound)
-                break :lock try cwd.createFile(io, paths.weft_workspace_uid, .{
-                    .lock = .exclusive,
-                    .read = true,
-                })
-            else
-                return err;
-    };
+    const lock = try cwd.createFile(io, paths.weft_workspace_uid, .{
+        .truncate = false,
+        .read = true,
+        .lock = .exclusive,
+    });
     defer lock.close(io);
 
     const uid_path = try gpa.print(paths.workspace_uid, .{self.name});

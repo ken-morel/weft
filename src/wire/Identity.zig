@@ -51,12 +51,14 @@ pub fn read(io: std.Io, dir: std.Io.Dir, filename: []const u8, allow_insecure: b
     const stat = try file.stat(io);
     if (builtin.os.tag != .windows)
         if (!allow_insecure and (stat.permissions.toMode() & 0o777) != domain.read_only_user_permissions.toMode())
-            return error.InsecurePermissions
-        else if (stat.size != seed_length)
-            return error.InvalidKeyFile;
+            return error.InsecurePermissions;
+    if (stat.size != seed_length)
+        return error.InvalidKeyFile;
 
     var seed: [seed_length]u8 = undefined;
-    _ = try file.readPositionalAll(io, &seed, 0);
+    const n = try file.readPositionalAll(io, &seed, 0);
+    if (n != seed_length)
+        return error.InvalidKeyFile;
     return fromSeed(seed);
 }
 

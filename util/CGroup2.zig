@@ -93,7 +93,21 @@ pub fn initAbsolute(gpa: std.mem.Allocator, path: []const u8) !@This() {
     return .initAbsoluteTake(try gpa.dupe(u8, path));
 }
 
+fn isSafeCgroupName(name: []const u8, allow_slash: bool) bool {
+    if (name.len == 0 or name[0] == '/')
+        return false;
+    if (!allow_slash and std.mem.indexOfScalar(u8, name, '/') != null)
+        return false;
+    var iter = std.mem.splitScalar(u8, name, '/');
+    return while (iter.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, "..") or std.mem.indexOfScalar(u8, part, 0) != null)
+            break false;
+    } else true;
+}
+
 pub fn init(gpa: std.mem.Allocator, name: []const u8) !@This() {
+    if (!isSafeCgroupName(name, true))
+        return error.InvalidCgroupName;
     return .initAbsoluteTake(try std.fs.path.join(gpa, &.{ cgroup_root, name }));
 }
 
@@ -113,6 +127,8 @@ pub fn destroy(self: @This(), io: std.Io) !void {
 }
 
 pub fn child(self: @This(), gpa: std.mem.Allocator, sub_name: []const u8) !@This() {
+    if (!isSafeCgroupName(sub_name, false))
+        return error.InvalidCgroupName;
     return .initAbsoluteTake(try std.fs.path.join(gpa, &.{ self.path, sub_name }));
 }
 

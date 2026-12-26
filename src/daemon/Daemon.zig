@@ -391,14 +391,8 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
         self.clients.release(self.io);
     } else {
         log.warn("rejecting client: key not authorized", .{});
-        var reject_msg: Crypt.ServerChallenge = .{
-            .status = .unauthorized,
-            .challenge = undefined,
-            .server_nonce = undefined,
-            .server_temp_pub = undefined,
-            .queue_size = 0,
-            .max_zockets = 0,
-        };
+        var reject_msg: Crypt.ServerChallenge = std.mem.zeroes(Crypt.ServerChallenge);
+        reject_msg.status = .unauthorized;
         try writer.writeAll(std.mem.asBytes(&reject_msg));
         try writer.flush();
         return error.ClientUnauthorized;

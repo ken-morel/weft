@@ -218,11 +218,16 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
         const header: Header = @fromBackingInt(try self.reader.takeInt(u64, .little));
         switch (header.kind) {
             .open => {
-                std.debug.assert(header.initiator);
+                if (!header.initiator)
+                    return error.InvalidPort;
                 if (header.port >= self.foreign.len)
                     return error.InvalidPort;
 
                 try self.ports_lock.lock(io);
+                if (self.foreign[header.port] != null) {
+                    self.ports_lock.unlock(io);
+                    return error.InvalidPort;
+                }
                 const maybe_port = self.findFreePort();
                 if (maybe_port) |port| {
                     self.resetPort(port, header.generation, header.port);

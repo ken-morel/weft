@@ -23,7 +23,7 @@ fn expect(reader: *std.Io.Reader, expected: []const u8, buf: []u8) !void {
 fn checkName(name: []const u8) !void {
     if (name.len == 0 or
         std.mem.findAny(u8, name, &.{ '/', 0 }) != null or
-        std.mem.startsWith(u8, name, "..") or std.mem.eql(u8, name, "."))
+        std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, "."))
     {
         log.err("Invalid archive name: {s}", .{name});
         return error.InvalidArchivePath;
@@ -47,6 +47,8 @@ pub fn unpack(
     var path_buf: [4 << 10]u8 = undefined;
     var path_len: usize = 0;
 
+    if (root.len >= path_buf.len)
+        return error.PathTooLong;
     @memcpy(path_buf[0..root.len], root);
     path_len = root.len;
 
@@ -56,6 +58,8 @@ pub fn unpack(
     };
     var stack: std.ArrayList(State) = .empty;
     defer stack.deinit(gpa);
+
+    var parsed_root = false;
 
     while (true) {
         const tok = take(r, tok_buf) catch |err| {
@@ -70,9 +74,10 @@ pub fn unpack(
             if (std.mem.eql(u8, next, "type")) {
                 const type_str = try take(r, tok_buf);
                 const current_path = path_buf[0..path_len];
+                parsed_root = true;
 
                 if (std.mem.eql(u8, type_str, "directory")) {
-                    try cwd.createDirPath(io, current_path);
+                    try cwd.createDir(io, current_path, .default_dir);
                     try stack.append(gpa, .{ .ctx = .dir_node, .prev_len = path_len });
                 } else if (std.mem.eql(u8, type_str, "regular")) {
                     var next_tok = try take(r, tok_buf);
@@ -87,7 +92,7 @@ pub fn unpack(
 
                     const file_len = try r.takeInt(u64, .little);
 
-                    var file = try cwd.createFile(io, current_path, .{ .truncate = true });
+                    var file = try cwd.createFile(io, current_path, .{ .exclusive = true });
                     defer file.close(io);
 
                     var remaining = file_len;
@@ -134,4 +139,7 @@ pub fn unpack(
             // nothing
         } else return error.UnexpectedToken;
     }
+
+    if (!parsed_root or stack.items.len != 0)
+        return error.UnexpectedEndOfStream;
 }

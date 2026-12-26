@@ -46,6 +46,9 @@ pub fn run(
         return error.InvalidRemote;
     };
 
+    if (!Weft.isValidArtifactName(name))
+        return error.InvalidArtifactName;
+
     const artifact_path = try project.artifactDirPath(gpa, io, dep_id, name);
     defer gpa.free(artifact_path);
 

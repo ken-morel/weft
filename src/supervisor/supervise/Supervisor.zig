@@ -90,7 +90,7 @@ pub fn run(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir) 
 
         self.enter_serving = false;
 
-        if (ready.timedOut() and self.handleTimeout(gpa, io))
+        if (self.handleTimeout(gpa, io))
             continue;
 
         if (ready.isReadable(1))
@@ -174,6 +174,8 @@ fn unlinkSocket(gpa: std.mem.Allocator, io: std.Io, task: Task) void {
 }
 
 fn nextTimeoutMs(self: *const @This(), io: std.Io) ?i32 {
+    if (self.timed_out)
+        return null;
     const next_dl: ?i96 = if (!self.serving)
         if (self.task_deadline_ns) |d|
             if (self.service_deadline_ns) |sd|
@@ -202,7 +204,7 @@ fn handleTimeout(self: *@This(), gpa: std.mem.Allocator, io: std.Io) bool {
         self.timed_out = true;
         self.sandbox.kill(gpa, io);
         break :task_timeout true;
-    } else if (!self.serving and self.service_deadline_ns != null and poll_now >= (self.service_deadline_ns orelse unreachable))
+    } else if (!self.timed_out and !self.serving and self.service_deadline_ns != null and poll_now >= (self.service_deadline_ns orelse unreachable))
         switch ((self.spec.service orelse unreachable).ready) {
             .after => service_ready: {
                 self.enter_serving = true;

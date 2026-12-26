@@ -123,11 +123,17 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
             return error.ExpectedPackHeader;
 
         switch (data[4]) {
-            @backingInt(proto.PackType.header) => if (status) |s| {
-                const total_files = std.mem.readInt(u64, data[5..13], .little);
-                s.total += total_files;
+            @backingInt(proto.PackType.header) => {
+                if (data.len != 13)
+                    return error.InvalidPack;
+                if (status) |s| {
+                    const total_files = std.mem.readInt(u64, data[5..13], .little);
+                    s.total += total_files;
+                }
             },
             @backingInt(proto.PackType.file) => {
+                if (data.len <= 13)
+                    return error.InvalidPack;
                 const size = std.mem.readInt(u64, data[5..13], .little);
                 try packer.put(io, .{ .file = data[13..] });
                 if (status) |s| {

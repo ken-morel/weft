@@ -95,6 +95,7 @@ fn createTake(
     switch (challenge_msg.status) {
         .ok => {},
         .unauthorized => return error.ClientUnauthorized,
+        else => return error.InvalidServerChallenge,
     }
 
     const sign_data = Crypt.makeSignData(&challenge_msg.challenge, &challenge_msg.server_temp_pub);

@@ -13,6 +13,7 @@ cgroup: ?CGroup2,
 child_pid: std.posix.pid_t,
 pid_fd: EventFd,
 isolate: DaemonInstall.Isolate,
+reaped: bool = false,
 
 pub fn start(
     gpa: std.mem.Allocator,
@@ -71,12 +72,14 @@ pub fn start(
 }
 
 pub fn deinit(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+    if (!self.reaped)
+        self.pid_fd.sendSignal(.KILL) catch {};
     self.pid_fd.deinit();
     if (self.cgroup) |*cg| {
         cg.kill(gpa, io) catch {};
         cg.destroy(io) catch {};
         cg.deinit(gpa);
-    } else if (!self.isolate.cgroups) {
+    } else if (!self.isolate.cgroups and !self.reaped) {
         _ = std.os.linux.kill(-self.child_pid, .KILL);
         _ = std.os.linux.kill(self.child_pid, .KILL);
     }
@@ -84,13 +87,15 @@ pub fn deinit(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
 }
 
 pub fn kill(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
-    if (self.cgroup) |*cg|
+    if (self.cgroup) |*cg| {
+        if (!self.reaped)
+            self.pid_fd.sendSignal(.KILL) catch {};
         cg.kill(
             gpa,
             io,
         ) catch |err|
-            log.warn("failed to kill cgroup: {s}", .{@errorName(err)})
-    else {
+            log.warn("failed to kill cgroup: {s}", .{@errorName(err)});
+    } else {
         _ = std.os.linux.kill(-self.child_pid, .KILL);
         _ = std.os.linux.kill(self.child_pid, .KILL);
     }
@@ -124,13 +129,14 @@ pub fn unfreeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
     }
 }
 
-pub fn wait(self: *const @This(), killed: bool) !?std.process.Child.Term {
+pub fn wait(self: *@This(), killed: bool) !?std.process.Child.Term {
     var child_status: u32 = 0;
     const res = std.os.linux.waitpid(self.child_pid, @ptrCast(&child_status), 0);
     const err = std.os.linux.errno(res);
-    return if (err == .INTR)
-        null
-    else if (err != .SUCCESS)
+    if (err == .INTR or (err == .SUCCESS and std.os.linux.W.IFSTOPPED(child_status)))
+        return null;
+    self.reaped = true;
+    return if (err != .SUCCESS)
         if (killed)
             .{ .signal = .KILL }
         else wait_err: {
@@ -141,8 +147,6 @@ pub fn wait(self: *const @This(), killed: bool) !?std.process.Child.Term {
         .{ .exited = std.os.linux.W.EXITSTATUS(child_status) }
     else if (std.os.linux.W.IFSIGNALED(child_status))
         .{ .signal = std.os.linux.W.TERMSIG(child_status) }
-    else if (std.os.linux.W.IFSTOPPED(child_status))
-        null
     else
         .{ .unknown = child_status };
 }

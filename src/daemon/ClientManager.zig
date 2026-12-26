@@ -514,40 +514,39 @@ pub fn update(
         });
 
     if (next_daemon_perms) |dp|
-        if (dp.eql(.none))
+        if (dp.eql(.none)) {
             client_dir.deleteTree(io, "daemon") catch |err|
                 if (err != error.FileNotFound)
-                    return err
-                else {
-                    const daemon_dir = try client_dir.createDirPathOpen(
-                        io,
-                        "daemon",
-                        .{ .open_options = .{ .iterate = true } },
-                    );
-                    defer daemon_dir.close(io);
-                    try dp.writeDir(io, daemon_dir);
-                };
+                    return err;
+        } else {
+            const daemon_dir = try client_dir.createDirPathOpen(
+                io,
+                "daemon",
+                .{ .open_options = .{ .iterate = true } },
+            );
+            defer daemon_dir.close(io);
+            try dp.writeDir(io, daemon_dir);
+        };
 
     for (ws_updates.items) |u| {
         const pattern, const maybe_perms = u;
-        if (maybe_perms) |perms|
-            if (perms.eql(.none))
-                client_dir.deleteTree(io, pattern) catch |err|
-                    if (err != error.FileNotFound)
-                        return err
-                    else {
-                        const ws_dir = try client_dir.createDirPathOpen(
-                            io,
-                            pattern,
-                            .{ .open_options = .{ .iterate = true } },
-                        );
-                        defer ws_dir.close(io);
-                        try perms.writeDir(io, ws_dir);
-                    }
-            else
+        if (maybe_perms) |perms| {
+            if (perms.eql(.none)) {
                 client_dir.deleteTree(io, pattern) catch |err|
                     if (err != error.FileNotFound)
                         return err;
+            } else {
+                const ws_dir = try client_dir.createDirPathOpen(
+                    io,
+                    pattern,
+                    .{ .open_options = .{ .iterate = true } },
+                );
+                defer ws_dir.close(io);
+                try perms.writeDir(io, ws_dir);
+            }
+        } else client_dir.deleteTree(io, pattern) catch |err|
+            if (err != error.FileNotFound)
+                return err;
     }
 
     if (new_name) |nn|

@@ -142,6 +142,8 @@ pub const InitSystem = enum {
                     return if (e != error.FileNotFound)
                         e;
                 const pid = std.fmt.parseInt(i32, std.mem.trim(u8, pid_content, " \n\r\t"), 10) catch return;
+                if (pid <= 1)
+                    return;
                 _ = std.os.linux.kill(pid, .TERM);
                 std.Io.Dir.cwd().deleteFile(io, paths.weft_pid) catch {};
                 return;

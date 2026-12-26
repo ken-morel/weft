@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const domain = @import("../domain/domain.zig");
 const Term = @import("../domain/Term.zig");
 const Glob = @import("Glob");
 const Walker = @import("Walker");
@@ -27,8 +28,12 @@ pub fn createSources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInst
 
     source: for (sources) |source| {
         const name, const spec = source;
+        if (!domain.isValidName(name, false))
+            return error.InvalidName;
         var source_iter = std.mem.splitScalar(u8, spec, '\n');
         const folder = std.mem.trim(u8, source_iter.next() orelse unreachable, " \t\r");
+        if (!domain.isSafeRelPath(folder))
+            return error.InvalidPath;
         const source_dir_path = source_dir_path: {
             const source_name = try std.mem.join(gpa, "", &.{ "@", name });
             defer gpa.free(source_name);

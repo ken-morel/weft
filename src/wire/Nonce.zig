@@ -23,7 +23,9 @@ pub fn random(io: std.Io) !@This() {
     const base = chacha.random().int(u128);
     return init(base);
 }
-pub fn inc(self: *@This()) void {
+pub fn inc(self: *@This()) !void {
+    if (self.counter == std.math.maxInt(u64))
+        return error.NonceExhausted;
     self.counter += 1;
 }
 pub fn dec(self: *@This()) void {

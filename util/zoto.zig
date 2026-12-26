@@ -479,7 +479,14 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             return result;
         },
 
-        inline .@"enum" => return @fromBackingInt(try readInt(src, std.meta.BackingInt(T))),
+        inline .@"enum" => |e| {
+            const raw = try readInt(src, std.meta.BackingInt(T));
+            return if (comptime e.mode == .exhaustive)
+                std.enums.fromInt(T, raw) orelse
+                    return error.InvalidByte
+            else
+                @fromBackingInt(raw);
+        },
         inline .@"union" => |u| {
             const tag_id = try readByte(src);
             const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
@@ -502,13 +509,17 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
         inline .pointer => |p| switch (p.size) {
             inline .slice => {
                 const len = try readInt(src, u64);
+                const len_usize = std.math.cast(usize, len) orelse
+                    return error.BufferTooSmall;
                 if (p.child == u8)
-                    return try readSlice(src, len)
+                    return try readSlice(src, len_usize)
                 else if (ara) |alloc_| {
-                    var slice = try alloc_.alloc(p.child, len);
+                    if (@sizeOf(p.child) > 0 and len_usize > src.len)
+                        return error.BufferTooSmall;
+                    var slice = try alloc_.alloc(p.child, len_usize);
                     errdefer alloc_.free(slice);
 
-                    for (0..len) |i|
+                    for (0..len_usize) |i|
                         slice[i] = if (comptime @typeInfo(p.child) == .error_set)
                             (try deserializeErrorSet(src, p.child)).err
                         else
@@ -516,9 +527,11 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
 
                     return slice;
                 } else if (comptime !hasPointers(p.child)) {
-                    const raw_bytes = try readSlice(src, len * @sizeOf(p.child));
+                    const byte_len = std.math.mul(usize, len_usize, @sizeOf(p.child)) catch
+                        return error.BufferTooSmall;
+                    const raw_bytes = try readSlice(src, byte_len);
                     const typed_ptr: [*]const p.child = @ptrCast(@alignCast(raw_bytes.ptr));
-                    return @constCast(typed_ptr[0..len]);
+                    return @constCast(typed_ptr[0..len_usize]);
                 } else {
                     log.err("allocator required to deserialize {s}", .{@typeName(T)});
                     return error.AllocationRequired;

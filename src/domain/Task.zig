@@ -257,12 +257,19 @@ fn readSupervisorPid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {
         else
             err;
     const trimmed = std.mem.trim(u8, pid_str, " \t\r\n");
-    return std.fmt.parseInt(i32, trimmed, 10) catch null;
+    const pid = std.fmt.parseInt(i32, trimmed, 10) catch return null;
+    return if (pid <= 1)
+        null
+    else
+        pid;
 }
 
 pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
     log.debug("killing task {f}", .{self.id});
+    if (try self.probeLock(gpa, io)) |locked|
+        if (!locked)
+            return error.ProcessNotFound;
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TERM);
     switch (std.os.linux.errno(rc)) {
@@ -276,6 +283,9 @@ pub fn kill(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
     log.debug("freezing task {f}", .{self.id});
+    if (try self.probeLock(gpa, io)) |locked|
+        if (!locked)
+            return error.ProcessNotFound;
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .TSTP);
     switch (std.os.linux.errno(rc)) {
@@ -289,6 +299,9 @@ pub fn freeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
 pub fn unfreeze(self: @This(), gpa: std.mem.Allocator, io: std.Io) !void {
     const log = std.log.scoped(.task_io);
     log.debug("unfreezing task {f}", .{self.id});
+    if (try self.probeLock(gpa, io)) |locked|
+        if (!locked)
+            return error.ProcessNotFound;
     const pid = try self.readSupervisorPid(gpa, io) orelse return error.ProcessNotFound;
     const rc = std.os.linux.kill(pid, .CONT);
     switch (std.os.linux.errno(rc)) {

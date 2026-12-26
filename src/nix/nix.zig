@@ -14,26 +14,32 @@ const max_http_attempts: usize = 4;
 
 pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore) anyerror!void {
     const log = std.log.scoped(.installPackage);
+    var last_err: anyerror = error.DownloadFailed;
     for (0..max_nix_install_retries) |i|
         if (_installPackage(gpa, io, client, pkg_id, permits, i > 0))
             break
         else |err| {
             log.err("Error installing package {s}: {any}", .{ pkg_id, err });
+            last_err = err;
             switch (err) {
                 error.InvalidNarInfo, error.InvalidHttpResponse, error.EndOfStream, error.DownloadFailed => log.info(
                     "retrying for the {d}'th time",
                     .{i},
                 ),
-                else => break,
+                else => return err,
             }
         }
-    else
+    else {
         log.err("Failed to install {s} after {d} retries", .{ pkg_id, max_nix_install_retries });
+        return last_err;
+    }
 }
 fn _installPackage(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, pkg_id: []const u8, permits: *std.Io.Semaphore, force: bool) anyerror!void {
     const log = std.log.scoped(.nix);
     const cwd: std.Io.Dir = .cwd();
 
+    if (pkg_id.len < 32)
+        return error.InvalidHash;
     const pkg_hash = pkg_id[0..32];
 
     const pkg_store_path = try std.fs.path.join(gpa, &.{ paths.weft_nix_store, pkg_id });
@@ -121,7 +127,10 @@ pub fn cacheNarinfo(gpa: std.mem.Allocator, io: std.Io, info: NarInfo, force: bo
     const narinfo_dir = try cwd.openDir(io, paths.weft_nix_narinfo, .{});
     defer narinfo_dir.close(io);
 
-    const hash = std.fs.path.basename(info.store_path)[0..32];
+    const store_base = std.fs.path.basename(info.store_path);
+    if (store_base.len < 32)
+        return error.InvalidNarInfo;
+    const hash = store_base[0..32];
     const filename = try gpa.print(paths.weft_nix_narinfo_file, .{hash});
     defer gpa.free(filename);
     var atomic = try narinfo_dir.createFileAtomic(io, filename, .{
@@ -223,6 +232,8 @@ pub fn downloadNar(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client,
     const cwd: std.Io.Dir = .cwd();
 
     const pkg_id = std.fs.path.basename(narinfo.store_path);
+    if (pkg_id.len < 32)
+        return error.InvalidNarInfo;
     const pkg_hash = pkg_id[0..32];
 
     const locks_dir = try cwd.createDirPathOpen(io, download_locks_dir, .{});

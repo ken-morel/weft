@@ -246,7 +246,7 @@ pub fn pluginCallLeaky(
     const plugin = try self.lockPlugin(io, name) orelse return error.PluginNotLoaded;
     defer self.releasePlugin(io);
     var zocket = try plugin.warp.connect(io);
-    errdefer zocket.close(io) catch {};
+    defer zocket.close(io) catch {};
 
     {
         const payload = try zoto.serializeAlloc(

@@ -10,7 +10,7 @@ pub fn now(io: std.Io) !UUIDv7 {
     try io.randomSecure(&bytes);
 
     const now_ms = std.Io.Clock.now(.real, io).toMilliseconds();
-    std.mem.writeInt(u48, bytes[0..6], @intCast(now_ms), .big);
+    std.mem.writeInt(u48, bytes[0..6], @intCast(@max(0, now_ms)), .big);
 
     bytes[6] = (bytes[6] & 0b00001111) | 0b01110000;
     bytes[8] = (bytes[8] & 0b00111111) | 0b10000000;
@@ -63,7 +63,7 @@ pub fn parse(input: []const u8) !UUIDv7 {
     var in_idx: usize = 0;
 
     while (in_idx < input.len) {
-        if (input[in_idx] == '-') {
+        if (in_idx == 8 or in_idx == 13 or in_idx == 18 or in_idx == 23) {
             in_idx += 1;
             continue;
         }
@@ -75,6 +75,9 @@ pub fn parse(input: []const u8) !UUIDv7 {
         out_idx += 1;
         in_idx += 2;
     }
+
+    if (out_idx != 16)
+        return error.InvalidLength;
 
     return self;
 }

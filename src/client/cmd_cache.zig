@@ -24,14 +24,14 @@ fn parseTarget(spec: []const u8) !Target {
     if (dot) |idx| {
         const remote = spec[0..idx];
         const cache = spec[idx + 1 ..];
-        if (remote.len == 0 or cache.len == 0)
+        if (!domain.isValidName(remote, false) or !domain.isValidName(cache, false))
             return error.InvalidTarget
         else
             return .{
                 .remote = remote,
                 .cache = cache,
             };
-    } else if (spec.len == 0)
+    } else if (!domain.isValidName(spec, false))
         return error.InvalidTarget
     else
         return .{

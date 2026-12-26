@@ -97,10 +97,10 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             const to_read = @min(size - offset, 3 << 10);
             const buff = try balloc.alloc(u8, to_read);
 
-            _ = try logs_file.readPositionalAll(io, buff, offset);
-            const end_offset = offset + to_read;
+            const n = try logs_file.readPositionalAll(io, buff, offset);
+            const end_offset = offset + n;
             break :read_logs .{
-                .data = buff,
+                .data = buff[0..n],
                 .end_offset = end_offset,
                 .more = size -| end_offset,
             };
@@ -260,7 +260,7 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
         while (try iter.next(io)) |entry| {
             if (entry.kind != .directory)
                 continue;
-            const dep_id = try Deployment.Id.parse(entry.name);
+            const dep_id = Deployment.Id.parse(entry.name) catch continue;
             if (dep_id.eql(spec.id.deployment))
                 continue;
             try ids.append(alloc, dep_id);
@@ -315,8 +315,11 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
             .name = try alloc.dupe(u8, client.name),
             .perms = client.workspace(plan.base.id.workspace),
             .host_mount = client.daemon.has(.host_mount),
+            .plugin_call = client.daemon.has(.plugin_call),
         };
     };
+    if (plan.calls.len > 0 and !auth.plugin_call)
+        return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .plugin_call permission", .{auth.name})) };
     if (!auth.perms.has(.task_spawn))
         return .{ .err = .take("Unauthorized", try resp_ara.print("client '{s}' lacks .task_spawn permission in workspace '{s}'", .{ auth.name, plan.base.id.workspace })) };
     if (!try (Workspace{ .name = plan.base.id.workspace }).exists(gpa, daemon.io) and !auth.perms.has(.create))

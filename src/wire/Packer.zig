@@ -1,4 +1,5 @@
 const std = @import("std");
+const domain = @import("../domain/domain.zig");
 
 const Pack = union(enum) {
     file: []const u8,
@@ -72,13 +73,19 @@ pub fn get(self: *@This(), io: std.Io, buffer: []u8) !?Pack {
 pub fn put(self: *@This(), io: std.Io, pack: Pack) !void {
     switch (pack) {
         .folder => |path| {
+            if (!domain.isSafeRelPath(path))
+                return error.InvalidPath;
             try self.root.createDirPath(io, path);
         },
         .file => |path| {
+            if (!domain.isSafeRelPath(path))
+                return error.InvalidPath;
             if (std.fs.path.dirname(path)) |parent_dir|
                 try self.root.createDirPath(io, parent_dir);
-            if (self.handle) |h|
+            if (self.handle) |h| {
                 h.close(io);
+                self.handle = null;
+            }
             self.handle = try self.root.createFile(io, path, .{ .truncate = true });
         },
         .data => |data| {

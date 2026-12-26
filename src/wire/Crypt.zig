@@ -26,7 +26,7 @@ pub fn encrypt(self: *@This(), tag: *[16]u8, data: []u8) !void {
     if (data.len > packet_size)
         return error.MessageToLarge;
     const nonce = self.nonce.toBytes();
-    self.inc();
+    try self.inc();
     XChaCha20Poly1305.encrypt(
         data,
         tag,
@@ -42,7 +42,7 @@ pub fn decrypt(self: *@This(), tag: *[16]u8, data: []u8) !void {
     if (data.len > packet_size)
         return error.MessageToLarge;
     const nonce = self.nonce.toBytes();
-    self.inc();
+    try self.inc();
 
     try XChaCha20Poly1305.decrypt(
         data,
@@ -54,8 +54,8 @@ pub fn decrypt(self: *@This(), tag: *[16]u8, data: []u8) !void {
     );
 }
 
-pub fn inc(self: *@This()) void {
-    self.nonce.inc();
+pub fn inc(self: *@This()) !void {
+    return try self.nonce.inc();
 }
 pub fn dec(self: *@This()) void {
     self.nonce.dec();
@@ -74,6 +74,7 @@ pub const ServerChallenge = extern struct {
     pub const Status = enum(u8) {
         ok = 0,
         unauthorized = 1,
+        _,
     };
 
     status: Status,

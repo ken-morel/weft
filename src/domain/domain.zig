@@ -2,17 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub fn randomSecure(io: std.Io, buf: []u8) !void {
-    const log = std.log.scoped(.default);
-    io.randomSecure(buf) catch |err| if (err == error.EntropyUnavailable) {
-        const S = struct {
-            var warned = false;
-        };
-        if (!S.warned) {
-            S.warned = true;
-            log.warn("CSPRNG unavailable ({any}); falling back to non-cryptographic io.random", .{err});
-        }
-        io.random(buf);
-    } else return err;
+    return try io.randomSecure(buf);
 }
 
 pub const read_only_user_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
@@ -121,7 +111,7 @@ pub fn spawnDetach(_: std.Io, spawn_options: std.process.SpawnOptions) !void {
 
 pub fn chown(parent: std.Io.Dir, sub_path: [:0]const u8, uid: u32, gid: u32) !void {
     const log = std.log.scoped(.domain_chown);
-    const errno = std.os.linux.errno(std.os.linux.fchownat(parent.handle, sub_path.ptr, uid, gid, 0));
+    const errno = std.os.linux.errno(std.os.linux.fchownat(parent.handle, sub_path.ptr, uid, gid, std.os.linux.AT.SYMLINK_NOFOLLOW));
     if (errno != .SUCCESS) {
         log.err("Chown on {s} to {d}:{d} failed with errno {any}", .{ sub_path, uid, gid, errno });
         return error.ChownFailed;
@@ -129,6 +119,8 @@ pub fn chown(parent: std.Io.Dir, sub_path: [:0]const u8, uid: u32, gid: u32) !vo
 }
 
 pub fn createDirPathOwned(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid: u32) !void {
+    if (!isSafeRelPath(sub_path))
+        return error.InvalidPath;
     try dir.createDirPath(io, sub_path);
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     var end: usize = 0;

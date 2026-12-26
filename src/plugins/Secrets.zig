@@ -241,6 +241,9 @@ pub fn call(
     const io = self.io;
     var namespace: Scope.Namespace = .empty;
 
+    if (!domain.isValidName(req.task.workspace, true))
+        return .{ .err = .take("InvalidArgument", try ctx.ara.print("invalid workspace name '{s}'", .{req.task.workspace})) };
+
     if (std.mem.cutPrefix(u8, req.spec, "get:")) |names| {
         if (names.len == 0)
             return .{ .err = .take("InvalidArgument", "expected at least one secret name after 'get:'") };

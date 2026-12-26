@@ -687,8 +687,8 @@ pub fn runTask(
     defer fetcher.deinit(io);
 
     var group: std.Io.Group = .init;
-    errdefer group.await(io) catch {};
     errdefer deployment.save(io, project) catch {};
+    errdefer group.await(io) catch {};
 
     try src.createSources(alloc, io, term, inst, project, deployment);
 
@@ -840,7 +840,7 @@ pub fn spawnStep(
             };
             defer gpa.free(script_path);
 
-            break :file_script project.dir.readFileAlloc(io, script_path, gpa, .limited(60 * 1024)) catch |err| {
+            break :file_script project.dir.readFileAlloc(io, script_path, alloc, .limited(60 * 1024)) catch |err| {
                 if (err == error.FileNotFound)
                     log.err("Script {s} does not exist, cannot run pipeline {s}", .{ script_path, pipeline.name })
                 else if (err == error.FileTooBig)
@@ -850,8 +850,6 @@ pub fn spawnStep(
         },
         .nothing => null,
     };
-    defer if (script_content) |s|
-        gpa.free(s);
 
     const plan: Task.Plan = try .resolveLeaky(
         gpa,
