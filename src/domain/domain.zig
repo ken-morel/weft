@@ -118,18 +118,55 @@ pub fn chown(parent: std.Io.Dir, sub_path: [:0]const u8, uid: u32, gid: u32) !vo
     }
 }
 
-pub fn createDirPathOwned(io: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid: u32) !void {
+pub fn openDirPathSafe(dir: std.Io.Dir, sub_path: []const u8, uid: ?u32) !std.Io.Dir {
     if (!isSafeRelPath(sub_path))
         return error.InvalidPath;
-    try dir.createDirPath(io, sub_path);
-    var buf: [std.posix.PATH_MAX]u8 = undefined;
-    var end: usize = 0;
-    while (end < sub_path.len) {
-        end = std.mem.findScalarPos(u8, sub_path, end + 1, '/') orelse sub_path.len;
-        if (end > buf.len - 1)
-            return error.NameTooLong;
-        @memcpy(buf[0..end], sub_path[0..end]);
-        buf[end] = 0;
-        try chown(dir, buf[0..end :0], uid, uid);
+
+    var cur_fd = dir.handle;
+    var owns_fd = false;
+    errdefer if (owns_fd) {
+        _ = std.os.linux.close(cur_fd);
+    };
+
+    var iter = std.mem.splitScalar(u8, sub_path, '/');
+    while (iter.next()) |part| {
+        if (part.len == 0)
+            continue;
+        const seg_z = try std.posix.toPosixPath(part);
+        const mk_err = std.os.linux.errno(std.os.linux.mkdirat(cur_fd, &seg_z, 0o755));
+        if (mk_err == .SUCCESS) {
+            if (uid) |u|
+                try chown(.{ .handle = cur_fd }, std.mem.sliceTo(&seg_z, 0), u, u);
+        } else if (mk_err != .EXIST)
+            return error.CreateDirFailed;
+
+        const next_rc = std.os.linux.openat(
+            cur_fd,
+            &seg_z,
+            .{
+                .ACCMODE = .RDONLY,
+                .DIRECTORY = true,
+                .NOFOLLOW = true,
+                .CLOEXEC = true,
+            },
+            0,
+        );
+        if (std.os.linux.errno(next_rc) != .SUCCESS)
+            return error.UnsafePath;
+
+        if (owns_fd)
+            _ = std.os.linux.close(cur_fd);
+        cur_fd = @intCast(next_rc);
+        owns_fd = true;
     }
+
+    return if (!owns_fd)
+        error.InvalidPath
+    else
+        .{ .handle = cur_fd };
+}
+
+pub fn createDirPathOwned(_: std.Io, dir: std.Io.Dir, sub_path: []const u8, uid: ?u32) !void {
+    const leaf = try openDirPathSafe(dir, sub_path, uid);
+    _ = std.os.linux.close(leaf.handle);
 }

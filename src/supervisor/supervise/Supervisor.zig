@@ -162,8 +162,16 @@ fn listenSocket(
         std.Io.Dir.deleteFileAbsolute(io, sock_path) catch {};
     }
 
+    if (std.os.linux.errno(std.os.linux.fchmodat(std.os.linux.AT.FDCWD, sock_path.ptr, 0o600)) != .SUCCESS)
+        return error.ChmodFailed;
     try domain.chown(cwd, sock_path, uid, uid);
-    _ = std.os.linux.fchmodat(std.os.linux.AT.FDCWD, sock_path.ptr, 0o600);
+    const fl_rc = std.os.linux.fcntl(srv.socket.handle, std.os.linux.F.GETFL, 0);
+    if (std.os.linux.errno(fl_rc) == .SUCCESS)
+        _ = std.os.linux.fcntl(
+            srv.socket.handle,
+            std.os.linux.F.SETFL,
+            fl_rc | @backingInt(std.os.linux.O{ .NONBLOCK = true }),
+        );
     return srv;
 }
 
@@ -257,6 +265,22 @@ fn handleSocket(self: *@This(), io: std.Io) void {
     var conn = self.srv.accept(io) catch return;
     defer conn.close(io);
 
+    const tv: std.os.linux.timeval = .{ .sec = 0, .usec = 250_000 };
+    _ = std.os.linux.setsockopt(
+        conn.socket.handle,
+        std.os.linux.SOL.SOCKET,
+        std.os.linux.SO.RCVTIMEO,
+        std.mem.asBytes(&tv).ptr,
+        @sizeOf(std.os.linux.timeval),
+    );
+    _ = std.os.linux.setsockopt(
+        conn.socket.handle,
+        std.os.linux.SOL.SOCKET,
+        std.os.linux.SO.SNDTIMEO,
+        std.mem.asBytes(&tv).ptr,
+        @sizeOf(std.os.linux.timeval),
+    );
+
     var rbuf: [256]u8 = undefined;
     var reader = conn.reader(io, &rbuf);
     _ = reader.interface.fillMore() catch {};
@@ -337,6 +361,7 @@ fn transitionToServing(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: 
             cwd,
             self.task,
             self.spec.outputs,
+            true,
         ) catch |err|
             log.warn("failed to harvest service outputs: {s}", .{@errorName(err)});
         self.harvested = true;

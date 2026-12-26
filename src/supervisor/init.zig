@@ -64,6 +64,9 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
     defer if (cgroup_procs_file) |f|
         f.close(io);
 
+    if (!isolate.cgroups or (!isolate.mount and !isolate.pid))
+        _ = std.os.linux.setsid();
+
     if (isolate.mount) {
         const isolate_bin = isolate.bin or spec.tune.io.isolate_host_bin;
         var flags: usize = std.os.linux.CLONE.NEWNS | std.os.linux.CLONE.NEWUTS | std.os.linux.CLONE.NEWIPC;
@@ -268,6 +271,10 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                 defer _ = barena.reset(.retain_capacity);
                 const target_keep = try std.fs.path.joinZ(balloc, &.{ "work", k.@"1" });
                 try domain.createDirPathOwned(io, rootfs_dir, target_keep, uid);
+            }
+            for (spec.keep) |k| {
+                defer _ = barena.reset(.retain_capacity);
+                const target_keep = try std.fs.path.joinZ(balloc, &.{ "work", k.@"1" });
                 const host_keep = try balloc.printSentinel(
                     paths.keep,
                     task.id.w_(k.@"0"),
@@ -291,11 +298,38 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                             try balloc.printSentinel("{s}/{s}", .{ host_cwd, source }, 0);
                         if (cwd.openDir(io, source_host, .{})) |d| {
                             d.close(io);
-                            rootfs_dir.createDirPath(io, target) catch {};
+                            try domain.createDirPathOwned(io, rootfs_dir, target, null);
                         } else |_| {
-                            if (std.fs.path.dirname(target)) |p|
-                                try rootfs_dir.createDirPath(io, p);
-                            rootfs_dir.writeFile(io, .{ .data = "", .sub_path = target }) catch {};
+                            const parent, const owns_parent = if (std.fs.path.dirname(target)) |p|
+                                .{ try domain.openDirPathSafe(rootfs_dir, p, null), true }
+                            else
+                                .{ rootfs_dir, false };
+                            defer if (owns_parent) {
+                                _ = std.os.linux.close(parent.handle);
+                            };
+                            const base = std.fs.path.basename(target);
+                            const base_z = try std.posix.toPosixPath(base);
+                            const fd_rc = std.os.linux.openat(
+                                parent.handle,
+                                &base_z,
+                                .{
+                                    .ACCMODE = .WRONLY,
+                                    .CREAT = true,
+                                    .EXCL = true,
+                                    .NOFOLLOW = true,
+                                    .CLOEXEC = true,
+                                },
+                                0o600,
+                            );
+                            switch (std.os.linux.errno(fd_rc)) {
+                                .SUCCESS => _ = std.os.linux.close(@intCast(fd_rc)),
+                                .EXIST => {
+                                    const st = try parent.statFile(io, base, .{ .follow_symlinks = false });
+                                    if (st.kind != .file)
+                                        return error.UnsafePath;
+                                },
+                                else => return error.UnsafePath,
+                            }
                         }
                         try mount.bind(
                             source_host,
@@ -304,7 +338,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                         );
                     },
                     .tmpfs => {
-                        rootfs_dir.createDirPath(io, target) catch {};
+                        try domain.createDirPathOwned(io, rootfs_dir, target, null);
                         try mount.mountFs(
                             "tmpfs",
                             target_nul,
@@ -323,8 +357,6 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
         if (std.os.linux.errno(std.os.linux.chdir("/work")) != .SUCCESS)
             return error.ChdirFailed;
     } else {
-        if (!isolate.pid)
-            _ = std.os.linux.setsid();
         if (isolate.net and spec.tune.net.private) {
             if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWNET)) != .SUCCESS)
                 return error.UnshareFailed;
@@ -389,7 +421,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             const target, const mode, const source = m;
             const target_nul = try balloc.dupeSentinel(u8, target, 0);
             if (std.fs.path.dirname(target)) |p|
-                cwd_dir.createDirPath(io, p) catch {};
+                try domain.createDirPathOwned(io, cwd_dir, p, null);
             switch (mode) {
                 .read, .read_write => {
                     const source_nul = if (std.fs.path.isAbsolute(source))

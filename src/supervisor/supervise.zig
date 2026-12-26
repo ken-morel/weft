@@ -124,7 +124,7 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     if (!harvested) {
         try task.writeStatus(gpa, io, .harvesting);
-        try fs.harvestArtifacts(gpa, io, cwd, task, spec.outputs);
+        try fs.harvestArtifacts(gpa, io, cwd, task, spec.outputs, false);
     }
 
     try task.writeStatus(gpa, io, if (skip) .skipped else .done);
