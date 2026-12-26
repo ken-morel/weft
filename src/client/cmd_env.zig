@@ -148,8 +148,10 @@ fn ensurePackages(
     try view.update(io);
     try term.flush();
 
-    if (final_status) |f| if (f != .done)
-        return error.EnvSetupFailed;
+    if (final_status) |f| {
+        if (f != .done)
+            return error.EnvSetupFailed;
+    } else return error.EnvSetupFailed;
 }
 
 fn resolveEnvsLeaky(
@@ -293,10 +295,11 @@ pub fn run(
     else
         &.{shell};
 
-    const argv_env = try gpa.alloc([]const u8, argv.len + 1);
+    const argv_env = try gpa.alloc([]const u8, argv.len + 2);
     defer gpa.free(argv_env);
-    @memcpy(argv_env[1..], argv);
+    @memcpy(argv_env[2..], argv);
     argv_env[0] = "env";
+    argv_env[1] = "--";
 
     log.info("running command", .{});
     var child = try std.process.spawn(io, .{

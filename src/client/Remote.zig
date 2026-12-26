@@ -129,7 +129,7 @@ pub const Address = union(enum) {
     pub fn resolveLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, addr_str: []const u8, inst: ?ClientInstall, proj: ?Project) !@This() {
         const log = std.log.scoped(.remote_address_resolve);
         if (addr_str.len > 0 and (addr_str[0] == '!' or addr_str[0] == '~')) {
-            const cmd = try parseCmd(gpa, addr_str[1..]);
+            const cmd = try parseCmd(ara, addr_str[1..]);
             if (cmd.len == 0) {
                 log.err("empty command in remote address '{s}'", .{addr_str});
                 return error.EmptyCommand;

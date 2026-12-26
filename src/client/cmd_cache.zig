@@ -157,6 +157,8 @@ pub fn pull(
 
     var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
+    clients.inst = inst;
+    clients.project = project;
 
     var view: View = .init(gpa, term, null);
     defer view.deinit();
@@ -250,6 +252,8 @@ pub fn push(
 
         var clients: *Client.Manager = try .create(gpa, inst.identity, env);
         defer clients.destroy(io);
+        clients.inst = inst;
+        clients.project = project;
 
         var view: View = .init(gpa, term, null);
         defer view.deinit();
@@ -285,6 +289,8 @@ pub fn push(
 
         var clients: *Client.Manager = try .create(gpa, inst.identity, env);
         defer clients.destroy(io);
+        clients.inst = inst;
+        clients.project = project;
 
         var view: View = .init(gpa, term, null);
         defer view.deinit();

@@ -89,6 +89,7 @@ pub fn deinit(self: *@This()) void {
     for (self.tasks.items) |t| {
         self.gpa.free(t.remote);
         self.gpa.free(t.pipeline);
+        self.gpa.free(t.mode);
         if (t.err) |e|
             self.gpa.free(e);
     }
@@ -158,9 +159,10 @@ pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const
         }
 
         if (patch.err) |e| {
+            const new_err = try self.gpa.dupe(u8, e);
             if (t.err) |old|
                 self.gpa.free(old);
-            t.err = try self.gpa.dupe(u8, e);
+            t.err = new_err;
         }
 
         if (patch.log_offset) |offset|

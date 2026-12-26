@@ -205,7 +205,7 @@ pub fn spawn(
     var deployment = try project.loadDeploymentLeaky(gpa, alloc, io, dep_id);
     deployment.config = config;
 
-    return try runner.runTask(alloc, io, term, project, inst, &deployment, step, follow, env);
+    return try runner.runTaskLeaky(gpa, alloc, io, term, project, inst, &deployment, step, follow, env);
 }
 
 const TaskMonitorRow = struct {
@@ -271,8 +271,10 @@ pub fn monitor(
 
     const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
 
-    var clients: *Client.Manager = try .create(alloc, inst.identity, env);
+    var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
+    clients.inst = inst;
+    clients.project = project;
 
     var conn = clients.connect(io, target.remote.address) catch |err| {
         log.err("connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
@@ -499,8 +501,10 @@ pub fn kill(
 
     const target = try resolveTargetLeaky(gpa, alloc, io, project, inst, step, deployment_spec, workspace_override);
 
-    var clients: *Client.Manager = try .create(alloc, inst.identity, env);
+    var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
+    clients.inst = inst;
+    clients.project = project;
 
     var conn = clients.connect(io, target.remote.address) catch |err| {
         log.err("could not reach remote '{s}': {any}", .{ target.remote.name, err });
@@ -553,8 +557,10 @@ pub fn logs(
     var offset: u64 = from;
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
 
-    var clients: *Client.Manager = try .create(alloc, inst.identity, env);
+    var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
+    clients.inst = inst;
+    clients.project = project;
 
     var conn = clients.connect(io, target.remote.address) catch |e| {
         log.err("connection to remote '{s}' failed: {any}", .{ target.remote.name, e });

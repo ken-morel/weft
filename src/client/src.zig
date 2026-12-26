@@ -23,7 +23,7 @@ fn globMatchesPath(glob: Glob, path: []const u8, is_dir: bool) bool {
     return false;
 }
 
-pub fn createSources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInstall, project: Project, deployment: *Deployment) !void {
+pub fn createSourcesLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInstall, project: Project, deployment: *Deployment) !void {
     const sources = deployment.config.getSources();
 
     source: for (sources) |source| {
@@ -121,6 +121,6 @@ pub fn createSources(gpa: std.mem.Allocator, io: std.Io, _: *Term, _: ClientInst
             source_dir_path,
             io,
         );
-        try deployment.addSource(gpa, name);
+        try deployment.addSource(ara, name);
     }
 }

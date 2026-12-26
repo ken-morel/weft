@@ -16,8 +16,9 @@ const Remote = @import("Remote.zig");
 const src = @import("src.zig");
 const View = @import("View.zig");
 
-pub fn runDeployment(
+pub fn runDeploymentLeaky(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     term: *Term,
     project: Project,
@@ -75,6 +76,7 @@ pub fn runDeployment(
 
     try reconcileOnResume(
         gpa,
+        ara,
         io,
         project,
         deployment,
@@ -109,11 +111,11 @@ pub fn runDeployment(
             }
 
             try view.setTask(io, remote.name, step.pipeline, step.mode, .{ .status = .preparing });
-            try deployment.addRunning(gpa, step);
+            try deployment.addRunning(ara, step);
             _ = try spawn(
                 io,
                 spawnStep,
-                .{ gpa, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
+                .{ gpa, ara, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
                 .{ .group = &group },
             );
         }
@@ -157,6 +159,7 @@ pub fn runDeployment(
 
             pollRemote(
                 gpa,
+                ara,
                 io,
                 project,
                 deployment,
@@ -183,6 +186,7 @@ pub fn runDeployment(
 
 fn reconcileOnResume(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     project: Project,
     deployment: *Deployment,
@@ -261,20 +265,20 @@ fn reconcileOnResume(
                         try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .serving, .spawned = true });
                     } else {
                         log.info("task '{s}' on '{s}' is already serving", .{ step.pipeline, step.remote });
-                        try pollItem(gpa, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
+                        try pollItem(gpa, ara, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
                     }
                 },
                 .done, .skipped => {
                     log.info("task '{s}' on '{s}' already finished ({s})", .{ step.pipeline, step.remote, @tagName(s) });
-                    try pollItem(gpa, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
+                    try pollItem(gpa, ara, io, project, deployment, view, fetcher, step.remote, step.pipeline, s, follow);
                 },
                 .not_found, .failed, .killed => {
                     log.info("task '{s}' on '{s}' is {s}; scheduling respawn", .{ step.pipeline, step.remote, @tagName(s) });
-                    deployment.removeRunning(gpa, step.remote, step.pipeline);
+                    deployment.removeRunning(ara, step.remote, step.pipeline);
                     try deployment.save(io, project);
                 },
             } else {
-                deployment.removeRunning(gpa, step.remote, step.pipeline);
+                deployment.removeRunning(ara, step.remote, step.pipeline);
                 try deployment.save(io, project);
             }
         }
@@ -286,6 +290,7 @@ fn reconcileOnResume(
 
 fn pollRemote(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     project: Project,
     deployment: *Deployment,
@@ -312,6 +317,7 @@ fn pollRemote(
 
         pollBatch(
             gpa,
+            ara,
             io,
             project,
             deployment,
@@ -333,6 +339,7 @@ fn pollRemote(
 
 fn pollBatch(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     project: Project,
     deployment: *Deployment,
@@ -403,6 +410,7 @@ fn pollBatch(
             else
                 try pollItem(
                     gpa,
+                    ara,
                     io,
                     project,
                     deployment,
@@ -423,7 +431,7 @@ fn pollBatch(
 }
 
 fn failStep(
-    gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     depl: *std.Io.Mutex,
     dep: *Deployment,
@@ -435,13 +443,14 @@ fn failStep(
 ) void {
     depl.lock(io) catch return;
     defer depl.unlock(io);
-    dep.removeRunning(gpa, step.remote, step.pipeline);
+    dep.removeRunning(ara, step.remote, step.pipeline);
     view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .{ .failed = code }, .err = msg }) catch {};
     dep.save(io, project) catch {};
 }
 
 fn pollItem(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     project: Project,
     deployment: *Deployment,
@@ -461,9 +470,9 @@ fn pollItem(
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .serving });
             if (follow)
                 return;
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
-            deployment.removeFailed(gpa, pipeline_name);
-            try deployment.addDone(gpa, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
+            deployment.removeFailed(ara, pipeline_name);
+            try deployment.addDone(ara, pipeline_name);
             if (deployment.config.getPipeline(pipeline_name)) |p| {
                 const is_target = for (deployment.targets) |target| {
                     if (std.mem.eql(u8, target.pipeline, pipeline_name))
@@ -471,7 +480,7 @@ fn pollItem(
                 } else false;
 
                 for (p.out orelse &.{p.name}) |output| {
-                    try deployment.addArtifact(gpa, .{
+                    try deployment.addArtifact(ara, .{
                         .remote = remote_name,
                         .pipeline = p.name,
                         .name = output,
@@ -484,9 +493,9 @@ fn pollItem(
             }
         },
         .done => {
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
-            deployment.removeFailed(gpa, pipeline_name);
-            try deployment.addDone(gpa, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
+            deployment.removeFailed(ara, pipeline_name);
+            try deployment.addDone(ara, pipeline_name);
             const pipeline = deployment.config.getPipeline(pipeline_name);
             if (pipeline) |p| {
                 const is_target = for (deployment.targets) |target| {
@@ -495,7 +504,7 @@ fn pollItem(
                 } else false;
 
                 for (p.out orelse &.{p.name}) |output| {
-                    try deployment.addArtifact(gpa, .{
+                    try deployment.addArtifact(ara, .{
                         .remote = remote_name,
                         .pipeline = p.name,
                         .name = output,
@@ -511,7 +520,7 @@ fn pollItem(
         },
         .failed => |code| {
             const log = std.log.scoped(.runner);
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
             const err_msg = if (code) |c|
                 try gpa.print("task failed with exit code {d}", .{c})
             else |e|
@@ -522,7 +531,7 @@ fn pollItem(
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .{ .failed = code }, .err = err_msg });
 
             if (deployment.config.getPipeline(pipeline_name)) |pipeline|
-                try deployment.addFailed(gpa, .{
+                try deployment.addFailed(ara, .{
                     .retries_left = pipeline.retries,
                     .remote = remote_name,
                     .pipeline = pipeline.name,
@@ -530,17 +539,17 @@ fn pollItem(
                 });
         },
         .skipped => {
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
-            deployment.removeFailed(gpa, pipeline_name);
-            try deployment.addDone(gpa, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
+            deployment.removeFailed(ara, pipeline_name);
+            try deployment.addDone(ara, pipeline_name);
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .skipped });
         },
         .killed => {
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .killed });
 
             if (deployment.config.getPipeline(pipeline_name)) |pipeline|
-                try deployment.addFailed(gpa, .{
+                try deployment.addFailed(ara, .{
                     .retries_left = pipeline.retries,
                     .remote = remote_name,
                     .pipeline = pipeline.name,
@@ -552,10 +561,10 @@ fn pollItem(
                 if (t.status == .preparing)
                     return;
 
-            deployment.removeRunning(gpa, remote_name, pipeline_name);
+            deployment.removeRunning(ara, remote_name, pipeline_name);
             try view.setTask(io, remote_name, pipeline_name, "?", .{ .status = .not_found, .err = "task not found on remote" });
             if (deployment.config.getPipeline(pipeline_name)) |pipeline|
-                try deployment.addFailed(gpa, .{
+                try deployment.addFailed(ara, .{
                     .retries_left = 0,
                     .remote = remote_name,
                     .pipeline = pipeline.name,
@@ -566,8 +575,9 @@ fn pollItem(
     try deployment.save(io, project);
 }
 
-pub fn runTask(
+pub fn runTaskLeaky(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     term: *Term,
     project: Project,
@@ -624,7 +634,7 @@ pub fn runTask(
 
                 if (on_disk) {
                     const prod = deployment.config.getProducer(in);
-                    try deployment.addArtifact(alloc, .{
+                    try deployment.addArtifact(ara, .{
                         .remote = "local",
                         .pipeline = if (prod) |p|
                             p.name
@@ -690,14 +700,14 @@ pub fn runTask(
     errdefer deployment.save(io, project) catch {};
     errdefer group.await(io) catch {};
 
-    try src.createSources(alloc, io, term, inst, project, deployment);
+    try src.createSourcesLeaky(gpa, ara, io, term, inst, project, deployment);
 
     try view.setTask(io, remote.name, pipeline.name, step.mode, .{ .status = .preparing });
-    try deployment.addRunning(gpa, step);
+    try deployment.addRunning(ara, step);
     _ = try spawn(
         io,
         spawnStep,
-        .{ gpa, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
+        .{ gpa, ara, io, &view, project, &depl, deployment, remote, pipeline, &fetcher, step },
         .{ .group = &group },
     );
 
@@ -736,6 +746,7 @@ pub fn runTask(
 
         pollRemote(
             gpa,
+            ara,
             io,
             project,
             deployment,
@@ -795,6 +806,7 @@ pub fn runTask(
 
 pub fn spawnStep(
     gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
     io: std.Io,
     view: *View,
     project: Project,
@@ -809,7 +821,7 @@ pub fn spawnStep(
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    errdefer failStep(gpa, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError);
+    errdefer failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError);
 
     if (!dep.config.hasMode(step.mode))
         return error.InvalidMode;
@@ -886,7 +898,7 @@ pub fn spawnStep(
             buffer,
             proto.Rm(proto.task.spawn.Res),
         ) catch |err| {
-            failStep(gpa, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
+            failStep(ara, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
             return;
         };
 
@@ -902,7 +914,7 @@ pub fn spawnStep(
                 var err_buf: [512]u8 = undefined;
                 const msg = std.fmt.bufPrint(&err_buf, "{f}", .{err}) catch err.name;
                 err.log(log, "Failed to spawn task");
-                failStep(gpa, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError);
+                failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError);
                 return;
             },
         }

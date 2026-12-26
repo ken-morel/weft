@@ -47,7 +47,8 @@ pub fn run(
         },
     };
 
-    try src.createSources(
+    try src.createSourcesLeaky(
+        gpa,
         alloc,
         io,
         term,
@@ -56,7 +57,8 @@ pub fn run(
         &deployment,
     );
 
-    try runner.runDeployment(
+    try runner.runDeploymentLeaky(
+        gpa,
         alloc,
         io,
         term,

@@ -37,8 +37,18 @@ pub fn pullDir(
 
     {
         errdefer group.cancel(io);
-        while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.setTransfer(io, artifact, remote_name, status.compressed, .pulling, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+        while (!status.done.load(.acquire)) : (try io.sleep(.fromMilliseconds(100), .awake))
+            try view.setTransfer(
+                io,
+                artifact,
+                remote_name,
+                status.getCompressed(),
+                .pulling,
+                progress(&status),
+                status.bytes_sent.load(.monotonic),
+                status.wire_bytes.load(.monotonic),
+                status.speed.load(.monotonic),
+            );
     }
     try group.await(io);
     if (status.err) |err|
@@ -51,7 +61,17 @@ pub fn pullDir(
             return error.TransferFailed;
         },
     }
-    try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    try view.setTransfer(
+        io,
+        artifact,
+        remote_name,
+        status.getCompressed(),
+        .ready,
+        1.0,
+        status.bytes_sent.load(.monotonic),
+        status.wire_bytes.load(.monotonic),
+        status.speed.load(.monotonic),
+    );
 }
 
 pub fn pushDir(
@@ -78,8 +98,18 @@ pub fn pushDir(
         _ = try spawn(io, transfer.push, .{ gpa, io, conn, dir_path, compress, &status }, .{ .group = &group });
 
         errdefer group.cancel(io);
-        while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
-            try view.setTransfer(io, artifact, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+        while (!status.done.load(.acquire)) : (try io.sleep(.fromMilliseconds(200), .awake))
+            try view.setTransfer(
+                io,
+                artifact,
+                remote_name,
+                status.getCompressed(),
+                .pushing,
+                progress(&status),
+                status.bytes_sent.load(.monotonic),
+                status.wire_bytes.load(.monotonic),
+                status.speed.load(.monotonic),
+            );
 
         try group.await(io);
     }
@@ -93,7 +123,17 @@ pub fn pushDir(
             return error.TransferFailed;
         },
     }
-    try view.setTransfer(io, artifact, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    try view.setTransfer(
+        io,
+        artifact,
+        remote_name,
+        status.getCompressed(),
+        .ready,
+        1.0,
+        status.bytes_sent.load(.monotonic),
+        status.wire_bytes.load(.monotonic),
+        status.speed.load(.monotonic),
+    );
 }
 
 pub fn pullCache(
@@ -125,17 +165,17 @@ pub fn pullCache(
     {
         errdefer group.cancel(io);
 
-        while (!status.done) : (try io.sleep(.fromMilliseconds(200), .awake))
+        while (!status.done.load(.acquire)) : (try io.sleep(.fromMilliseconds(200), .awake))
             try view.setTransfer(
                 io,
                 cache_name,
                 remote_name,
-                status.compressed,
+                status.getCompressed(),
                 .pulling,
                 progress(&status),
-                status.bytes_sent,
-                status.wire_bytes,
-                status.speed,
+                status.bytes_sent.load(.monotonic),
+                status.wire_bytes.load(.monotonic),
+                status.speed.load(.monotonic),
             );
     }
     try group.await(io);
@@ -149,7 +189,17 @@ pub fn pullCache(
             return error.TransferFailed;
         },
     }
-    try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    try view.setTransfer(
+        io,
+        cache_name,
+        remote_name,
+        status.getCompressed(),
+        .ready,
+        1.0,
+        status.bytes_sent.load(.monotonic),
+        status.wire_bytes.load(.monotonic),
+        status.speed.load(.monotonic),
+    );
 }
 
 pub fn pushCache(
@@ -175,8 +225,18 @@ pub fn pushCache(
 
     {
         errdefer group.cancel(io);
-        while (!status.done) : (try io.sleep(.fromMilliseconds(100), .awake))
-            try view.setTransfer(io, cache_name, remote_name, status.compressed, .pushing, progress(&status), status.bytes_sent, status.wire_bytes, status.speed);
+        while (!status.done.load(.acquire)) : (try io.sleep(.fromMilliseconds(100), .awake))
+            try view.setTransfer(
+                io,
+                cache_name,
+                remote_name,
+                status.getCompressed(),
+                .pushing,
+                progress(&status),
+                status.bytes_sent.load(.monotonic),
+                status.wire_bytes.load(.monotonic),
+                status.speed.load(.monotonic),
+            );
     }
     try group.await(io);
     if (status.err) |err|
@@ -189,22 +249,36 @@ pub fn pushCache(
             return error.TransferFailed;
         },
     }
-    try view.setTransfer(io, cache_name, remote_name, status.compressed, .ready, 1.0, status.bytes_sent, status.wire_bytes, status.speed);
+    try view.setTransfer(
+        io,
+        cache_name,
+        remote_name,
+        status.getCompressed(),
+        .ready,
+        1.0,
+        status.bytes_sent.load(.monotonic),
+        status.wire_bytes.load(.monotonic),
+        status.speed.load(.monotonic),
+    );
 }
 
 fn progress(status: *const transfer.Status) f32 {
-    if (status.done)
+    if (status.done.load(.acquire))
         return 1.0;
-    if (status.total == 0)
+    const total = status.total.load(.monotonic);
+    if (total == 0)
         return 0.0;
-    const file_ratio: f32 = if (status.file_total > 0)
-        @as(f32, @floatFromInt(status.file_sent)) / @as(f32, @floatFromInt(status.file_total))
+    const file_total = status.file_total.load(.monotonic);
+    const file_sent = status.file_sent.load(.monotonic);
+    const sent = status.sent.load(.monotonic);
+    const file_ratio: f32 = if (file_total > 0)
+        @as(f32, @floatFromInt(file_sent)) / @as(f32, @floatFromInt(file_total))
     else
         0.0;
-    const files_done: f32 = if (status.sent > 0)
-        @as(f32, @floatFromInt(status.sent - 1))
+    const files_done: f32 = if (sent > 0)
+        @as(f32, @floatFromInt(sent - 1))
     else
         0.0;
-    const total_float: f32 = @floatFromInt(status.total);
+    const total_float: f32 = @floatFromInt(total);
     return std.math.clamp((files_done + file_ratio) / total_float, 0.0, 1.0);
 }

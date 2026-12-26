@@ -1,4 +1,5 @@
 const std = @import("std");
+const race = @import("race");
 
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
@@ -204,17 +205,21 @@ pub fn pullArtifact(self: *@This(), io: std.Io, artifact: []const u8) !void {
         .workspace = self.dep.config.workspace,
     };
 
+    var atomic = try race.createDirAtomic(self.gpa, io, .cwd(), artifact_path);
+    defer atomic.deinit(self.gpa, io);
+
     try transfer.pullDir(
         self.gpa,
         io,
         &conn,
         task_id,
-        artifact_path,
+        atomic.staging_path,
         self.view,
         remote.name,
         artifact,
         self.decompress,
     );
+    try atomic.replace(io);
     log.debug("finished pulling artifact '{s}' from remote '{s}'", .{ artifact, remote.name });
 }
 

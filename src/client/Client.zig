@@ -204,6 +204,7 @@ const max_resolve_depth = 8;
 
 pub const Manager = struct {
     clients: std.ArrayList(*Client),
+    retired: std.ArrayList(*Client),
     lock: std.Io.Mutex,
     providers: std.ArrayList(*Provider),
     provider_lock: std.Io.Mutex,
@@ -225,6 +226,7 @@ pub const Manager = struct {
         self.* = .{
             .gpa = gpa,
             .clients = .empty,
+            .retired = .empty,
             .lock = .init,
             .providers = .empty,
             .provider_lock = .init,
@@ -296,6 +298,11 @@ pub const Manager = struct {
         return provider.resolved;
     }
 
+    fn retireLocked(self: *@This(), io: std.Io, c: *Client) void {
+        c.warp.shutdown(io);
+        self.retired.append(self.gpa, c) catch c.destroy(self.gpa, io);
+    }
+
     fn getOrConnectClient(self: *@This(), io: std.Io, addr: Remote.Address) !*Client {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
@@ -307,7 +314,7 @@ pub const Manager = struct {
                 if (!c.warp.dead.load(.acquire))
                     return c;
                 _ = self.clients.swapRemove(idx);
-                c.destroy(self.gpa, io);
+                self.retireLocked(io, c);
                 continue;
             }
             idx += 1;
@@ -344,7 +351,7 @@ pub const Manager = struct {
             const c = self.clients.items[idx];
             if (c.address.cmp(resolved)) {
                 _ = self.clients.swapRemove(idx);
-                c.destroy(self.gpa, io);
+                self.retireLocked(io, c);
                 continue;
             }
             idx += 1;
@@ -359,7 +366,7 @@ pub const Manager = struct {
         while (idx < self.clients.items.len) {
             if (self.clients.items[idx] == target) {
                 _ = self.clients.swapRemove(idx);
-                target.destroy(self.gpa, io);
+                self.retireLocked(io, target);
                 return;
             }
             idx += 1;
@@ -382,6 +389,9 @@ pub const Manager = struct {
         for (self.clients.items) |c|
             c.destroy(self.gpa, io);
         self.clients.deinit(self.gpa);
+        for (self.retired.items) |c|
+            c.destroy(self.gpa, io);
+        self.retired.deinit(self.gpa);
         for (self.providers.items) |p| {
             p.child.kill(io);
             p.arena.deinit();

@@ -8,25 +8,41 @@ const Packer = @import("../wire/Packer.zig");
 const Pressor = @import("../wire/Pressor.zig");
 
 pub const Status = struct {
-    total: u64 = 0,
-    sent: u64 = 0,
-    file_total: u64 = 0,
-    file_sent: u64 = 0,
-    bytes_sent: u64 = 0,
-    wire_bytes: u64 = 0,
-    speed: u64 = 0,
+    total: std.atomic.Value(u64) = .init(0),
+    sent: std.atomic.Value(u64) = .init(0),
+    file_total: std.atomic.Value(u64) = .init(0),
+    file_sent: std.atomic.Value(u64) = .init(0),
+    bytes_sent: std.atomic.Value(u64) = .init(0),
+    wire_bytes: std.atomic.Value(u64) = .init(0),
+    speed: std.atomic.Value(u64) = .init(0),
     window_bytes: u64 = 0,
     window_start: ?std.Io.Timestamp = null,
-    done: bool = false,
-    compressed: ?bool = null,
+    done: std.atomic.Value(bool) = .init(false),
+    compressed: std.atomic.Value(u8) = .init(0),
     err: ?anyerror = null,
     pub const init: @This() = .{};
 
     const speed_window_ms = 200;
 
+    pub fn setCompressed(self: *@This(), value: ?bool) void {
+        const raw: u8 = if (value) |v|
+            if (v) 2 else 1
+        else
+            0;
+        self.compressed.store(raw, .monotonic);
+    }
+
+    pub fn getCompressed(self: *const @This()) ?bool {
+        return switch (self.compressed.load(.monotonic)) {
+            1 => false,
+            2 => true,
+            else => null,
+        };
+    }
+
     fn add(self: *@This(), io: std.Io, n: usize) void {
-        self.file_sent += n;
-        self.bytes_sent += n;
+        _ = self.file_sent.fetchAdd(n, .monotonic);
+        _ = self.bytes_sent.fetchAdd(n, .monotonic);
         self.window_bytes += n;
 
         const now: std.Io.Timestamp = .now(io, .awake);
@@ -38,20 +54,18 @@ pub const Status = struct {
         if (elapsed_ms < speed_window_ms)
             return;
         const raw = (self.window_bytes * 1000) / elapsed_ms;
-        self.speed = if (self.speed == 0)
-            raw
-        else
-            (self.speed * 2 + raw) / 3;
+        const prev = self.speed.load(.monotonic);
+        self.speed.store(if (prev == 0) raw else (prev * 2 + raw) / 3, .monotonic);
         self.window_bytes = 0;
         self.window_start = now;
     }
 
     fn addWire(self: *@This(), n: usize) void {
-        self.wire_bytes += n;
+        _ = self.wire_bytes.fetchAdd(n, .monotonic);
     }
 
     fn reset(self: *@This(), io: std.Io) void {
-        self.speed = 0;
+        self.speed.store(0, .monotonic);
         self.window_bytes = 0;
         self.window_start = .now(io, .awake);
     }
@@ -61,12 +75,12 @@ pub fn pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []const
     _pull(gpa, io, conn, dest, decompress, status) catch |err| {
         if (status) |s| {
             s.err = err;
-            s.done = true;
+            s.done.store(true, .release);
         }
         return err;
     };
     if (status) |s|
-        s.done = true;
+        s.done.store(true, .release);
 }
 
 pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []const u8, decompress: bool, status: ?*Status) !void {
@@ -110,8 +124,8 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
     @memcpy(std.mem.asBytes(&header), header_bytes[5..]);
 
     if (status) |s| {
-        s.total += header.total_files;
-        s.compressed = header.compress;
+        _ = s.total.fetchAdd(header.total_files, .monotonic);
+        s.setCompressed(header.compress);
         s.reset(io);
     }
 
@@ -128,7 +142,7 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
                     return error.InvalidPack;
                 if (status) |s| {
                     const total_files = std.mem.readInt(u64, data[5..13], .little);
-                    s.total += total_files;
+                    _ = s.total.fetchAdd(total_files, .monotonic);
                 }
             },
             @backingInt(proto.PackType.file) => {
@@ -137,9 +151,9 @@ pub fn _pull(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, dest: []cons
                 const size = std.mem.readInt(u64, data[5..13], .little);
                 try packer.put(io, .{ .file = data[13..] });
                 if (status) |s| {
-                    s.file_total = size;
-                    s.file_sent = 0;
-                    s.sent += 1;
+                    s.file_total.store(size, .monotonic);
+                    s.file_sent.store(0, .monotonic);
+                    _ = s.sent.fetchAdd(1, .monotonic);
                 }
             },
             @backingInt(proto.PackType.folder) => try packer.put(io, .{ .folder = data[5..] }),
@@ -172,12 +186,12 @@ pub fn push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []con
     _push(gpa, io, conn, source, compress, status) catch |err| {
         if (status) |s| {
             s.err = err;
-            s.done = true;
+            s.done.store(true, .release);
         }
         return err;
     };
     if (status) |s|
-        s.done = true;
+        s.done.store(true, .release);
 }
 
 pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []const u8, allow_compress: bool, status: ?*Status) !void {
@@ -201,8 +215,8 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
         break :total_files count;
     };
     if (status) |s| {
-        s.total += total_files;
-        s.done = false;
+        _ = s.total.fetchAdd(total_files, .monotonic);
+        s.done.store(false, .release);
         s.reset(io);
     }
 
@@ -225,7 +239,7 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
 
     const compress = allow_compress and header.can_decompress;
     if (status) |s|
-        s.compressed = compress;
+        s.setCompressed(compress);
 
     const push_pkt = try std.fmt.bufPrint(
         send_buffer,
@@ -260,9 +274,9 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
                 break :fsize try f.length(io);
             };
             if (status) |s| {
-                s.sent += 1;
-                s.file_total = fsize;
-                s.file_sent = 0;
+                _ = s.sent.fetchAdd(1, .monotonic);
+                s.file_total.store(fsize, .monotonic);
+                s.file_sent.store(0, .monotonic);
             }
             var fsize_buf: [8]u8 = undefined;
             std.mem.writeInt(u64, &fsize_buf, fsize, .little);

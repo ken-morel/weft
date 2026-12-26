@@ -17,6 +17,27 @@ const TargetInfo = struct {
     port: ?[]const u8,
 };
 
+fn isSafeSshField(s: []const u8) bool {
+    if (s.len == 0 or s[0] == '-')
+        return false;
+    return for (s) |c| {
+        if (c <= 0x20 or c == 0x7f)
+            break false;
+    } else true;
+}
+
+fn shellQuoteLeaky(ara: std.mem.Allocator, arg: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(ara, '\'');
+    for (arg) |c|
+        if (c == '\'')
+            try out.appendSlice(ara, "'\\''")
+        else
+            try out.append(ara, c);
+    try out.append(ara, '\'');
+    return try out.toOwnedSlice(ara);
+}
+
 fn parseTargetLeaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
     var user: []const u8 = "root";
     var rest = raw;
@@ -36,6 +57,9 @@ fn parseTargetLeaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
             maybe_port = candidate_port;
         }
     }
+
+    if (!isSafeSshField(user) or !isSafeSshField(host))
+        return error.InvalidTarget;
 
     return .{
         .ssh_dest = try ara.print("{s}@{s}", .{ user, host }),
@@ -58,44 +82,41 @@ pub fn install(
     const target = try parseTargetLeaky(alloc, ssh_target);
     const exe_path = try std.process.executablePathAlloc(io, alloc);
 
-    log.info("uploading weft binary to {s}...", .{target.ssh_dest});
-    const scp_dst = try alloc.print("{s}:/tmp/weft", .{target.ssh_dest});
+    log.info("uploading and installing weft binary on {s}...", .{target.ssh_dest});
+    var exe_file = try std.Io.Dir.openFileAbsolute(io, exe_path, .{});
+    defer exe_file.close(io);
 
-    const scp_argv: []const []const u8 = if (target.port) |p|
-        &.{ "scp", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", "-P", p, exe_path, scp_dst }
-    else
-        &.{ "scp", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", exe_path, scp_dst };
-
-    var scp_child = try std.process.spawn(io, .{
-        .argv = scp_argv,
-        .stdin = .ignore,
-        .stdout = .inherit,
-        .stderr = .inherit,
-    });
-    const scp_term = try scp_child.wait(io);
-    if (scp_term != .exited or scp_term.exited != 0) {
-        log.err("failed to copy binary to remote (exit code {any})", .{scp_term});
-        return error.ScpFailed;
-    }
-
-    log.info("installing weft daemon on {s}...", .{target.ssh_dest});
     var install_argv: std.ArrayList([]const u8) = .empty;
-    try install_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
+    try install_argv.appendSlice(alloc, &.{ "ssh", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
     if (target.port) |p|
         try install_argv.appendSlice(alloc, &.{ "-p", p });
     try install_argv.appendSlice(alloc, &.{
+        "--",
         target.ssh_dest,
-        "sh -c 'cp /tmp/weft /usr/local/bin/weft.new && chmod +x /usr/local/bin/weft.new && mv -f /usr/local/bin/weft.new /usr/local/bin/weft && rm -f /tmp/weft'",
+        "umask 077 && tmp=$(mktemp /usr/local/bin/.weft.XXXXXX) && trap 'rm -f \"$tmp\"' EXIT && cat > \"$tmp\" && chmod 0755 \"$tmp\" && mv -f \"$tmp\" /usr/local/bin/weft",
     });
 
-    const setup_res = try std.process.run(alloc, io, .{
+    var upload_child = try std.process.spawn(io, .{
         .argv = install_argv.items,
+        .stdin = .pipe,
+        .stdout = .inherit,
+        .stderr = .inherit,
     });
-    if (setup_res.term != .exited or setup_res.term.exited != 0) {
-        log.err(
-            "remote setup failed (exit {any}):\nstderr: {s}\nstdout: {s}",
-            .{ setup_res.term, setup_res.stderr, setup_res.stdout },
-        );
+    {
+        errdefer upload_child.kill(io);
+        var stdin_file = upload_child.stdin orelse return error.NoStdin;
+        var rbuf: [16 << 10]u8 = undefined;
+        var wbuf: [16 << 10]u8 = undefined;
+        var reader = exe_file.reader(io, &rbuf);
+        var writer = stdin_file.writer(io, &wbuf);
+        _ = try reader.interface.streamRemaining(&writer.interface);
+        try writer.interface.flush();
+        stdin_file.close(io);
+        upload_child.stdin = null;
+    }
+    const upload_term = try upload_child.wait(io);
+    if (upload_term != .exited or upload_term.exited != 0) {
+        log.err("remote binary upload/install failed (exit code {any})", .{upload_term});
         return error.RemoteInstallFailed;
     }
 
@@ -105,12 +126,14 @@ pub fn install(
     if (target.port) |p|
         try daemon_argv.appendSlice(alloc, &.{ "-p", p });
     try daemon_argv.appendSlice(alloc, &.{
+        "--",
         target.ssh_dest,
         "/usr/local/bin/weft",
         "daemon",
         "install",
     });
-    try daemon_argv.appendSlice(alloc, extra_args);
+    for (extra_args) |arg|
+        try daemon_argv.append(alloc, try shellQuoteLeaky(alloc, arg));
 
     const daemon_res = try std.process.run(alloc, io, .{
         .argv = daemon_argv.items,
@@ -236,6 +259,7 @@ pub fn monitor(
     const log = std.log.scoped(.monitor);
     var clients: *Client.Manager = try .create(gpa, inst.identity, inst.env);
     defer clients.destroy(io);
+    clients.inst = inst;
 
     const initial_from = from.resolve(io);
     var maybe_conn: ?Client.Connection = try connectStats(io, clients, remote, initial_from);

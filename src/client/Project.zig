@@ -188,23 +188,23 @@ pub fn findDeploymentId(self: @This(), io: std.Io, query: []const u8) !Deploymen
 
     return match orelse unreachable;
 }
-pub fn uniqueDeploymentIdChars(self: @This(), io: std.Io, dep: Deployment.Id) u8 {
+pub fn uniqueDeploymentIdChars(self: @This(), io: std.Io, dep: Deployment.Id) !u8 {
     var deployments_dir = try self.openDeploymentsDir(io);
     defer deployments_dir.close(io);
 
     const dep_str = dep.toString();
-    var pos = 6;
+    var pos: usize = 6;
 
     var iter = deployments_dir.iterate();
 
     while (try iter.next(io)) |entry| {
-        if (entry.kind != .directory or std.mem.eql(entry.name, &dep_str))
+        if (entry.kind != .directory or std.mem.eql(u8, entry.name, &dep_str))
             continue;
         _ = Deployment.Id.parse(entry.name) catch continue;
-        while (std.mem.endsWith(u8, entry.name, dep_str[pos..]))
+        while (pos > 0 and std.mem.endsWith(u8, entry.name, dep_str[pos..]))
             pos -= 1;
     }
-    return dep_str.len - pos;
+    return @intCast(dep_str.len - pos);
 }
 
 pub fn loadDeploymentLeaky(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, id: Deployment.Id) !Deployment {

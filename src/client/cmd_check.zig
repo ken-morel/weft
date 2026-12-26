@@ -368,8 +368,8 @@ pub fn run(
                         defer file.close(io);
 
                         var header: [2]u8 = undefined;
-                        _ = file.readPositionalAll(io, &header, 0) catch 0;
-                        if (!std.mem.eql(u8, &header, "#!")) {
+                        const n = file.readPositionalAll(io, &header, 0) catch 0;
+                        if (n < 2 or !std.mem.eql(u8, &header, "#!")) {
                             log.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
                             warnings += 1;
                         }
@@ -390,9 +390,11 @@ pub fn run(
                 defer file.close(io);
 
                 var header: [2]u8 = undefined;
-                _ = file.readPositionalAll(io, &header, 0) catch 0;
-                if (!std.mem.eql(u8, &header, "#!"))
+                const n = file.readPositionalAll(io, &header, 0) catch 0;
+                if (n < 2 or !std.mem.eql(u8, &header, "#!")) {
                     log.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
+                    warnings += 1;
+                }
             } else {
                 log.err("no script found in weft/ matching pipeline '{s}' or '{s}.*'", .{ pipeline.name, pipeline.name });
                 errors += 1;

@@ -30,6 +30,8 @@ pub fn run(
 ) !void {
     var clients: *Client.Manager = try .create(gpa, inst.identity, env);
     defer clients.destroy(io);
+    clients.inst = inst;
+    clients.project = project;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
