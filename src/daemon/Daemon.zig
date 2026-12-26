@@ -31,6 +31,7 @@ clients: ClientManager,
 plugins: PluginManager,
 world: World,
 sig_ev: EventFd,
+spawn_lock: std.Io.Mutex = .init,
 
 pub const AuthConn = struct {
     write_crypt: Crypt,
@@ -56,7 +57,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     errdefer sig_ev.deinit();
 
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
-    errdefer config_arena.deinit();
+    defer config_arena.deinit();
     const conf = try DaemonInstall.readConfig(config_arena.allocator(), io);
 
     log.info("{any}", .{conf});
@@ -72,9 +73,11 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     try clients.reload(io, gpa);
 
     var stats_server: StatsServer = try .init(gpa, io);
+    errdefer stats_server.deinit();
     stats_server.setLimits(conf.scale.max_clients, conf.scale.max_workers);
 
     var plugins: PluginManager = try .init(gpa, world);
+    errdefer plugins.deinit(io);
     try plugins.loadAll(io);
 
     return .{
@@ -98,7 +101,7 @@ pub fn reload(self: *@This()) !void {
     log.debug("Acquiring configuraiton lock for reload", .{});
 
     var new_config_arena: std.heap.ArenaAllocator = .init(self.gpa);
-    errdefer new_config_arena.deinit();
+    defer new_config_arena.deinit();
 
     const new_config = try DaemonInstall.readConfig(new_config_arena.allocator(), self.io);
 
@@ -135,12 +138,15 @@ pub fn runClientServer(self: *@This()) !void {
                 continue :req;
             };
 
-        _ = try spawn(
+        _ = spawn(
             self.io,
             handler.handle,
             .{ self, &worker_permits, stream },
             .{ .group = &group, .permits = &client_permits },
-        );
+        ) catch |err| {
+            stream.close(self.io);
+            return err;
+        };
     }
 }
 
@@ -174,56 +180,75 @@ fn runSystemServerInner(self: *@This()) !void {
     var srv = try addr.listen(self.io, .{});
     defer srv.deinit(self.io);
 
-    var buff: [4 << 10]u8 = undefined;
+    const sock_z = try std.posix.toPosixPath(paths.weft_socket);
+    if (std.os.linux.errno(std.os.linux.fchmodat(std.os.linux.AT.FDCWD, &sock_z, 0o600)) != .SUCCESS)
+        return error.ChmodFailed;
 
-    var conn: std.Io.net.Stream = undefined;
-    var reader: std.Io.net.Stream.Reader = undefined;
-
-    const Run = union(enum) {
-        accept,
-        read_cmd,
-        done,
-        invalid_request: []const u8,
-    };
     log.info("listening on socket {s}", .{paths.weft_socket});
-    var req_arena: std.heap.ArenaAllocator = .init(self.gpa);
-    defer req_arena.deinit();
-    run: switch (@as(Run, .accept)) {
-        .accept => {
-            conn = try srv.accept(self.io);
-            reader = conn.reader(self.io, &buff);
-            continue :run .read_cmd;
-        },
-        .read_cmd => {
-            reader.interface.readSliceAll(&buff) catch |err| {
-                if (err != error.EndOfStream)
-                    return err;
-            };
-            var slice: []const u8 = &buff;
-            const cmd = try zoto.deserialize(
-                null,
-                &slice,
-                proto.DaemonMsg,
-                .{ .header = true },
-            );
-            log.info("received command: {any}", .{cmd});
-            switch (cmd) {
-                .reload => {
-                    self.reload() catch |err|
-                        log.err("failed to reload keys: {any}", .{err});
-                    continue :run .done;
-                },
-            }
-        },
-        .invalid_request => |msg| {
-            log.err("invalid request: {s}", .{msg});
-            conn.close(self.io);
-        },
-        .done => {
-            conn.close(self.io);
-            _ = req_arena.reset(.free_all);
-            continue :run .accept;
-        },
+    while (true) {
+        var conn = try srv.accept(self.io);
+        self.handleSystemConn(&conn) catch |err| {
+            if (err == error.Canceled)
+                return err;
+            log.warn("system socket error: {any}", .{err});
+        };
+    }
+}
+
+fn handleSystemConn(self: *@This(), conn: *std.Io.net.Stream) !void {
+    const log = std.log.scoped(.system_server);
+    defer conn.close(self.io);
+
+    const Ucred = extern struct { pid: i32, uid: u32, gid: u32 };
+    var cred: Ucred = undefined;
+    var cred_len: std.os.linux.socklen_t = @sizeOf(Ucred);
+    const cred_rc = std.os.linux.getsockopt(
+        conn.socket.handle,
+        std.os.linux.SOL.SOCKET,
+        std.os.linux.SO.PEERCRED,
+        std.mem.asBytes(&cred).ptr,
+        &cred_len,
+    );
+    if (std.os.linux.errno(cred_rc) != .SUCCESS or cred.uid != 0)
+        return error.Unauthorized;
+
+    const tv: std.os.linux.timeval = .{ .sec = 0, .usec = 250_000 };
+    _ = std.os.linux.setsockopt(
+        conn.socket.handle,
+        std.os.linux.SOL.SOCKET,
+        std.os.linux.SO.RCVTIMEO,
+        std.mem.asBytes(&tv).ptr,
+        @sizeOf(std.os.linux.timeval),
+    );
+
+    var rbuf: [4 << 10]u8 = undefined;
+    var msg_buf: [4 << 10]u8 = undefined;
+    var reader = conn.reader(self.io, &rbuf);
+    var total: usize = 0;
+    while (total < msg_buf.len) {
+        const n = reader.interface.readSliceShort(msg_buf[total..]) catch |err| {
+            if (err == error.EndOfStream)
+                break;
+            return err;
+        };
+        if (n == 0)
+            break;
+        total += n;
+    }
+    if (total == 0)
+        return error.EmptyRequest;
+
+    var slice: []const u8 = msg_buf[0..total];
+    const cmd = try zoto.deserialize(
+        null,
+        &slice,
+        proto.DaemonMsg,
+        .{ .header = true },
+    );
+    log.info("received command: {any}", .{cmd});
+    switch (cmd) {
+        .reload => self.reload() catch |err|
+            log.err("failed to reload keys: {any}", .{err}),
     }
 }
 
@@ -299,10 +324,7 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
         try daemon.run();
     } else {
         const lock = try World.lock(io);
-        defer {
-            std.Io.Dir.cwd().deleteFile(io, paths.weft_world_lock) catch {};
-            lock.close(io);
-        }
+        defer lock.close(io);
 
         try World.gc(gpa, io);
         const world = try World.snapshot(gpa, io);

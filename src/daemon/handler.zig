@@ -67,10 +67,19 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     var reader = stream.reader(daemon.io, reader_buf);
     var writer = stream.writer(daemon.io, writer_buf);
 
+    var r_tv: std.os.linux.timeval = .{ .sec = 10, .usec = 0 };
+    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
+    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.SNDTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
+
     const auth = try daemon.connect(
         &reader.interface,
         &writer.interface,
     );
+
+    r_tv = .{ .sec = 0, .usec = 0 };
+    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
+    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.SNDTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
+
     const client_key = auth.key;
 
     var crypt_reader: Crypt.Reader = .init(&reader.interface, auth.read_crypt, crypt_chunk_buf, &crypt_r_buf);
@@ -92,7 +101,7 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     defer zocket_group.cancel(daemon.io);
 
     while (true) {
-        const zocket = zocket: {
+        var zocket = zocket: {
             try worker_permits.wait(daemon.io);
             worker_permits.post(daemon.io);
             break :zocket warp.accept(daemon.io) catch |err| {
@@ -107,6 +116,7 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
             .permits = worker_permits,
         }) catch |err| {
             _ = daemon.stats_server.active_zockets.fetchSub(1, .monotonic);
+            zocket.close(daemon.io) catch {};
             return err;
         };
     }

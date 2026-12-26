@@ -106,9 +106,25 @@ pub const SecretStore = struct {
     }
 
     pub fn set(self: @This(), gpa: std.mem.Allocator, io: std.Io, store: []const u8, secret: []const u8, data: []const u8) !void {
+        if (std.fs.path.dirname(self.path)) |parent|
+            try std.Io.Dir.cwd().createDirPath(io, parent);
+        const state_z = try std.posix.toPosixPath(self.path);
+        switch (std.os.linux.errno(std.os.linux.mkdirat(std.os.linux.AT.FDCWD, &state_z, 0o700))) {
+            .SUCCESS => {},
+            .EXIST => if (std.os.linux.errno(std.os.linux.fchmodat(std.os.linux.AT.FDCWD, &state_z, 0o700)) != .SUCCESS)
+                return error.ChmodFailed,
+            else => return error.CreateDirFailed,
+        }
+
         const store_dir = try std.fs.path.join(gpa, &.{ self.path, store });
         defer gpa.free(store_dir);
-        try std.Io.Dir.cwd().createDirPath(io, store_dir);
+        const store_z = try std.posix.toPosixPath(store_dir);
+        switch (std.os.linux.errno(std.os.linux.mkdirat(std.os.linux.AT.FDCWD, &store_z, 0o700))) {
+            .SUCCESS => {},
+            .EXIST => if (std.os.linux.errno(std.os.linux.fchmodat(std.os.linux.AT.FDCWD, &store_z, 0o700)) != .SUCCESS)
+                return error.ChmodFailed,
+            else => return error.CreateDirFailed,
+        }
 
         const path = try std.fs.path.join(gpa, &.{ store_dir, secret });
         defer gpa.free(path);
@@ -188,6 +204,7 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, cmd: anytype) !void {
             if (!domain.isValidName(cmd.workspace, true) or !domain.isValidName(cmd.name, false))
                 return error.InvalidName;
             if (cmd.value) |val| {
+                log.warn("passing secret via -value exposes it in process argv; prefer piping via stdin", .{});
                 if (val.len > max_secret_size)
                     return error.SecretTooLarge;
                 try store.set(gpa, io, cmd.workspace, cmd.name, val);

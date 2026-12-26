@@ -52,7 +52,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
-            const world_id = try task.readWorld(gpa, io);
+            const world_id = task.readWorld(gpa, io) catch continue;
             if (world.uuid.eql(world_id))
                 break;
         } else {

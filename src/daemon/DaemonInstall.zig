@@ -158,7 +158,7 @@ pub const InitSystem = enum {
             .openrc => &.{ "rc-service", svc, "start" },
             .none => {
                 try domain.spawnDetach(io, .{
-                    .argv = &.{ "/bin/sh", "-c", "nohup " ++ weft_binary ++ " daemon run &!" },
+                    .argv = &.{ weft_binary, "daemon", "run" },
                     .stdin = .ignore,
                     .stdout = .ignore,
                     .stderr = .ignore,
@@ -339,6 +339,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
             .permissions = read_only_user_permissions,
             .replace = true,
         });
+        defer config_file.deinit(io);
 
         var write_buffer: [4 << 10]u8 = undefined;
         var config_writer = config_file.file.writer(io, &write_buffer);

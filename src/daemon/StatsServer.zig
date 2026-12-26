@@ -16,6 +16,7 @@ io: std.Io,
 stats_history: []?Monitor.Stats,
 stats_idx: u64,
 lock: std.Io.Mutex,
+monitor_lock: std.Io.Mutex = .init,
 active_warps: std.atomic.Value(u16) = .init(0),
 active_zockets: std.atomic.Value(u16) = .init(0),
 max_warps: std.atomic.Value(u16) = .init(0),
@@ -131,6 +132,7 @@ pub fn serveListener(
             pending.deinit(self.gpa);
         }
 
+        var need_initial_fetch = false;
         {
             try self.lock.lock(self.io);
             defer self.lock.unlock(self.io);
@@ -147,16 +149,24 @@ pub fn serveListener(
                 last_ns = hist_stat.time.nanoseconds;
             }
 
-            if (first_pass and pending.items.len == 0) {
-                if (self.monitor.fetch(self.gpa, self.io, self.daemonStats())) |stats| {
-                    if (self.stats_history[@intCast(self.stats_idx)]) |stat|
-                        stat.free(self.gpa);
-                    self.stats_history[@intCast(self.stats_idx)] = stats;
-                    self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
-                    try self.appendSerialized(send_buffer, &pending, stats);
-                    last_ns = stats.time.nanoseconds;
-                } else |err| log.err("initial fetch error: {any}", .{err});
-            }
+            need_initial_fetch = first_pass and pending.items.len == 0;
+        }
+
+        if (need_initial_fetch) {
+            try self.monitor_lock.lock(self.io);
+            const fetched = self.monitor.fetch(self.gpa, self.io, self.daemonStats());
+            self.monitor_lock.unlock(self.io);
+
+            if (fetched) |stats| {
+                try self.lock.lock(self.io);
+                defer self.lock.unlock(self.io);
+                if (self.stats_history[@intCast(self.stats_idx)]) |stat|
+                    stat.free(self.gpa);
+                self.stats_history[@intCast(self.stats_idx)] = stats;
+                self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
+                try self.appendSerialized(send_buffer, &pending, stats);
+                last_ns = stats.time.nanoseconds;
+            } else |err| log.err("initial fetch error: {any}", .{err});
         }
 
         if (first_pass) {
@@ -196,7 +206,10 @@ fn runInner(self: *@This()) !void {
     log.info("started background sampling loop", .{});
 
     while (true) {
-        const stats = self.monitor.fetch(self.gpa, self.io, self.daemonStats()) catch |err| {
+        try self.monitor_lock.lock(self.io);
+        const fetched = self.monitor.fetch(self.gpa, self.io, self.daemonStats());
+        self.monitor_lock.unlock(self.io);
+        const stats = fetched catch |err| {
             log.err("fetch error: {any}", .{err});
             try std.Io.sleep(self.io, .fromSeconds(2), .awake);
             continue;

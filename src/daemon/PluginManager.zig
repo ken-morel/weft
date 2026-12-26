@@ -61,6 +61,7 @@ pub const Plugin = struct {
         try self.writer.interface.flush();
 
         self.warp = try .init(gpa, io, &self.reader.interface, &self.writer.interface, manifest.ports, manifest.queue_size);
+        errdefer self.warp.deinit(io);
         self.warp_task = try spawn(io, Warp.run, .{ &self.warp, io, null }, .{}) orelse unreachable;
         return self;
     }
@@ -72,6 +73,8 @@ pub const Plugin = struct {
         if (self.warp_task) |*t|
             t.cancel(io) catch {};
         self.warp.deinit(io);
+        gpa.free(self.reader.interface.buffer);
+        gpa.free(self.writer.interface.buffer);
         gpa.destroy(self);
     }
 };
@@ -102,8 +105,11 @@ pub fn loadAll(self: *@This(), io: std.Io) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, paths.weft_plugin, .{ .iterate = true, .follow_symlinks = true });
     defer dir.close(io);
     var iter = dir.iterate();
-    while (try iter.next(io)) |entry|
+    while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory)
+            continue;
         try self.load(io, entry.name);
+    }
 }
 
 pub fn load(self: *@This(), io: std.Io, name: []const u8) !void {
@@ -145,15 +151,21 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
         var iter = self.plugins.iterator();
 
         while (iter.next()) |entry| {
-            std.log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
+            log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
             const plugin = entry.value_ptr.*;
-            var zocket = try plugin.warp.connect(io);
-            defer zocket.close(io) catch |err| {
-                log.err("Error closing zocket: {any}", .{err});
+            var zocket = plugin.warp.connect(io) catch |err| {
+                log.err("Failed to connect to plugin {s}: {any}", .{ entry.key_ptr.*, err });
+                continue;
             };
-            const payload = try zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
+            defer zocket.close(io) catch |err|
+                log.err("Error closing zocket: {any}", .{err});
+            const payload = zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{}) catch |err| {
+                log.err("Failed to serialize notify_task_spawn for {s}: {any}", .{ entry.key_ptr.*, err });
+                continue;
+            };
             defer self.gpa.free(payload);
-            try zocket.send(io, payload);
+            zocket.send(io, payload) catch |err|
+                log.err("Failed to notify plugin {s}: {any}", .{ entry.key_ptr.*, err });
         }
     }
 }
@@ -168,7 +180,7 @@ pub fn reload(self: *@This(), io: std.Io, name: []const u8) !void {
     defer zocket.close(io) catch |err|
         log.err("Error closing zocket: {any}", .{err});
 
-    const payload = try zoto.serializeAlloc(self.gpa, proto.plugin.DaemonRequest, .reload, .{});
+    const payload = try zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .reload, .{});
     defer self.gpa.free(payload);
     try zocket.send(io, payload);
 

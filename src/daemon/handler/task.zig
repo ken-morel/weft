@@ -378,25 +378,30 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
 
     const task: Task = .{ .id = spec.id };
 
-    log.info("notifying plugins for spawn task {f}", .{task.id});
-    try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
+    {
+        try daemon.spawn_lock.lock(daemon.io);
+        defer daemon.spawn_lock.unlock(daemon.io);
 
-    if (try task.isActive(gpa, daemon.io))
-        return .{ .err = .take("TaskAlreadyRunning", try resp_ara.print("task '{f}' is already running", .{task.id})) };
+        if (try task.isActive(gpa, daemon.io))
+            return .{ .err = .take("TaskAlreadyRunning", try resp_ara.print("task '{f}' is already running", .{task.id})) };
 
-    const config = daemon.config.clone(daemon.io);
+        log.info("notifying plugins for spawn task {f}", .{task.id});
+        try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
-    try applyRetention(gpa, daemon.io, spec, config.retention);
+        const config = daemon.config.clone(daemon.io);
 
-    const task_dir = try gpa.print(paths.task, task.id.wpd());
-    defer gpa.free(task_dir);
-    std.Io.Dir.cwd().deleteTree(daemon.io, task_dir) catch {};
-    try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
-    log.debug("created task dir {s}", .{task_dir});
+        try applyRetention(gpa, daemon.io, spec, config.retention);
 
-    try task.writeSpec(gpa, daemon.io, spec);
+        const task_dir = try gpa.print(paths.task, task.id.wpd());
+        defer gpa.free(task_dir);
+        std.Io.Dir.cwd().deleteTree(daemon.io, task_dir) catch {};
+        try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
+        log.debug("created task dir {s}", .{task_dir});
 
-    try supervisor.spawnSupervisor(gpa, daemon.io, task.id, config.isolate, config.scale.max_nix_downloads, daemon.world);
+        try task.writeSpec(gpa, daemon.io, spec);
+
+        try supervisor.spawnSupervisor(gpa, daemon.io, task.id, config.isolate, config.scale.max_nix_downloads, daemon.world);
+    }
 
     return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|
         .{ .ok = .{} }
