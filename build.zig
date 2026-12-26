@@ -19,7 +19,7 @@ pub fn build(b: *std.Build) void {
             "@",
             "--no-graph",
             "-T",
-            "if(empty, parents.map(|p| p.change_id().short(8) ++ \"/\" ++ p.commit_id().short(8)).join(\",\"), change_id.short(8) ++ \"/\" ++ commit_id.short(8) ++ \"*\")",
+            "if(empty, parents.map(|p| p.commit_id().short(8)).join(\",\"), commit_id.short(8) ++ \"*\")",
         }, .{ .stderr_behavior = .ignore });
         if (jj_res == .success) {
             const trimmed = std.mem.trim(u8, jj_res.success, " \t\r\n");
@@ -40,13 +40,12 @@ pub fn build(b: *std.Build) void {
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     const ds = es.getDaySeconds();
-    const build_time = b.fmt("{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC", .{
+    const build_time = b.fmt("{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} UTC", .{
         yd.year,
         md.month.numeric(),
         md.day_index + 1,
         ds.getHoursIntoDay(),
         ds.getMinutesIntoHour(),
-        ds.getSecondsIntoMinute(),
     });
 
     const options = b.addOptions();

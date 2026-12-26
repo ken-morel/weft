@@ -39,7 +39,7 @@ const include_daemon = builtin.target.os.tag == .linux;
 pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
 
 const version_desc = std.fmt.comptimePrint(
-    "Weft v{s}.{s} ({s}, {s})",
+    "v{s}.{s}+{s} from {s}",
     .{
         version_str,
         @tagName(builtin.mode),
