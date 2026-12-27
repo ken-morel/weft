@@ -445,7 +445,10 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 
-        const world: ?World.Id = try errs.ignore(task.readWorld(gpa, io), error{FileNotFound});
+        const world: ?World.Id = try errs.ignore(
+            task.readWorld(gpa, io),
+            error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
+        );
         const usage: ?Task.Usage = try task.usage(gpa, io);
 
         var spec_arena: std.heap.ArenaAllocator = .init(gpa);

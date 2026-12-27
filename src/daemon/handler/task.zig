@@ -119,7 +119,10 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
         const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) try task.limits(gpa, io) else null;
         const info: ?proto.task.poll.Info = if (req.include_info) info: {
-            const world = try errs.ignore(task.readWorld(gpa, io), error{FileNotFound});
+            const world = try errs.ignore(
+                task.readWorld(gpa, io),
+                error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
+            );
             const spec_path = try balloc.print(paths.task_spec, id.wpd());
             const started: ?std.Io.Timestamp = if (try errs.ignore(cwd.statFile(io, spec_path, .{}), error{FileNotFound})) |st|
                 st.mtime

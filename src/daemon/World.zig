@@ -55,7 +55,10 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
-            const world_id = (try errs.ignore(task.readWorld(gpa, io), error{FileNotFound})) orelse continue;
+            const world_id = (try errs.ignore(
+                task.readWorld(gpa, io),
+                error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
+            )) orelse continue;
             if (world.id.eql(world_id))
                 break;
         } else {
