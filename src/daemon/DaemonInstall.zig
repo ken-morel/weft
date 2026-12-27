@@ -369,7 +369,16 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
     const client_install = try ClientInstall.init(gpa, alloc, io, env);
 
     const pub_key = client_install.identity.publicKey();
-    try ClientManager.add(gpa, io, "root", &std.fmt.bytesToHex(pub_key, .upper), "sudo", &.{});
+    ClientManager.add(
+        gpa,
+        io,
+        "root",
+        &std.fmt.bytesToHex(pub_key, .upper),
+        "sudo",
+        &.{},
+    ) catch |err|
+        if (err != error.ClientAlreadyExists)
+            return err;
 
     log.info("weft daemon successfully installed and started", .{});
 }
