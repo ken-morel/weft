@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 const log = std.log.scoped(.zoto);
 
@@ -224,14 +225,156 @@ fn hashTypeSeen(comptime T: type, comptime seen: []const type) u64 {
     return h;
 }
 
+fn isRawCopyable(comptime T: type) bool {
+    if (comptime builtin.cpu.arch.endian() != .little)
+        return false;
+    return switch (@typeInfo(T)) {
+        .int => |i| i.bits >= 8 and i.bits % 8 == 0 and @sizeOf(T) * 8 == i.bits,
+        .float => |f| f.bits >= 8 and f.bits % 8 == 0 and @sizeOf(T) * 8 == f.bits,
+        else => false,
+    };
+}
+
+fn ErrorIndex(comptime count: usize) type {
+    return if (count <= 256)
+        u8
+    else
+        u16;
+}
+
+fn varIntSize(val: u64) usize {
+    var v = val;
+    var n: usize = 1;
+    while (v >= 0x80) : (v >>= 7)
+        n += 1;
+    return n;
+}
+
+fn hasAnyRepr(comptime T: type, comptime seen: []const type) bool {
+    @setEvalBranchQuota(100_000);
+    if (comptime containsType(seen, T))
+        return false;
+    if (comptime hasRepr(T))
+        return true;
+    const next_seen = seen ++ &[_]type{T};
+    return switch (@typeInfo(T)) {
+        .@"struct" => |s| for (s.field_types) |f_type| {
+            if (comptime hasAnyRepr(f_type, next_seen))
+                break true;
+        } else false,
+        .@"union" => |u| for (u.field_types) |f_type| {
+            if (comptime hasAnyRepr(f_type, next_seen))
+                break true;
+        } else false,
+        .optional => |o| hasAnyRepr(o.child, next_seen),
+        .pointer => |p| switch (p.size) {
+            .slice, .one => hasAnyRepr(p.child, next_seen),
+            else => false,
+        },
+        .array => |a| hasAnyRepr(a.child, next_seen),
+        .error_union => |eu| hasAnyRepr(eu.payload, next_seen),
+        else => false,
+    };
+}
+
+pub fn serializedSize(comptime T: type, value: T, opts: Options) ?usize {
+    if (comptime hasAnyRepr(T, &.{}))
+        return null;
+    var size: usize = 0;
+    if (opts.header)
+        size += 4;
+    if (opts.hash)
+        size += 8;
+    return size + serializedValueSize(T, value);
+}
+
+fn serializedValueSize(comptime T: type, value: T) usize {
+    return switch (@typeInfo(T)) {
+        .int => |i| @divCeil(i.bits, 8),
+        .float => |f| @divCeil(f.bits, 8),
+        .bool => 1,
+        .void => 0,
+        .optional => |o| if (value) |payload|
+            1 + serializedValueSize(o.child, payload)
+        else
+            1,
+        .@"struct" => |s| if (s.layout == .@"bitpack")
+            @divCeil(@typeInfo(s.backing_integer orelse unreachable).int.bits, 8)
+        else s: {
+            var total: usize = 0;
+            inline for (s.field_names, s.field_types) |f_name, f_type|
+                total += serializedValueSize(f_type, @field(value, f_name));
+            break :s total;
+        },
+        .@"enum" => @divCeil(@typeInfo(std.meta.BackingInt(T)).int.bits, 8),
+        .@"union" => |u| u: {
+            const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
+            const tag_size = @divCeil(@typeInfo(std.meta.BackingInt(tag_type)).int.bits, 8);
+            break :u tag_size + switch (value) {
+                inline else => |payload| serializedValueSize(@TypeOf(payload), payload),
+            };
+        },
+        .pointer => |p| switch (p.size) {
+            .slice => sl: {
+                var total = varIntSize(value.len);
+                if (comptime p.child == u8)
+                    total += value.len
+                else if (comptime isRawCopyable(p.child))
+                    total += value.len * @sizeOf(p.child)
+                else for (value) |item|
+                    total += serializedValueSize(p.child, item);
+                break :sl total;
+            },
+            .one => serializedValueSize(p.child, value.*),
+            else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
+        },
+        .array => |a| if (comptime a.child == u8)
+            a.len
+        else if (comptime isRawCopyable(a.child))
+            a.len * @sizeOf(a.child)
+        else arr: {
+            var total: usize = 0;
+            for (value) |item|
+                total += serializedValueSize(a.child, item);
+            break :arr total;
+        },
+        .error_set => |es| if (es.error_names) |fields|
+            @sizeOf(ErrorIndex(fields.len))
+        else
+            @compileError("Zoto does not support unbounded error set (anyerror)"),
+        .error_union => |eu| if (value) |payload|
+            1 + serializedValueSize(eu.payload, payload)
+        else |err|
+            1 + serializedValueSize(eu.error_set, err),
+        else => @compileError("Unsupported type for zoto serialization: " ++ @typeName(T)),
+    };
+}
+
 pub fn serialize(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: type, value: T, opts: Options) SerializeError(T)!void {
     if (opts.header)
         try writer.writeAll("ZOTO");
     if (opts.hash)
         try writeInt(writer, u64, comptime hashType(T));
-    try serializeValue(gpa, writer, T, value);
+    var arena: ?std.heap.ArenaAllocator = if (gpa) |g|
+        .init(g)
+    else
+        null;
+    defer if (arena) |a|
+        a.deinit();
+    const repr_alloc: ?std.mem.Allocator = if (arena) |*a|
+        a.allocator()
+    else
+        null;
+    try serializeValue(repr_alloc, writer, T, value);
 }
 pub fn serializeAlloc(gpa: ?std.mem.Allocator, ara: std.mem.Allocator, comptime T: type, value: T, opts: Options) SerializeAllocError(T)![]const u8 {
+    if (serializedSize(T, value, opts)) |exact_size| {
+        const buf = try ara.alloc(u8, exact_size);
+        errdefer ara.free(buf);
+        var fixed: std.Io.Writer = .fixed(buf);
+        try serialize(gpa, &fixed, T, value, opts);
+        return buf;
+    }
     var allocating: std.Io.Writer.Allocating = .init(ara);
     errdefer allocating.deinit();
     try serialize(gpa, &allocating.writer, T, value, opts);
@@ -246,19 +389,7 @@ pub fn zotoTo(T: type) fn (?std.mem.Allocator, T.Zoto) ReturnErrUnion(T.zotoTo)!
 }
 fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: type, value: T) SerializeError(T)!void {
     if (comptime hasRepr(T)) {
-        var arena: ?std.heap.ArenaAllocator = if (gpa) |g|
-            .init(g)
-        else
-            null;
-        defer if (arena) |a|
-            a.deinit();
-        const repr = try zotoFrom(T)(
-            if (arena) |*a|
-                a.allocator()
-            else
-                null,
-            value,
-        );
+        const repr = try zotoFrom(T)(gpa, value);
         return try serializeValue(gpa, writer, T.Zoto, repr);
     }
     const info = @typeInfo(T);
@@ -306,19 +437,34 @@ fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: t
         },
         inline .pointer => |p| switch (p.size) {
             inline .slice => {
-                try writer.writeInt(u64, value.len, endian);
-                for (value) |item|
+                try writeVarInt(writer, value.len);
+                if (comptime p.child == u8)
+                    try writer.writeAll(value)
+                else if (comptime isRawCopyable(p.child))
+                    try writer.writeAll(std.mem.sliceAsBytes(value))
+                else for (value) |item|
                     try serializeValue(gpa, writer, p.child, item);
             },
             inline .one => try serializeValue(gpa, writer, p.child, value.*),
             inline else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
         },
-        inline .array => |a| for (value) |item|
+        inline .array => |a| if (comptime a.child == u8)
+            try writer.writeAll(&value)
+        else if (comptime isRawCopyable(a.child))
+            try writer.writeAll(std.mem.sliceAsBytes(&value))
+        else for (value) |item|
             try serializeValue(gpa, writer, a.child, item),
-        inline .error_set => |es| if (es.error_names != null)
-            try serializeValue(gpa, writer, []const u8, @errorName(value))
-        else
-            @compileError("Zoto does not support unbounded error set (anyerror)"),
+        inline .error_set => |es| if (es.error_names) |fields| {
+            const IdxT = ErrorIndex(fields.len);
+            const name = @errorName(value);
+            inline for (fields, 0..) |f, i| {
+                if (std.mem.eql(u8, name, f)) {
+                    try writeInt(writer, IdxT, @intCast(i));
+                    return;
+                }
+            }
+            unreachable;
+        } else @compileError("Zoto does not support unbounded error set (anyerror)"),
         inline .error_union => |eu| if (value) |payload| {
             try writer.writeByte(1);
             try serializeValue(gpa, writer, eu.payload, payload);
@@ -341,11 +487,12 @@ pub fn deserialize(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type, 
     }
 
     if (opts.hash) {
+        const expected_hash = comptime hashType(T);
         const actual_hash = try readInt(src, u64);
-        if (actual_hash != comptime hashType(T)) {
+        if (actual_hash != expected_hash) {
             log.err("type hash mismatch for {s}: expected 0x{x:0>16}, got 0x{x:0>16}", .{
                 @typeName(T),
-                comptime hashType(T),
+                expected_hash,
                 actual_hash,
             });
             return error.TypeMismatch;
@@ -422,14 +569,20 @@ pub const DeserializeError = std.mem.Allocator.Error || error{
 
 fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!struct { err: E } {
     return if (@typeInfo(E).error_set.error_names) |fields| blk: {
-        const name = try deserializeValue(null, src, []const u8);
-        break :blk inline for (fields) |f| {
-            if (std.mem.eql(u8, name, f))
-                break .{ .err = @field(E, f) };
-        } else {
-            log.err("unknown error '{s}' for {s}", .{ name, @typeName(E) });
+        if (comptime fields.len == 0)
             break :blk error.InvalidError;
+        const table = comptime table: {
+            var arr: [fields.len]E = undefined;
+            for (fields, 0..) |f, i|
+                arr[i] = @field(E, f);
+            break :table arr;
         };
+        const idx = try readInt(src, ErrorIndex(fields.len));
+        if (idx >= fields.len) {
+            log.err("invalid error index {d} for {s}", .{ idx, @typeName(E) });
+            return error.InvalidError;
+        }
+        break :blk .{ .err = table[idx] };
     } else @compileError("Zoto does not support unbounded error set (anyerror)");
 }
 
@@ -495,11 +648,16 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
         },
         inline .@"union" => |u| {
             const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
-            const tag_id = try readInt(src, std.meta.BackingInt(tag_type));
-
-            inline for (u.field_names, u.field_types) |f_name, f_type|
-                if (@backingInt(@field(tag_type, f_name)) == tag_id)
-                    return @unionInit(
+            const raw_tag = try readInt(src, std.meta.BackingInt(tag_type));
+            const tag = std.enums.fromInt(tag_type, raw_tag) orelse {
+                log.err("invalid union tag {d} for {s}", .{ raw_tag, @typeName(T) });
+                return error.InvalidUnionTag;
+            };
+            return switch (tag) {
+                inline else => |t| union_val: {
+                    const f_name = @tagName(t);
+                    const f_type = @FieldType(T, f_name);
+                    break :union_val @unionInit(
                         T,
                         f_name,
                         if (comptime @typeInfo(f_type) == .error_set)
@@ -507,19 +665,26 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                         else
                             try deserializeValue(ara, src, f_type),
                     );
-
-            log.err("invalid union tag {d} for {s}", .{ tag_id, @typeName(T) });
-            return error.InvalidUnionTag;
+                },
+            };
         },
 
         inline .pointer => |p| switch (p.size) {
             inline .slice => {
-                const len = try readInt(src, u64);
+                const len = try readVarInt(src);
                 const len_usize = std.math.cast(usize, len) orelse
                     return error.BufferTooSmall;
-                if (p.child == u8)
+                if (comptime p.child == u8)
                     return try readSlice(src, len_usize)
                 else if (ara) |alloc_| {
+                    if (comptime isRawCopyable(p.child)) {
+                        if (len_usize > src.len / @sizeOf(p.child))
+                            return error.BufferTooSmall;
+                        const slice = try alloc_.alloc(p.child, len_usize);
+                        errdefer alloc_.free(slice);
+                        @memcpy(std.mem.sliceAsBytes(slice), try readSlice(src, len_usize * @sizeOf(p.child)));
+                        return slice;
+                    }
                     if (@sizeOf(p.child) > 0 and len_usize > src.len)
                         return error.BufferTooSmall;
                     var slice = try alloc_.alloc(p.child, len_usize);
@@ -555,7 +720,13 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
             else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
         },
 
-        inline .array => |a| {
+        inline .array => |a| if (comptime a.child == u8)
+            return (try readSlice(src, a.len))[0..a.len].*
+        else if (comptime isRawCopyable(a.child)) {
+            var arr: T = undefined;
+            @memcpy(std.mem.sliceAsBytes(&arr), try readSlice(src, a.len * @sizeOf(a.child)));
+            return arr;
+        } else {
             var arr: T = undefined;
             for (0..a.len) |i| {
                 arr[i] = if (comptime @typeInfo(a.child) == .error_set)
@@ -583,11 +754,26 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
     }
 }
 
-fn writeByte(buf: *[]u8, byte: u8) !void {
-    if (buf.len < 1)
-        return error.BufferTooSmall;
-    buf.*[0] = byte;
-    buf.* = buf.*[1..];
+fn writeVarInt(w: *std.Io.Writer, val: u64) !void {
+    var v = val;
+    while (v >= 0x80) : (v >>= 7)
+        try w.writeByte(@as(u8, @truncate(v)) | 0x80);
+    try w.writeByte(@truncate(v));
+}
+
+fn readVarInt(src: *[]const u8) !u64 {
+    var result: u64 = 0;
+    var shift: u6 = 0;
+    for (0..10) |i| {
+        const b = try readByte(src);
+        if (i == 9 and b > 1)
+            return error.BufferTooSmall;
+        result |= @as(u64, b & 0x7f) << shift;
+        if ((b & 0x80) == 0)
+            return result;
+        shift += 7;
+    }
+    return error.BufferTooSmall;
 }
 
 fn readByte(src: *[]const u8) !u8 {
