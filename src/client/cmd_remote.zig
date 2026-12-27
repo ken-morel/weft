@@ -537,12 +537,12 @@ pub fn monitor(
                         const up_ns = stats.time.nanoseconds - started.nanoseconds;
                         if (up_ns >= 0) {
                             var up_buf: [32]u8 = undefined;
-                            term.print("  up:{s}", .{formatDuration(&up_buf, @intCast(@divTrunc(up_ns, std.time.ns_per_ms)))});
+                            term.print("  up:{s}", .{formatDuration(&up_buf, up_ns)});
                         }
                     }
                     if (active.timeout) |to| {
                         var to_buf: [32]u8 = undefined;
-                        term.print("  timeout:{s}", .{formatDuration(&to_buf, @as(u64, to) * 1000)});
+                        term.print("  timeout:{s}", .{formatDuration(&to_buf, @as(i96, to) * std.time.ns_per_s)});
                     }
                     term.println("", .{});
 

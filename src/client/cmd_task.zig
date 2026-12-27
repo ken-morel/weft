@@ -503,13 +503,13 @@ pub fn monitor(
                     const up_ns = usage.time.nanoseconds - started.nanoseconds;
                     if (up_ns >= 0) {
                         var up_buf: [32]u8 = undefined;
-                        term.print("up:{s}", .{formatDuration(&up_buf, @intCast(@divTrunc(up_ns, std.time.ns_per_ms)))});
+                        term.print("up:{s}", .{formatDuration(&up_buf, up_ns)});
                     } else term.print("up:-", .{});
                 } else term.print("up:-", .{});
                 term.styled(.dim, "   timeout: ", .{});
                 if (inf.timeout) |to| {
                     var to_buf: [32]u8 = undefined;
-                    term.print("{s}", .{formatDuration(&to_buf, @as(u64, to) * 1000)});
+                    term.print("{s}", .{formatDuration(&to_buf, @as(i96, to) * std.time.ns_per_s)});
                 } else term.print("none", .{});
                 if (inf.is_service)
                     term.print("   service", .{});
