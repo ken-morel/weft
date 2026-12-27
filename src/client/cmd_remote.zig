@@ -5,6 +5,7 @@ const Term = @import("../domain/Term.zig");
 const argz = @import("argz");
 const Monitor = @import("../daemon/Monitor.zig");
 const formatBytes = @import("sizes").formatBytes;
+const formatDuration = @import("sizes").formatDuration;
 const wgraph = @import("wgraph");
 const zoto = @import("zoto");
 const Client = @import("Client.zig");
@@ -365,7 +366,17 @@ pub fn monitor(
                     term.print("{s}", .{swp_t_str});
                 }
                 term.styled(.dim, "   disk: ", .{});
-                term.println("{s}", .{disk_t_str});
+                term.print("{s}", .{disk_t_str});
+                if (stats.daemon.version.len > 0) {
+                    term.styled(.dim, "   weft: ", .{});
+                    term.print("{s}", .{stats.daemon.version});
+                }
+                if (stats.daemon.world) |w| {
+                    const ws = w.toString();
+                    term.styled(.dim, "   world: ", .{});
+                    term.print("{s}", .{ws[0..8]});
+                }
+                term.println("", .{});
                 break :banner;
             }
 
@@ -477,6 +488,12 @@ pub fn monitor(
                 var rss_buf: [32]u8 = undefined;
                 term.clearLine();
                 term.styled(.dim, "weft: ", .{});
+                if (stats.daemon.version.len > 0)
+                    term.print("{s}   ", .{stats.daemon.version});
+                if (stats.daemon.world) |w| {
+                    const ws = w.toString();
+                    term.print("world:{s}   ", .{ws[0..8]});
+                }
                 term.print("{d}/{d} warps   {d}/{d} zockets   {s} rss\n", .{
                     stats.daemon.warps[0],
                     stats.daemon.warps[1],
@@ -493,12 +510,40 @@ pub fn monitor(
                 } else for (stats.active_tasks) |active| {
                     const task_key = try frame_arena.allocator().print("{s}.{s}", .{ active.id.workspace, active.id.pipeline });
                     term.clearLine();
-                    term.styledLn(Term.taskColor(task_key), "! {s} {s}  ({s})", .{
+                    term.styled(Term.taskColor(task_key), "! {s} {s} ({s})", .{
                         &active.id.deployment.toString(),
                         task_key,
                         @tagName(active.status),
                     });
-                    lines += 1;
+                    if (active.mode.len > 0)
+                        term.print("  mode:{s}", .{active.mode});
+                    if (active.started) |started| {
+                        const up_ns = stats.time.nanoseconds - started.nanoseconds;
+                        if (up_ns >= 0) {
+                            var up_buf: [32]u8 = undefined;
+                            term.print("  up:{s}", .{formatDuration(&up_buf, @intCast(@divTrunc(up_ns, std.time.ns_per_ms)))});
+                        }
+                    }
+                    if (active.timeout) |to|
+                        term.print("  timeout:{d}s", .{to});
+                    term.println("", .{});
+
+                    term.clearLine();
+                    term.styled(.dim, "   ", .{});
+                    if (active.world) |w| {
+                        const ws = w.toString();
+                        term.styled(.dim, "world:{s}", .{ws[0..8]});
+                    } else term.styled(.dim, "world:-", .{});
+                    if (active.usage) |u| {
+                        var mem_buf: [32]u8 = undefined;
+                        term.styled(.dim, "  ram:{s}  pids:{d}  cpu:{d}ms", .{
+                            formatBytes(&mem_buf, u.memory_bytes) catch "...",
+                            u.pids,
+                            u.cpu_usec / 1000,
+                        });
+                    }
+                    term.println("", .{});
+                    lines += 2;
                 }
 
                 footer_lines = lines;

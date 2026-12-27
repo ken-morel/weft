@@ -5,6 +5,7 @@ const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
 const argz = @import("argz");
 const formatBytes = @import("sizes").formatBytes;
+const formatDuration = @import("sizes").formatDuration;
 const wgraph = @import("wgraph");
 const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
@@ -304,6 +305,7 @@ pub fn monitor(
     var lines_since_header: usize = 0;
     var samples_count: u32 = 0;
     var cached_limits: Task.Limits = .{};
+    var cached_info: ?proto.task.poll.Info = null;
     var prev_usage: ?Task.Usage = null;
 
     while (true) {
@@ -313,6 +315,7 @@ pub fn monitor(
             .task = target.task_id,
             .logs_offset = null,
             .include_limits = samples_count == 0,
+            .include_info = samples_count == 0,
         });
 
         const res = try conn.recvObject(frame_arena.allocator(), proto.Rm(proto.task.poll.Res));
@@ -326,6 +329,17 @@ pub fn monitor(
 
         if (item.limits) |lim|
             cached_limits = lim;
+        if (item.info) |inf| {
+            cached_info = .{
+                .world = inf.world,
+                .daemon_version = try alloc.dupe(u8, inf.daemon_version),
+                .started = inf.started,
+                .timeout = inf.timeout,
+                .mode = try alloc.dupe(u8, inf.mode),
+                .is_service = inf.is_service,
+                .restartable = inf.restartable,
+            };
+        }
 
         samples_count += 1;
 
@@ -366,7 +380,23 @@ pub fn monitor(
             term.styled(.dim, "   workspace: ", .{});
             term.print("{s}", .{target.task_id.workspace});
             term.styled(.dim, "   deployment: ", .{});
-            term.println("{s}", .{&target.task_id.deployment.toString()});
+            term.print("{s}", .{&target.task_id.deployment.toString()});
+            if (cached_info) |inf| {
+                if (inf.mode.len > 0) {
+                    term.styled(.dim, "   mode: ", .{});
+                    term.print("{s}", .{inf.mode});
+                }
+                if (inf.daemon_version.len > 0) {
+                    term.styled(.dim, "   weft: ", .{});
+                    term.print("{s}", .{inf.daemon_version});
+                }
+                if (inf.world) |w| {
+                    const ws = w.toString();
+                    term.styled(.dim, "   world: ", .{});
+                    term.print("{s}", .{ws[0..8]});
+                }
+            }
+            term.println("", .{});
             break :banner;
         }
 
@@ -463,6 +493,29 @@ pub fn monitor(
             else
                 term.println("max", .{});
             lines += 1;
+
+            if (cached_info) |inf| {
+                term.clearLine();
+                term.styled(.dim, "info: ", .{});
+                if (inf.started) |started| {
+                    const up_ns = usage.time.nanoseconds - started.nanoseconds;
+                    if (up_ns >= 0) {
+                        var up_buf: [32]u8 = undefined;
+                        term.print("up:{s}", .{formatDuration(&up_buf, @intCast(@divTrunc(up_ns, std.time.ns_per_ms)))});
+                    } else term.print("up:-", .{});
+                } else term.print("up:-", .{});
+                term.styled(.dim, "   timeout: ", .{});
+                if (inf.timeout) |to|
+                    term.print("{d}s", .{to})
+                else
+                    term.print("none", .{});
+                if (inf.is_service)
+                    term.print("   service", .{});
+                if (inf.restartable)
+                    term.print("   restartable", .{});
+                term.println("", .{});
+                lines += 1;
+            }
 
             footer_lines = lines;
             term.clearToEnd();

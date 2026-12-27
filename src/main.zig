@@ -38,15 +38,8 @@ const include_daemon = builtin.target.os.tag == .linux;
 
 pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
 
-const version_desc = std.fmt.comptimePrint(
-    "v{s}.{s}+{s} from {s}",
-    .{
-        version_str,
-        @tagName(builtin.mode),
-        build.git_commit,
-        build.build_time,
-    },
-);
+const domain = @import("domain/domain.zig");
+const version_desc = domain.version_desc;
 pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .log_level = .debug,

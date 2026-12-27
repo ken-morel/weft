@@ -75,6 +75,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     var stats_server: StatsServer = try .init(gpa, io);
     errdefer stats_server.deinit();
     stats_server.setLimits(conf.scale.max_clients, conf.scale.max_workers);
+    stats_server.world = world.uuid;
 
     var plugins: PluginManager = try .init(gpa, world);
     errdefer plugins.deinit(io);

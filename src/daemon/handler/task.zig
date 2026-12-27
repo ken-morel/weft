@@ -47,7 +47,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             return error.Unauthorized;
         if (req.logs_offset != null and !can_logs)
             return error.Unauthorized;
-        if (req.include_limits and !can_monitor)
+        if ((req.include_limits or req.include_info) and !can_monitor)
             return error.Unauthorized;
 
         const task: Task = .{ .id = id };
@@ -63,6 +63,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
                         .status = .not_found,
                         .usage = null,
                         .limits = null,
+                        .info = null,
                     } },
                 );
                 continue;
@@ -108,6 +109,27 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
 
         const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
+        const info: ?proto.task.poll.Info = if (req.include_info) info: {
+            const world = task.readWorld(gpa, io) catch null;
+            const spec_path = balloc.print(paths.task_spec, id.wpd()) catch null;
+            const started: ?std.Io.Timestamp = if (spec_path) |sp|
+                if (cwd.statFile(io, sp, .{}) catch null) |st|
+                    st.mtime
+                else
+                    null
+            else
+                null;
+            const maybe_spec = task.readSpec(gpa, balloc, io) catch null;
+            break :info .{
+                .world = world,
+                .daemon_version = domain.version_short,
+                .started = started,
+                .timeout = if (maybe_spec) |s| s.timeout else null,
+                .mode = if (maybe_spec) |s| s.mode else "",
+                .is_service = if (maybe_spec) |s| s.service != null else false,
+                .restartable = if (maybe_spec) |s| s.restartable else false,
+            };
+        } else null;
 
         try conn.sendObject(response_buf, proto.Rm(proto.task.poll.Res), .{ .ok = .{
             .task = req.task,
@@ -115,6 +137,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             .status = status,
             .usage = usage,
             .limits = limits,
+            .info = info,
         } });
     }
 

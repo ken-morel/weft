@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const UUIDv7 = @import("UUIDv7");
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 
@@ -44,12 +45,19 @@ pub const Stats = struct {
     pub const ActiveTask = struct {
         id: Task.Id,
         status: Task.Status,
+        world: ?UUIDv7 = null,
+        started: ?std.Io.Timestamp = null,
+        timeout: ?u32 = null,
+        mode: []const u8 = "",
+        usage: ?Task.Usage = null,
     };
 
     pub const Daemon = struct {
         warps: [2]u16 = .{ 0, 0 },
         zockets: [2]u16 = .{ 0, 0 },
         rss_bytes: u64 = 0,
+        version: []const u8 = "",
+        world: ?UUIDv7 = null,
     };
 
     time: std.Io.Timestamp,
@@ -65,8 +73,11 @@ pub const Stats = struct {
 
     pub fn free(self: @This(), gpa: std.mem.Allocator) void {
         gpa.free(self.cpu.model);
-        for (self.active_tasks) |active|
+        gpa.free(self.daemon.version);
+        for (self.active_tasks) |active| {
             active.id.freeDuped(gpa);
+            gpa.free(active.mode);
+        }
         gpa.free(self.active_tasks);
     }
 };
@@ -107,6 +118,7 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io, daemon_in: Stat
     const active_tasks = fetchActiveTasks(gpa, io) catch &.{};
     var daemon = daemon_in;
     daemon.rss_bytes = fetchSelfRss(io);
+    daemon.version = try gpa.dupe(u8, daemon_in.version);
 
     return .{
         .time = time,
@@ -393,8 +405,10 @@ fn fetchLoad(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
 fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTask {
     var list: std.ArrayList(Stats.ActiveTask) = .empty;
     errdefer {
-        for (list.items) |active|
+        for (list.items) |active| {
             active.id.freeDuped(gpa);
+            gpa.free(active.mode);
+        }
         list.deinit(gpa);
     }
 
@@ -421,9 +435,37 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 
+        const world: ?UUIDv7 = task.readWorld(gpa, io) catch null;
+        const usage: ?Task.Usage = task.usage(gpa, io) catch null;
+
+        var spec_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer spec_arena.deinit();
+        const spec_alloc = spec_arena.allocator();
+
+        const started: ?std.Io.Timestamp = if (spec_alloc.print(paths.task_spec, tid.wpd()) catch null) |spec_path|
+            if (std.Io.Dir.cwd().statFile(io, spec_path, .{}) catch null) |st|
+                st.mtime
+            else
+                null
+        else
+            null;
+
+        const maybe_spec = task.readSpec(gpa, spec_alloc, io) catch null;
+        const timeout: ?u32 = if (maybe_spec) |s| s.timeout else null;
+        const mode = try gpa.dupe(u8, if (maybe_spec) |s| s.mode else "");
+        errdefer gpa.free(mode);
+
+        const duped_id = try tid.dupe(gpa);
+        errdefer duped_id.freeDuped(gpa);
+
         try list.append(gpa, .{
-            .id = try tid.dupe(gpa),
+            .id = duped_id,
             .status = status,
+            .world = world,
+            .started = started,
+            .timeout = timeout,
+            .mode = mode,
+            .usage = usage,
         });
     }
 

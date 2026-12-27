@@ -4,6 +4,7 @@ const Deployment = @import("../client/Deployment.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
+const UUIDv7 = @import("UUIDv7");
 const World = @import("../daemon/World.zig");
 const Scope = @import("Scope.zig");
 
@@ -155,10 +156,20 @@ pub const task = struct {
             end_offset: u64,
             more: usize,
         };
+        pub const Info = struct {
+            world: ?UUIDv7 = null,
+            daemon_version: []const u8 = "",
+            started: ?std.Io.Timestamp = null,
+            timeout: ?u32 = null,
+            mode: []const u8 = "",
+            is_service: bool = false,
+            restartable: bool = false,
+        };
         pub const Req = ?struct {
             task: Task.Id,
             logs_offset: ?u64,
             include_limits: bool = false,
+            include_info: bool = false,
         };
         pub const Res = ?struct {
             task: Task.Id,
@@ -166,6 +177,7 @@ pub const task = struct {
             status: Status,
             usage: ?Task.Usage = null,
             limits: ?Task.Limits = null,
+            info: ?Info = null,
         };
         const hash = zoto.hashType(struct { Req, Res });
     };

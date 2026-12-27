@@ -135,7 +135,7 @@ pub const Plain = struct { ?f64, []const u8 };
 
 pub const Time = struct {
     pub const cell_options: CellOptions = .{
-        .col_size = 19,
+        .col_size = 13,
     };
 
     inner: std.Io.Timestamp,
@@ -150,8 +150,7 @@ pub const Time = struct {
         const yd = day.calculateYearDay();
         const md = yd.calculateMonthDay();
 
-        return .{ null, try std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{
-            yd.year,
+        return .{ null, try std.fmt.bufPrint(buf, "{d:0>2}{d:0>2}-{d:0>2}:{d:0>2}:{d:0>2}", .{
             @backingInt(md.month),
             md.day_index + 1,
             day_seconds.getHoursIntoDay(),

@@ -1,5 +1,23 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const build = @import("build");
+
+pub const version_short = std.fmt.comptimePrint(
+    "v{s}.{s}+{s}",
+    .{
+        build.version_str,
+        @tagName(builtin.mode),
+        build.git_commit,
+    },
+);
+
+pub const version_desc = std.fmt.comptimePrint(
+    "{s} from {s}",
+    .{
+        version_short,
+        build.build_time,
+    },
+);
 
 pub fn randomSecure(io: std.Io, buf: []u8) !void {
     return try io.randomSecure(buf);

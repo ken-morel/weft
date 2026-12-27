@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const UUIDv7 = @import("UUIDv7");
+const domain = @import("../domain/domain.zig");
 const Monitor = @import("Monitor.zig");
 const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
@@ -21,6 +23,7 @@ active_warps: std.atomic.Value(u16) = .init(0),
 active_zockets: std.atomic.Value(u16) = .init(0),
 max_warps: std.atomic.Value(u16) = .init(0),
 max_zockets: std.atomic.Value(u16) = .init(0),
+world: ?UUIDv7 = null,
 
 pub const StatsIterator = struct {
     stats: []?Monitor.Stats,
@@ -83,6 +86,8 @@ fn daemonStats(self: *const @This()) Monitor.Stats.Daemon {
     return .{
         .warps = .{ self.active_warps.load(.monotonic), self.max_warps.load(.monotonic) },
         .zockets = .{ self.active_zockets.load(.monotonic), self.max_zockets.load(.monotonic) },
+        .version = domain.version_short,
+        .world = self.world,
     };
 }
 
