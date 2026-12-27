@@ -4,6 +4,7 @@ const Term = @import("../domain/Term.zig");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");
+const cmd_check = @import("cmd_check.zig");
 const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const runner = @import("runner.zig");
@@ -29,6 +30,8 @@ pub fn run(
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var alloc = arena.allocator();
+
+    try cmd_check.run(gpa, io, project, &inst);
 
     var deployment = switch (do) {
         .start => |start| blk: {

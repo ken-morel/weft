@@ -11,6 +11,7 @@ const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");
+const cmd_check = @import("cmd_check.zig");
 const Deployment = @import("Deployment.zig");
 const Project = @import("Project.zig");
 const Remote = @import("Remote.zig");
@@ -189,6 +190,8 @@ pub fn spawn(
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
+
+    try cmd_check.run(gpa, io, project, &inst);
 
     const config = try project.getConfigLeaky(alloc, io);
 
