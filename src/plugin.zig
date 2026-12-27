@@ -7,6 +7,7 @@ const paths = @import("domain/paths.zig");
 const proto = @import("domain/proto.zig");
 const spawn = @import("domain/spawn.zig").spawn;
 const Task = @import("domain/Task.zig");
+const Connection = @import("wire/Connection.zig");
 const zoto = @import("zoto");
 const zoton = @import("zoton");
 
@@ -89,6 +90,55 @@ pub fn installBuiltin(comptime T: type, gpa: std.mem.Allocator, io: std.Io) !voi
 pub const Context = struct {
     ara: std.mem.Allocator,
     warp: *Warp,
+    plugin_name: []const u8,
+
+    pub fn connect(self: *@This(), io: std.Io) !Connection {
+        return .init(io, try self.warp.connect(io));
+    }
+
+    pub fn defaultWorkspace(self: *@This()) ![]const u8 {
+        return try self.ara.print("@plugin.{s}", .{self.plugin_name});
+    }
+
+    fn callDaemon(
+        self: *@This(),
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        req_type: proto.Request,
+        comptime Req: type,
+        req: Req,
+        comptime Res: type,
+    ) !proto.Rm(Res) {
+        var conn = try self.connect(io);
+        defer conn.deinit();
+
+        var buf: [64]u8 = undefined;
+        try conn.sendObject(&buf, proto.Request, req_type);
+
+        const payload = try zoto.serializeAlloc(null, gpa, Req, req, .{ .hash = true, .header = true });
+        defer gpa.free(payload);
+        try conn.send(payload);
+
+        return try conn.recvObject(self.ara, proto.Rm(Res));
+    }
+
+    pub fn taskSpawn(self: *@This(), gpa: std.mem.Allocator, io: std.Io, plan: Task.Plan) !proto.Rm(proto.task.spawn.Res) {
+        var scoped = plan;
+        if (scoped.base.id.workspace.len == 0)
+            scoped.base.id.workspace = try self.defaultWorkspace();
+        return try self.callDaemon(gpa, io, .task_spawn, proto.task.spawn.Req, .{ .plan = scoped }, proto.task.spawn.Res);
+    }
+
+    pub fn taskPoll(self: *@This(), gpa: std.mem.Allocator, io: std.Io, req: proto.task.poll.Req) !proto.Rm(proto.task.poll.Res) {
+        return try self.callDaemon(gpa, io, .task_poll, proto.task.poll.Req, req, proto.task.poll.Res);
+    }
+
+    pub fn taskKill(self: *@This(), gpa: std.mem.Allocator, io: std.Io, req: proto.task.kill.Req) !proto.Rm(proto.task.kill.Res) {
+        var scoped = req;
+        if (scoped.workspace.len == 0)
+            scoped.workspace = try self.defaultWorkspace();
+        return try self.callDaemon(gpa, io, .task_kill, proto.task.kill.Req, scoped, proto.task.kill.Res);
+    }
 };
 
 pub fn Plugin(comptime T: type) type {
@@ -176,6 +226,7 @@ pub fn Plugin(comptime T: type) type {
             var ctx: Context = .{
                 .ara = alloc,
                 .warp = &self.warp,
+                .plugin_name = plugin_name,
             };
 
             switch (req) {

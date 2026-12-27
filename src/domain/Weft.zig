@@ -52,11 +52,6 @@ pub const Pipeline = struct {
         const Io = struct {
             io_weight: ?u32 = null,
             pids_max: ?u64 = null,
-            mount: []const struct {
-                []const u8,
-                enum { tmpfs, read, read_write },
-                []const u8,
-            } = &.{},
             isolate_host_bin: bool = false,
         };
         cpu: Cpu = .{},
@@ -94,6 +89,8 @@ pub const Pipeline = struct {
         uses: []const []const u8 = &.{},
         vars: zoton.Map(?[]const u8) = .{},
         pkgs: []const []const u8 = &.{},
+        paths: []const []const u8 = &.{},
+        mounts: []const Scope.Mount = &.{},
         namespace: Env.Namespace = .{},
     } = .{},
 
@@ -102,6 +99,8 @@ pub const Pipeline = struct {
             .uses = self.env.uses,
             .vars = self.env.vars,
             .pkgs = self.env.pkgs,
+            .paths = self.env.paths,
+            .mounts = self.env.mounts,
             .namespace = self.env.namespace,
             .name = self.name,
         };
@@ -201,14 +200,20 @@ pub const PluginCall = struct {
 pub const Env = struct {
     pub const Namespace = struct {
         calls: []const []const u8 = &.{},
+        uses: []const []const u8 = &.{},
         vars: zoton.Map(Scope.Ref) = .{},
+        vars_from: []const []const u8 = &.{},
         pkgs: []const []const u8 = &.{},
+        paths: []const []const u8 = &.{},
+        mounts: []const []const u8 = &.{},
     };
 
     name: []const u8,
     uses: []const []const u8 = &.{},
     vars: zoton.Map(?[]const u8) = .{},
     pkgs: []const []const u8 = &.{},
+    paths: []const []const u8 = &.{},
+    mounts: []const Scope.Mount = &.{},
     namespace: Namespace = .{},
 };
 pub fn hasMode(self: @This(), mode: []const u8) bool {

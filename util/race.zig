@@ -1,14 +1,24 @@
 const std = @import("std");
 
+const atomic_lock_name = ".atomic.lock";
+
+fn isTempDirName(name: []const u8) bool {
+    return name.len > 1 and
+        name[0] == '.' and
+        (std.mem.indexOf(u8, name, ".tmp.") != null or std.mem.indexOf(u8, name, ".bak.") != null);
+}
+
 pub const AtomicDir = struct {
     parent_dir: std.Io.Dir,
     staging_path: []const u8,
     dst_path: []const u8,
+    lock_file: std.Io.File,
     committed: bool = false,
 
     pub fn deinit(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
         if (!self.committed)
             self.parent_dir.deleteTree(io, self.staging_path) catch {};
+        self.lock_file.close(io);
         gpa.free(self.staging_path);
         self.* = undefined;
     }
@@ -26,11 +36,10 @@ pub const AtomicDir = struct {
 
         const has_backup = if (self.parent_dir.rename(self.dst_path, self.parent_dir, bak_path, io)) |_|
             true
-        else |err|
-            if (err == error.FileNotFound)
-                false
-            else
-                return err;
+        else |err| if (err == error.FileNotFound)
+            false
+        else
+            return err;
 
         self.parent_dir.rename(self.staging_path, self.parent_dir, self.dst_path, io) catch |err| {
             if (has_backup)
@@ -58,8 +67,40 @@ pub fn createDirAtomic(
     dst_path: []const u8,
 ) !AtomicDir {
     const trimmed = std.mem.trimEnd(u8, dst_path, "/");
-    if (std.fs.path.dirname(trimmed)) |parent|
+    const parent_opt = std.fs.path.dirname(trimmed);
+    if (parent_opt) |parent|
         try dir.createDirPath(io, parent);
+
+    const parent_dir = try dir.openDir(io, parent_opt orelse ".", .{ .iterate = true });
+    defer parent_dir.close(io);
+
+    gc: {
+        const gc_lock = parent_dir.createFile(io, atomic_lock_name, .{
+            .truncate = false,
+            .lock = .exclusive,
+            .lock_nonblocking = true,
+        }) catch |err|
+            if (err == error.WouldBlock)
+                break :gc
+            else
+                return err;
+        defer gc_lock.close(io);
+
+        var iter = parent_dir.iterate();
+        while (try iter.next(io)) |entry|
+            if (entry.kind == .directory and isTempDirName(entry.name))
+                parent_dir.deleteTree(io, entry.name) catch |err|
+                    if (err == error.Canceled)
+                        return error.Canceled;
+
+        break :gc;
+    }
+
+    const lock_file = try parent_dir.createFile(io, atomic_lock_name, .{
+        .truncate = false,
+        .lock = .shared,
+    });
+    errdefer lock_file.close(io);
 
     const base = std.fs.path.basename(trimmed);
     var last_err: anyerror = error.PathAlreadyExists;
@@ -67,7 +108,7 @@ pub fn createDirAtomic(
         var rand_bytes: [8]u8 = undefined;
         io.random(&rand_bytes);
         const hex = std.fmt.bytesToHex(rand_bytes, .lower);
-        const staging_path = if (std.fs.path.dirname(trimmed)) |parent|
+        const staging_path = if (parent_opt) |parent|
             try gpa.print("{s}/.{s}.tmp.{s}", .{ parent, base, &hex })
         else
             try gpa.print(".{s}.tmp.{s}", .{ base, &hex });
@@ -77,6 +118,7 @@ pub fn createDirAtomic(
                 .parent_dir = dir,
                 .staging_path = staging_path,
                 .dst_path = trimmed,
+                .lock_file = lock_file,
             }
         else |err| {
             gpa.free(staging_path);

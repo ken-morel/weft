@@ -292,12 +292,12 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                     .{ .read_only = false, .allow_exec = true },
                 );
             }
-            for (spec.tune.io.mount) |m| {
+            for (spec.mounts) |m| {
                 defer _ = barena.reset(.retain_capacity);
                 const target, const mode, const source = m;
                 const target_nul = try balloc.dupeSentinel(u8, target, 0);
                 switch (mode) {
-                    .read, .read_write => {
+                    .read, .read_write, .shared => {
                         const source_host = if (std.fs.path.isAbsolute(source))
                             try balloc.dupeSentinel(u8, source, 0)
                         else
@@ -342,7 +342,14 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                         try mount.bind(
                             source_host,
                             target_nul,
-                            .{ .read_only = (mode == .read), .allow_exec = true },
+                            .{
+                                .read_only = (mode == .read),
+                                .allow_exec = true,
+                                .idmap = if (mode == .shared)
+                                    uid
+                                else
+                                    null,
+                            },
                         );
                     },
                     .tmpfs => {
@@ -425,14 +432,14 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             if (err != .SUCCESS and err != .EXIST)
                 return error.SymlinkFailed;
         }
-        for (spec.tune.io.mount) |m| {
+        for (spec.mounts) |m| {
             defer _ = barena.reset(.retain_capacity);
             const target, const mode, const source = m;
             const target_nul = try balloc.dupeSentinel(u8, target, 0);
             if (std.fs.path.dirname(target)) |p|
                 try domain.createDirPathOwned(io, cwd_dir, p, null);
             switch (mode) {
-                .read, .read_write => {
+                .read, .read_write, .shared => {
                     const source_nul = if (std.fs.path.isAbsolute(source))
                         try balloc.dupeSentinel(u8, source, 0)
                     else
@@ -486,6 +493,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
         const resolved_env: Task.Spec.Env = .{
             .vars = spec.vars,
             .pkgs = spec.pkgs,
+            .paths = spec.paths,
         };
         try resolved_env.apply(gpa, &env_map, base_path, "/nix/store", spec.mode, spec.id.workspace);
 

@@ -11,13 +11,15 @@ pub fn build(b: *std.Build) void {
     const llvm = b.option(bool, "llvm", "Use llvm to build") orelse false;
 
     const git_commit: []const u8 = commit: {
-        const git_res = b.runFallible(&.{ "git", "rev-parse", "--short=8", "HEAD" }, .{});
+        const git_res = b.runFallible(&.{ "git", "rev-parse", "--short=8", "HEAD" }, .{
+            .cwd = .{ .path = "." },
+        });
         if (git_res == .success) {
             const trimmed = std.mem.trim(u8, git_res.success, " \t\r\n");
             if (trimmed.len > 0)
                 break :commit trimmed;
         }
-        unreachable;
+        break :commit "unknown";
     };
 
     const now_sec: u64 = @intCast(@max(0, std.Io.Clock.now(.real, b.graph.io).toSeconds()));

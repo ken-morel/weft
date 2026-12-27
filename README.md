@@ -200,7 +200,7 @@ When a task starts:
 | :--- | :--- |
 | `IN` | Directory containing read-only input artifacts (`/in` when mount-isolated) |
 | `OUT` | Directory for staged output artifacts (`/out` when mount-isolated) |
-| `PATH` | `/nix/store/<pkg>/bin` entries from `.env.pkgs` prepended ahead of standard paths |
+| `PATH` | `/nix/store/<pkg>/bin` entries from `.env.pkgs` and explicit or plugin-supplied entries from `.env.paths` prepended ahead of standard paths |
 | `HOME`, `USER`, `LOGNAME` | Persistent workspace home directory and workspace user (`weft-<workspace>`) |
 | `TMPDIR` | Per-task temporary directory (`/tmp`) |
 | `WEFT_WORKSPACE` | Workspace name from `weft/weft.zon` |
@@ -879,9 +879,18 @@ struct {
     env: struct {
         uses: []const []const u8 = &.{},
         pkgs: []const []const u8 = &.{},
+        paths: []const []const u8 = &.{},
+        mounts: []const Scope.Mount = &.{},
         vars: Map(?[]const u8) = .{},
-        calls: []const []const u8 = &.{},
-        namespace: Scope.Links = .{},
+        namespace: struct {
+            calls: []const []const u8 = &.{},
+            uses: []const []const u8 = &.{},
+            vars: Map([]const u8) = .{},
+            vars_from: []const []const u8 = &.{},
+            pkgs: []const []const u8 = &.{},
+            paths: []const []const u8 = &.{},
+            mounts: []const []const u8 = &.{},
+        } = .{},
     } = .{},
     sibling: HandleSibling = .{ .then = .ignore },
     service: ?Service = null,
@@ -897,7 +906,7 @@ struct {
 - **Source inputs (`@<source>`)**: References an entry in `.sources` (e.g. `"@web"`, or `"@src"` for the default root source). Extracted directly into the task's working directory.
 - **Artifact inputs (`<artifact>`)**: References an output produced by another pipeline. Mounted read-only at `$IN/<artifact>/`.
 - **Outputs (`.out`)**: When `null` (default), the pipeline implicitly declares a single output named `<pipeline_name>` at `$OUT/<pipeline_name>/`. Set `.out = .{}` for tasks that produce no artifacts, or `.out = .{ "bin", "assets" }` for multiple named outputs.
-- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, `.env.vars` keys, `.env.namespace.calls` bind names, `.env.namespace.vars` keys, and `.env.namespace.pkgs` may be prefixed with `<mode>:` (e.g. `"prod:migrate"`, `.@"prod:LOG_LEVEL" = "info"`, or `.@"prod:http" = .{ .call = "builtin.port:alloc" }`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
+- **Mode filtering**: Entries in `.in`, `.out`, `.keep`, `.env.uses`, `.env.pkgs`, `.env.paths`, `.env.mounts`, `.env.vars` keys, `.env.namespace.calls` bind names, `.env.namespace.uses`, `.env.namespace.vars` keys, `.env.namespace.vars_from`, `.env.namespace.pkgs`, `.env.namespace.paths`, and `.env.namespace.mounts` may be prefixed with `<mode>:` (e.g. `"prod:migrate"`, `.@"prod:LOG_LEVEL" = "info"`, or `"prod:http"`), activating that entry only when running in `<mode>`. A trailing-colon shorthand `"<mode>:"` (e.g. `"prod:"`) expands to `"<mode>:<mode>"`, useful in `.env.uses` when an environment shares the mode's name.
 
 #### `.run`
 
@@ -975,11 +984,29 @@ Top-level `.environments` entries share the same fields as a pipeline's `.env`:
 ```zig
 // Schema for each entry in .environments and for pipeline.env
 struct {
-    uses: []const []const u8 = &.{},   // parent .environments names (up to 100 levels deep)
-    pkgs: []const []const u8 = &.{},   // Nix store identifiers "<hash>-<name>-<version>"
-    vars: Map(?[]const u8) = .{},      // literal value, or null to resolve from .env files
+    uses: []const []const u8 = &.{},        // parent .environments names (up to 100 levels deep)
+    pkgs: []const []const u8 = &.{},        // Nix store identifiers "<hash>-<name>-<version>"
+    paths: []const []const u8 = &.{},       // extra PATH entries prepended alongside pkgs
+    mounts: []const struct {
+        []const u8,                         // target path inside sandbox
+        enum { tmpfs, read, read_write, shared },
+        []const u8,                         // host source path (or size/options for tmpfs)
+    } = &.{},
+    vars: Map(?[]const u8) = .{},           // literal value, or null to resolve from .env files
+    namespace: struct {
+        calls: []const []const u8 = &.{},   // top-level .calls bind names to invoke
+        uses: []const []const u8 = &.{},    // shorthand: import vars, pkgs, paths, and mounts from listed namespaces
+        vars: Map([]const u8) = .{},        // explicit var mappings: .VAR = "<bind>.<key>"
+        vars_from: []const []const u8 = &.{}, // bulk-import all vars from listed plugin call binds
+        pkgs: []const []const u8 = &.{},    // merge pkgs from listed plugin call binds
+        paths: []const []const u8 = &.{},   // merge paths from listed plugin call binds
+        mounts: []const []const u8 = &.{},  // merge mounts from listed plugin call binds
+    } = .{},
 }
 ```
+
+- **`.uses` vs `.namespace.vars_from`**: `.uses` merges `pkgs`, `paths`, `mounts`, `calls`, and `*_links` from parent `.environments` and exposes each parent environment as a namespace in resolution (without copying `parent.vars` automatically). `.namespace.vars_from` works on both `.environments` and `.pipelines` and accepts **parent environment names** (from `.uses`, importing all their vars at client-side resolution) as well as **plugin call binds** (from `.namespace.calls`), with explicit `.vars` and `.namespace.vars` taking precedence. `.namespace.vars` likewise supports `"<parent_env>.<VAR>"` in addition to `"<call_bind>.<key>"` and `".<key>"`.
+- **`.mounts` modes**: `tmpfs` mounts an in-memory tmpfs; `read` and `read_write` bind-mount a host path read-only or read-write; `shared` creates a kernel `MOUNT_ATTR_IDMAP` bind mount mapping on-disk `0:0` (`root:root`) to the task's workspace UID/GID so multiple workspaces can safely share a directory without exposing it as world-writable. Client-specified absolute host paths in `.env.mounts` require the `host_mount` daemon permission, whereas mounts returned by plugins do not.
 
 When a `.vars` entry has value `null`, Weft resolves `<KEY>` from project `.env` files in order:
 1. `.env.<pipeline_or_env_name>` in the project root
@@ -1015,11 +1042,6 @@ struct {
     io: struct {
         io_weight: ?u32 = null,        // cgroup v2 io.weight (1..10000)
         pids_max: ?u64 = null,         // cgroup v2 pids.max
-        mount: []const struct {
-            []const u8,                // target path inside sandbox
-            enum { tmpfs, read, read_write },
-            []const u8,                // host source path (or size/options for tmpfs)
-        } = &.{},
         isolate_host_bin: bool = false,// omit host /bin and /lib* mounts (Nix-only)
     } = .{},
 }
@@ -1108,10 +1130,13 @@ struct {
         artifacts: u32 = 2,
         archive: u32 = 10,
     } = .{},
+    log_level: domain.log.Level = .info,
+    uid_start: u32 = 60000,
 }
 ```
 
 - `retention`: Number of recent deployments for which the daemon retains harvested output directories (`artifacts`, default `2`) and task status/log records (`archive`, default `10`) per workspace. Enforced automatically whenever a new task is spawned.
+- `uid_start`: Starting UID for newly allocated workspace users (default `60000`). Only used to seed `/var/lib/weft/workspace/uid` when that counter file is missing or empty; changing it on an existing host requires updating the counter and existing workspace UIDs manually.
 
 #### Isolation Profiles (`Isolate`)
 
@@ -1161,7 +1186,7 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
   - `monitor` — stream host/system metrics (`weft remote monitor`); checked live on every stats tick so revoking disconnects open streams
   - `workspace` — full access to all non-`@` workspaces
   - `workspace_system` — full access to all `@`-prefixed system workspaces (e.g. `@weft`, used by `weft env` for Nix provisioning)
-  - `host_mount` — allow mounting arbitrary absolute host paths via `tune.io.mount`
+  - `host_mount` — allow mounting arbitrary absolute host paths via `env.mounts` (plugin-supplied mounts do not require this permission)
   - Templates: `none`, `all`, `monitor`, `sudo` (enables all daemon permissions)
 - **Workspace permissions** (`<pattern>/`):
   - `task_spawn`, `task_kill` (also required to spawn tasks with `.sibling.then = .kill`), `task_logs`, `task_monitor`, `task_restart` (required to spawn tasks with `.restart = true`)
@@ -1180,6 +1205,7 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
   - All matching patterns for a workspace are unioned together.
 - **Reserved `@` workspaces**: Patterns without a leading `@` (such as `_` or `_.`) never match `@`-prefixed system workspaces; a client only matches an `@` workspace if it has the `workspace_system` daemon permission or a rule pattern starting with `@`.
 - **Manual filesystem management**: Because each permission is an empty marker file, you can manage clients directly with standard shell tools (`rm -r`, `rm`, `touch`) using `weft daemon client path`, then apply changes with `sudo weft daemon reload`.
+- **Synthetic plugin identities (`@plugin.<name>`)**: When the daemon loads a plugin, `ClientManager` automatically registers an in-memory client identity for `@plugin.<name>` (no `key` file needed) with `.all` permissions on the `@plugin.<name>` workspace. Optional additional rules can be placed under `/etc/weft/clients/@plugin.<name>/`.
 
 ---
 
@@ -1230,9 +1256,9 @@ Weft plugins are daemon-side extensions that dynamically contribute environment 
 
 ### Architecture & Wire Protocol
 
-- **Process isolation**: The daemon discovers plugins under `/var/lib/weft/plugin/<name>/run` (supporting dot-namespaced names such as `builtin.port`) and launches each as a child process with argv `[run, <name>, <world_uuid>]`, communicating over `stdin`/`stdout` via a multiplexed `Warp` session (`src/daemon/PluginManager.zig`, `src/plugin.zig`).
+- **Process isolation & bidirectional IPC**: The daemon discovers plugins under `/var/lib/weft/plugin/<name>/run` (supporting dot-namespaced names such as `builtin.port`) and launches each as a child process with argv `[run, <name>, <world_uuid>]`, communicating over `stdin`/`stdout` via a multiplexed `Warp` session (`src/daemon/PluginManager.zig`, `src/plugin.zig`). Plugins can call back into the daemon over that same `Warp` session using `plugin.Context` helpers (`connect`, `defaultWorkspace`, `taskSpawn`, `taskPoll`, `taskKill`), authenticated as `@plugin.<name>` with empty workspaces defaulting to `@plugin.<name>`.
 - **Built-in & external plugins**: Built-in plugins live in `src/plugins/` and are installed with `sudo weft plugin <name> install` (which writes `/var/lib/weft/plugin/builtin.<name>/run` invoking the daemon's active world binary `/var/lib/weft/worlds/weft.<world_uuid> plugin <name> run`). Third-party plugins can be written as standalone executables placed at `/var/lib/weft/plugin/<name>/run` using the `weft.plugin.Plugin(T)` helper. To remove a plugin, delete its directory under `/var/lib/weft/plugin/` and restart the daemon.
-- **Typed `Scope.Namespace` boundary**: Each plugin call receives `(task: Task.Id, spec: []const u8, namespace: Scope.Namespace)` and returns a `Scope.Namespace` containing `vars` (`Map([]const u8)`) and `pkgs` (`[]const []const u8`).
+- **Typed `Scope.Namespace` boundary**: Each plugin call receives `(task: Task.Id, spec: []const u8, namespace: Scope.Namespace)` and returns a `Scope.Namespace` containing `vars` (`Map([]const u8)`), `pkgs` (`[]const []const u8`), `paths` (`[]const []const u8`), `mounts` (`[]const Scope.Mount`), and `artifacts`.
 
 ### Built-in `builtin.port` Plugin
 
@@ -1375,6 +1401,83 @@ Tasks request one or more secrets from their own workspace via `builtin.secrets:
 
 Optional ZOTON config at `/etc/weft/plugin/builtin.secrets/config.zon` (`ports = 16`, `queue_size = 4`), reloaded on `sudo weft daemon reload`.
 
+### Built-in `builtin.cache` Plugin
+
+The built-in `cache` plugin (`src/plugins/Cache.zig`) provides shared ID-mapped (`MOUNT_ATTR_IDMAP`) and per-workspace compilation and package download caches.
+
+Install it on each daemon host that will use it (then restart the daemon so `PluginManager` loads it):
+
+```bash
+sudo weft plugin cache install
+```
+
+#### Call Format & Pools
+
+Calls use the syntax `builtin.cache:<item>[,<item>...][@<pool>]`, allowing multiple presets to be composed in a single call:
+
+- **Default pool (`@shared`)** or **named shared pool (`@<pool>`)**: Stored on the host as `0700 root:root` under `/var/lib/weft/plugin/builtin.cache/state/<pool>/<bucket>` and mounted into tasks as `.shared` via `MOUNT_ATTR_IDMAP` (gated by `config.allow` workspace patterns).
+- **Private pool (`@private`)**: Stored as `0700` owned by the workspace UID under `/var/lib/weft/plugin/builtin.cache/state/private/<workspace>/<bucket>` and mounted as `.read_write`.
+
+#### Presets
+
+| Item | Mount target | Exported `vars` | Extra `paths` |
+|---|---|---|---|
+| `cargo` | `cache/cargo` | `CARGO_HOME=/cache/cargo` | `/cache/cargo/bin` |
+| `sccache` | `cache/sccache` | `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR=/cache/sccache`, `SCCACHE_IDLE_TIMEOUT=0`, `SCCACHE_SERVER_UDS=/tmp/sccache-<deployment>.sock`, `SCCACHE_CACHE_SIZE=<config.sccache_size>` | — |
+| `rustup` | `cache/rustup` | `RUSTUP_HOME=/cache/rustup` | — |
+| `bun` | `cache/bun` | `BUN_INSTALL_CACHE_DIR=/cache/bun` | — |
+| `npm` | `cache/npm` | `NPM_CONFIG_CACHE=/cache/npm` | — |
+| `pub` | `cache/pub` | `PUB_CACHE=/cache/pub` | — |
+| `gradle` | `cache/gradle` | `GRADLE_USER_HOME=/cache/gradle` | — |
+| `zig` | `cache/zig` | `ZIG_GLOBAL_CACHE_DIR=/cache/zig` | — |
+| `go` | `cache/go` | `GOMODCACHE=/cache/go/mod`, `GOCACHE=/cache/go/build` | — |
+| `uv` | `cache/uv` | `UV_CACHE_DIR=/cache/uv` | — |
+| `pip` | `cache/pip` | `PIP_CACHE_DIR=/cache/pip` | — |
+| `dir:<name>` | `cache/<name>` | `CACHE_DIR=/cache/<name>` | — |
+
+#### Configuration (`/etc/weft/plugin/builtin.cache/config.zon`)
+
+Optional ZOTON configuration reloaded on `sudo weft daemon reload`:
+
+```zig
+.{
+    .ports = 4,            // Warp zocket count
+    .queue_size = 2,       // Warp per-zocket queue size
+    .sccache_size = "4G",  // Exported as SCCACHE_CACHE_SIZE for the 'sccache' preset
+    .allow = &.{"*"},      // Workspace patterns permitted to access shared pools
+}
+```
+
+#### CLI Management
+
+```bash
+# Show file count and disk usage per pool/bucket
+sudo weft plugin cache stats
+
+# Clear a specific pool or pool/bucket, or omit target to clear all caches
+sudo weft plugin cache clear shared/cargo
+sudo weft plugin cache clear
+```
+
+**Example (`weft/weft.zon`):**
+
+```zig
+.calls = .{
+    .rust_cache = .{ .call = "builtin.cache:cargo,sccache" },
+},
+.pipelines = .{
+    .backend_build = .{
+        .in = .{"@backend"},
+        .env = .{
+            .namespace = .{
+                .calls = .{"rust_cache"},
+                .uses = .{"rust_cache"},
+            },
+        },
+    },
+},
+```
+
 ### Configuring Plugin Calls in `weft/weft.zon`
 
 Plugin calls are defined once in the top-level `.calls` map (guaranteeing globally unique namespace names with zero collisions) and referenced by name in `.env.namespace.calls` (both in reusable `.environments.<name>` and per-pipeline `.env`):
@@ -1421,8 +1524,8 @@ Plugin calls are defined once in the top-level `.calls` map (guaranteeing global
 - **Call format (`<plugin>:<spec>`)**: Weft routes the call to `<plugin>` and passes the raw `<spec>` string after the first `:` directly to the plugin.
 - **typed fields**:
   - Top-level `.calls` entries accept `.vars` (literal strings), `.artifacts` (validated against the pipeline's `.in`), and `.namespace.vars` (variable references).
-  - Variable references always have the form `"<bind>.<key>"` (from an earlier call's returned namespace) or `".<key>"` (leading `.` for a variable in the enclosing environment/pipeline).
-  - `.env.namespace.pkgs` lists bind names whose returned Nix package sets should be merged into the task.
+  - Variable references always have the form `"<bind>.<key>"` (from an earlier call's returned namespace), `"<parent_env>.<VAR>"` (from a parent environment listed in `.uses`), or `".<key>"` (leading `.` for a variable in the enclosing environment/pipeline).
+  - `.env.namespace` accepts `calls` (bind names to execute), `uses` (shorthand importing `vars`, `pkgs`, `paths`, and `mounts` from listed plugin call binds or `.uses` parent environments in one line), `vars` (explicit `<bind>.<key>` / `<parent_env>.<VAR>` mappings), `vars_from` (bulk-import all vars from listed plugin call binds or `.uses` parent environments, without overriding explicit `.vars` or `.namespace.vars`), `pkgs` (merge Nix package sets), `paths` (merge extra `PATH` entries), and `mounts` (merge sandbox mounts).
 - **Execution order & static checking**: Calls execute sequentially in flattened `.env.uses` → pipeline order. `weft check` statically verifies `<plugin>:<spec>` syntax, variable cycles, out-of-order namespace references, duplicate call binds, and artifact references before anything is sent to a remote daemon.
 - **Evaluation (`Task.Plan` → `Task.Spec`)**: The client flattens environments and collapses variable aliases into a `Task.Plan`. On spawn, the daemon evaluates `plan.calls` sequentially into a `Scope`, materializes a concrete `Task.Spec` once at the end, notifies plugins (`notify_task_spawn`), writes `spec` to disk, and spawns the supervisor.
 

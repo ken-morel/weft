@@ -1,10 +1,11 @@
 const std = @import("std");
 
+const sizes = @import("sizes");
+
 const log_mod = @import("../domain/log.zig");
 const log = log_mod.log;
 const Task = @import("../domain/Task.zig");
 const Term = @import("../domain/Term.zig");
-const sizes = @import("sizes");
 
 pub const TaskItem = struct {
     remote: []const u8,

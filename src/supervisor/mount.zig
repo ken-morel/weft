@@ -27,7 +27,9 @@ pub const MountAttrFlag = bitpack struct(u64) {
     no_suid: bool = false,
     no_dev: bool = false,
     no_exec: bool = false,
-    _a: u60 = 0,
+    _a: u16 = 0,
+    idmap: bool = false,
+    _b: u43 = 0,
 };
 
 pub const MountAttr = extern struct {
@@ -41,6 +43,7 @@ pub const BindOpts = struct {
     read_only: bool = true,
     allow_exec: bool = false,
     allow_dev: bool = false,
+    idmap: ?u32 = null,
 };
 
 pub fn isolate() !void {
@@ -74,18 +77,96 @@ pub fn mountFs(src: [:0]const u8, target: [:0]const u8, fstype: [:0]const u8, op
         return error.MountFailed;
 }
 
+fn writeProcFile(path: [:0]const u8, data: []const u8) !void {
+    const fd_rc = linux.openat(
+        linux.AT.FDCWD,
+        path.ptr,
+        .{ .ACCMODE = .WRONLY, .CLOEXEC = true },
+        0,
+    );
+    if (linux.errno(fd_rc) != .SUCCESS)
+        return error.IdmapWriteFailed;
+    const fd: linux.fd_t = @intCast(fd_rc);
+    defer _ = linux.close(fd);
+    const w_rc = linux.write(fd, data.ptr, data.len);
+    if (linux.errno(w_rc) != .SUCCESS or w_rc != data.len)
+        return error.IdmapWriteFailed;
+}
+
+fn createIdmapUserns(target_id: u32) !linux.fd_t {
+    var fds: [2]linux.fd_t = undefined;
+    if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS)
+        return error.IdmapPipeFailed;
+
+    const pid_rc = linux.syscall5(.clone, linux.CLONE.NEWUSER | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        _ = linux.close(fds[0]);
+        _ = linux.close(fds[1]);
+        return error.IdmapCloneFailed;
+    }
+
+    const pid: linux.pid_t = @intCast(pid_rc);
+    if (pid == 0) {
+        _ = linux.close(fds[1]);
+        var byte: [1]u8 = undefined;
+        _ = linux.read(fds[0], &byte, 1);
+        _ = linux.close(fds[0]);
+        linux.exit_group(0);
+    }
+
+    _ = linux.close(fds[0]);
+    defer {
+        _ = linux.close(fds[1]);
+        var status: u32 = 0;
+        _ = linux.waitpid(pid, @ptrCast(&status), 0);
+    }
+
+    var map_buf: [64]u8 = undefined;
+    const map_data = try std.fmt.bufPrint(&map_buf, "0 {d} 1\n", .{target_id});
+
+    var path_buf: [64]u8 = undefined;
+    const uid_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/uid_map", .{pid}, 0);
+    try writeProcFile(uid_path, map_data);
+
+    const gid_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/gid_map", .{pid}, 0);
+    try writeProcFile(gid_path, map_data);
+
+    const ns_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/ns/user", .{pid}, 0);
+    const ns_rc = linux.openat(
+        linux.AT.FDCWD,
+        ns_path.ptr,
+        .{ .ACCMODE = .RDONLY, .CLOEXEC = true },
+        0,
+    );
+    if (linux.errno(ns_rc) != .SUCCESS)
+        return error.IdmapOpenNsFailed;
+    return @intCast(ns_rc);
+}
+
 pub fn bind(source: [:0]const u8, target: [:0]const u8, opts: BindOpts) !void {
+    const tree_flags: usize = if (opts.idmap != null)
+        OPEN_TREE.CLONE | OPEN_TREE.CLOEXEC
+    else
+        OPEN_TREE.CLONE | OPEN_TREE.CLOEXEC | linux.AT.RECURSIVE;
     const tree_rc = linux.syscall3(
         .open_tree,
         @bitCast(@as(isize, linux.AT.FDCWD)),
         @intFromPtr(source.ptr),
-        OPEN_TREE.CLONE | OPEN_TREE.CLOEXEC | linux.AT.RECURSIVE,
+        tree_flags,
     );
     if (linux.errno(tree_rc) != .SUCCESS)
         return error.OpenTreeFailed;
 
     const tree_fd: linux.fd_t = @intCast(tree_rc);
     defer _ = linux.close(tree_fd);
+
+    const userns_fd: ?linux.fd_t = if (opts.idmap) |idmap|
+        try createIdmapUserns(idmap)
+    else
+        null;
+    defer if (userns_fd) |fd| {
+        _ = linux.close(fd);
+    };
 
     var attr: MountAttr = .{
         .attr_set = .{
@@ -98,12 +179,20 @@ pub fn bind(source: [:0]const u8, target: [:0]const u8, opts: BindOpts) !void {
         attr.attr_set.no_exec = true;
     if (!opts.allow_dev)
         attr.attr_set.no_dev = true;
+    if (userns_fd) |fd| {
+        attr.attr_set.idmap = true;
+        attr.userns_fd = @intCast(fd);
+    }
 
+    const setattr_flags: usize = if (userns_fd != null)
+        linux.AT.EMPTY_PATH
+    else
+        linux.AT.EMPTY_PATH | linux.AT.RECURSIVE;
     const setattr_rc = linux.syscall5(
         .mount_setattr,
         @intCast(tree_fd),
         @intFromPtr(""),
-        linux.AT.EMPTY_PATH | linux.AT.RECURSIVE,
+        setattr_flags,
         @intFromPtr(&attr),
         @sizeOf(MountAttr),
     );

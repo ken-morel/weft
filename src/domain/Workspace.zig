@@ -89,6 +89,25 @@ pub fn exists(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
         err;
 }
 
+pub fn initUidCounter(gpa: std.mem.Allocator, io: std.Io, start: u32) !void {
+    const cwd: std.Io.Dir = .cwd();
+    const lock = try cwd.createFile(io, paths.weft_workspace_uid, .{
+        .truncate = false,
+        .read = true,
+        .lock = .exclusive,
+    });
+    defer lock.close(io);
+
+    var buf: [32]u8 = undefined;
+    const len = try lock.readPositionalAll(io, &buf, 0);
+    if (len > 0)
+        return;
+
+    const txt = try gpa.print("{d}", .{start});
+    defer gpa.free(txt);
+    try lock.writePositionalAll(io, txt, 0);
+}
+
 pub fn uid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !u32 {
     const cwd: std.Io.Dir = .cwd();
 

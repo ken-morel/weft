@@ -7,6 +7,9 @@ const proto = @import("../domain/proto.zig");
 const Scope = @import("../domain/Scope.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
+const Crypt = @import("../wire/Crypt.zig");
+const Daemon = @import("Daemon.zig");
+const handler = @import("handler.zig");
 const World = @import("World.zig");
 
 pub const Plugin = struct {
@@ -14,10 +17,13 @@ pub const Plugin = struct {
     reader: std.Io.File.Reader,
     writer: std.Io.File.Writer,
     warp: Warp,
+    client_key: Crypt.Key,
     warp_task: ?std.Io.Future(std.Io.Cancelable!void),
 
-    pub fn load(io: std.Io, gpa: std.mem.Allocator, world: World, name: []const u8) !*@This() {
+    pub fn load(daemon: *Daemon, name: []const u8) !*@This() {
         const log = std.log.scoped(.plugin_load);
+        const io = daemon.io;
+        const gpa = daemon.gpa;
         const dir = try gpa.print(paths.plugin, .{name});
         defer gpa.free(dir);
         const run = try gpa.print(paths.plugin_run, .{name});
@@ -25,7 +31,10 @@ pub const Plugin = struct {
 
         log.info("Launching plugin {s} from {s}", .{ name, run });
 
-        const world_id = world.id.toString();
+        const client_key = try daemon.clients.registerPlugin(io, gpa, name);
+        errdefer daemon.clients.unregisterPlugin(io, client_key);
+
+        const world_id = daemon.world.id.toString();
         var child = try std.process.spawn(io, .{
             .argv = &.{ run, name, &world_id },
             .cwd = .{ .path = dir },
@@ -48,6 +57,7 @@ pub const Plugin = struct {
             .reader = stdout.reader(io, read_buf),
             .writer = stdin.writer(io, write_buf),
             .warp = undefined,
+            .client_key = client_key,
             .warp_task = null,
         };
 
@@ -63,12 +73,12 @@ pub const Plugin = struct {
 
         self.warp = try .init(gpa, io, &self.reader.interface, &self.writer.interface, manifest.ports, manifest.queue_size);
         errdefer self.warp.deinit(io);
-        self.warp_task = try spawn(io, Warp.run, .{ &self.warp, io, null }, .{}) orelse unreachable;
+        self.warp_task = try spawn(io, handler.serveWarp, .{ daemon, null, client_key, &self.warp }, .{}) orelse unreachable;
         return self;
     }
-    pub fn destroy(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
-        const log = std.log.scoped(.plugin_manager);
-        log.debug("destroying plugin", .{});
+    pub fn destroy(self: *@This(), daemon: *Daemon) void {
+        const io = daemon.io;
+        const gpa = daemon.gpa;
         self.warp.shutdown(io);
         if (self.child.stdin) |s| {
             s.close(io);
@@ -81,6 +91,7 @@ pub const Plugin = struct {
         if (self.warp_task) |*t|
             t.cancel(io) catch {};
         self.warp.deinit(io);
+        daemon.clients.unregisterPlugin(io, self.client_key);
         gpa.free(self.reader.interface.buffer);
         gpa.free(self.writer.interface.buffer);
         gpa.destroy(self);
@@ -100,46 +111,46 @@ pub inline fn init(gpa: std.mem.Allocator, world: World) !@This() {
         .world = world,
     };
 }
-pub fn deinit(self: *@This(), io: std.Io) void {
+pub fn deinit(self: *@This(), daemon: *Daemon) void {
     var iter = self.plugins.iterator();
     while (iter.next()) |entry| {
         const log = std.log.scoped(.plugin_manager);
         log.debug("destroying plugin {s}", .{entry.key_ptr.*});
         self.gpa.free(entry.key_ptr.*);
-        entry.value_ptr.*.destroy(self.gpa, io);
+        entry.value_ptr.*.destroy(daemon);
     }
     self.plugins.deinit(self.gpa);
     self.* = undefined;
 }
-pub fn loadAll(self: *@This(), io: std.Io) !void {
-    const dir = try std.Io.Dir.cwd().openDir(io, paths.weft_plugin, .{ .iterate = true, .follow_symlinks = true });
-    defer dir.close(io);
+pub fn loadAll(self: *@This(), daemon: *Daemon) !void {
+    const dir = try std.Io.Dir.cwd().openDir(daemon.io, paths.weft_plugin, .{ .iterate = true, .follow_symlinks = true });
+    defer dir.close(daemon.io);
     var iter = dir.iterate();
-    while (try iter.next(io)) |entry| {
+    while (try iter.next(daemon.io)) |entry| {
         if (entry.kind != .directory)
             continue;
-        try self.load(io, entry.name);
+        try self.load(daemon, entry.name);
     }
 }
 
-pub fn load(self: *@This(), io: std.Io, name: []const u8) !void {
-    try self.lock.lock(io);
-    defer self.lock.unlock(io);
+pub fn load(self: *@This(), daemon: *Daemon, name: []const u8) !void {
+    try self.lock.lock(daemon.io);
+    defer self.lock.unlock(daemon.io);
 
     if (self.plugins.contains(name))
         return error.PluginAlreadyLoaded;
     const owned_name = try self.gpa.dupe(u8, name);
     errdefer self.gpa.free(owned_name);
-    const plugin: *Plugin = try .load(io, self.gpa, self.world, name);
-    errdefer plugin.destroy(self.gpa, io);
+    const plugin: *Plugin = try .load(daemon, name);
+    errdefer plugin.destroy(daemon);
     try self.plugins.put(self.gpa, owned_name, plugin);
 }
-pub fn unload(self: *@This(), io: std.Io, name: []const u8) !void {
-    try self.lock.lock(io);
-    defer self.lock.unlock(io);
+pub fn unload(self: *@This(), daemon: *Daemon, name: []const u8) !void {
+    try self.lock.lock(daemon.io);
+    defer self.lock.unlock(daemon.io);
     const plugin = self.plugins.fetchRemove(name) orelse return error.PluginNotLoaded;
     self.gpa.free(plugin.key);
-    plugin.value.destroy(self.gpa, io);
+    plugin.value.destroy(daemon);
 }
 
 pub fn lockPlugin(self: *@This(), io: std.Io, name: []const u8) !?*Plugin {

@@ -172,6 +172,9 @@ pub fn resolveEnvsLeaky(
     var pkgs: std.ArrayList([]const u8) = .empty;
     defer pkgs.deinit(ara);
 
+    var paths_list: std.ArrayList([]const u8) = .empty;
+    defer paths_list.deinit(ara);
+
     var vars_map: std.StringHashMapUnmanaged([]const u8) = .empty;
     defer vars_map.deinit(ara);
 
@@ -211,6 +214,12 @@ pub fn resolveEnvsLeaky(
                     break;
             } else try pkgs.append(ara, pkg);
 
+        for (resolved.paths) |p|
+            for (paths_list.items) |existing| {
+                if (std.mem.eql(u8, existing, p))
+                    break;
+            } else try paths_list.append(ara, p);
+
         for (resolved.vars) |kv|
             try vars_map.put(ara, kv.@"0", kv.@"1");
     }
@@ -225,6 +234,7 @@ pub fn resolveEnvsLeaky(
 
     return .{
         .pkgs = try pkgs.toOwnedSlice(ara),
+        .paths = try paths_list.toOwnedSlice(ara),
         .vars = vars,
     };
 }

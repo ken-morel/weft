@@ -2,6 +2,17 @@
 
 ## v0.4.0
 
+- **Built-in Cache Plugin (`builtin.cache`)**:
+  - Added `src/plugins/Cache.zig` (registered in `src/plugins.zig`) with comma-composable presets (`cargo`, `sccache`, `rustup`, `bun`, `npm`, `pub`, `gradle`, `zig`, `go`, `uv`, `pip`, and `dir:<name>`).
+  - Supports shared `MOUNT_ATTR_IDMAP` pools (`@shared` default or named `@<pool>`, stored `0700 root:root` under `/var/lib/weft/plugin/builtin.cache/state/<pool>/<bucket>` and gated by `config.allow`) and `@private` per-workspace `.read_write` caches, plus `weft plugin cache stats|clear [target]`.
+- **Environment `mounts`, `paths`, `namespace.vars_from` & ID-Mapped `.shared` Mounts**:
+  - Moved `tune.io.mount` to `env.mounts` (on both `.environments` and `.pipelines`) with a new `.shared` mode using kernel `MOUNT_ATTR_IDMAP` bind mounts (`src/supervisor/mount.zig`) mapping on-disk `0:0` to each workspace's UID/GID.
+  - Added `env.paths` and `Scope.Links.{vars_from, paths, mounts}` (`src/domain/Scope.zig`, `src/domain/Weft.zig`, `src/domain/Task.zig`) so environments and pipelines can merge plugin-supplied `PATH` entries, mounts, and bulk-imported plugin namespace variables (with explicit `.namespace.vars` taking precedence).
+  - Added configurable `uid_start: u32 = 60000` to `DaemonInstall.Config` (`Workspace.initUidCounter` seeds `/var/lib/weft/workspace/uid` only when missing/empty).
+- **Bidirectional Plugin IPC & Crash-Safe `AtomicDir` GC**:
+  - Enabled plugins to call back into the daemon over their existing `Warp` session (`handler.serveWarp` in `src/daemon/handler.zig`, synthetic `@plugin.<name>` client identity in `src/daemon/ClientManager.zig`, and `plugin.Context.{connect, defaultWorkspace, taskSpawn, taskPoll, taskKill}` in `src/plugin.zig`).
+  - Added `.atomic.lock` shared/exclusive GC in `util/race.zig` so `AtomicDir` creation opportunistically reaps orphaned `.*.tmp.*` and `.*.bak.*` staging directories without racing concurrent writers.
+
 - **Plugin System (`Scope`, `Task.Plan`, `weft plugin`)**:
   - Added daemon-side plugin hosting (`src/daemon/PluginManager.zig`, `src/plugin.zig`) loading executables from `/var/lib/weft/plugin/<name>/run` (supporting dot-namespaced names like `builtin.port`) over multiplexed `Warp` stdio sessions, passing `<name>` and `<world_uuid>` so built-in plugins run against the daemon's active world binary and shut down gracefully on `SIGTERM` via `EventFd`.
   - Added `Scope` (`src/domain/Scope.zig`) with typed `Namespace` (`vars`, `pkgs`, `artifacts`), `Ref` (`"<ns>.<key>"` / `".<key>"`), and `Links` (`.namespace` bindings) for deterministic, interpolation-free plugin composition.

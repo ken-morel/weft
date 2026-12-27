@@ -42,9 +42,18 @@ pub const Ref = struct {
     }
 };
 
+pub const Mount = struct {
+    []const u8,
+    enum { tmpfs, read, read_write, shared },
+    []const u8,
+};
+
 pub const Links = struct {
     vars: zoton.Map(Ref) = .empty,
+    vars_from: []const []const u8 = &.{},
     pkgs: []const []const u8 = &.{},
+    paths: []const []const u8 = &.{},
+    mounts: []const []const u8 = &.{},
 
     pub const empty: @This() = .{};
 };
@@ -52,7 +61,9 @@ pub const Links = struct {
 pub const Namespace = struct {
     vars: zoton.Map([]const u8) = .empty,
     pkgs: []const []const u8 = &.{},
+    paths: []const []const u8 = &.{},
     artifacts: zoton.Map([]const u8) = .empty,
+    mounts: []const Mount = &.{},
 
     pub const empty: @This() = .{};
 };
@@ -81,6 +92,12 @@ pub fn applyLinksLeaky(
     links: Links,
 ) !Namespace {
     var vars: zoton.Map([]const u8) = try base.vars.clone(ara);
+    for (links.vars_from) |ns_name| {
+        const ns = self.namespaces.get(ns_name) orelse return error.NamespaceNotFound;
+        for (ns.vars.items) |entry|
+            if (vars.get(entry.@"0") == null)
+                try vars.set(ara, entry.@"0", entry.@"1");
+    }
     for (links.vars.items) |entry| {
         const ref = entry.@"1";
         const ns_name = ref.ns() orelse return error.InvalidRef;
@@ -101,9 +118,35 @@ pub fn applyLinksLeaky(
             } else try pkgs.append(ara, pkg);
     }
 
+    var paths: std.ArrayList([]const u8) = try .initCapacity(ara, base.paths.len);
+    for (base.paths) |p|
+        paths.appendAssumeCapacity(p);
+    for (links.paths) |ns_name| {
+        const ns = self.namespaces.get(ns_name) orelse return error.NamespaceNotFound;
+        for (ns.paths) |p|
+            for (paths.items) |existing| {
+                if (std.mem.eql(u8, existing, p))
+                    break;
+            } else try paths.append(ara, p);
+    }
+
+    var mounts: std.ArrayList(Mount) = try .initCapacity(ara, base.mounts.len);
+    for (base.mounts) |m|
+        mounts.appendAssumeCapacity(m);
+    for (links.mounts) |ns_name| {
+        const ns = self.namespaces.get(ns_name) orelse return error.NamespaceNotFound;
+        for (ns.mounts) |m|
+            for (mounts.items) |existing| {
+                if (std.mem.eql(u8, existing.@"0", m.@"0"))
+                    break;
+            } else try mounts.append(ara, m);
+    }
+
     return .{
         .vars = vars,
         .pkgs = try pkgs.toOwnedSlice(ara),
+        .paths = try paths.toOwnedSlice(ara),
         .artifacts = try base.artifacts.clone(ara),
+        .mounts = try mounts.toOwnedSlice(ara),
     };
 }

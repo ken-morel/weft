@@ -103,14 +103,20 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     );
     defer warp.deinit(daemon.io);
 
+    try serveWarp(daemon, worker_permits, client_key, &warp);
+}
+
+pub fn serveWarp(daemon: *Daemon, worker_permits: ?*std.Io.Semaphore, client_key: Crypt.Key, warp: *Warp) !void {
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
     defer warp.shutdown(daemon.io);
 
     while (true) {
         var zocket = zocket: {
-            try worker_permits.wait(daemon.io);
-            worker_permits.post(daemon.io);
+            if (worker_permits) |permits| {
+                try permits.wait(daemon.io);
+                permits.post(daemon.io);
+            }
             break :zocket warp.accept(daemon.io) catch |err| {
                 if (err == error.EndOfStream or err == error.Canceled)
                     return;

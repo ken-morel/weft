@@ -1,10 +1,10 @@
 const std = @import("std");
-const errs = @import("errs");
 const builtin = @import("builtin");
 
 const argz = @import("argz");
 const build = @import("build");
 pub const version_str: []const u8 = build.version_str;
+const errs = @import("errs");
 const sizes = @import("sizes");
 
 const ClientInstall = @import("client/ClientInstall.zig");
@@ -25,6 +25,8 @@ const ClientManager = @import("daemon/ClientManager.zig");
 const clinternal = @import("daemon/clinternal.zig");
 const Daemon = @import("daemon/Daemon.zig");
 const DaemonInstall = @import("daemon/DaemonInstall.zig");
+const domain = @import("domain/domain.zig");
+const version_desc = domain.version_desc;
 pub const proto = @import("domain/proto.zig");
 pub const Task = @import("domain/Task.zig");
 pub const Term = @import("domain/Term.zig");
@@ -34,19 +36,19 @@ pub const plugin = @import("plugin.zig");
 const plugins = @import("plugins.zig");
 const supervisor = @import("supervisor/supervisor.zig");
 pub const Identity = @import("wire/Identity.zig");
+
 const log = std.log.scoped(.default);
 const include_daemon = builtin.target.os.tag == .linux;
 
 pub const version: std.SemanticVersion = .parse(version_str) catch unreachable;
 
-const domain = @import("domain/domain.zig");
-const version_desc = domain.version_desc;
 pub const std_options: std.Options = .{
     .fmt_max_depth = 10,
     .log_level = .debug,
     .logFn = @import("domain/log.zig").logFn,
     .http_enable_ssl_key_log_file = false,
 };
+
 const Argz = union(enum) {
     pub const doc =
         \\Weft — Linux deployment and task orchestration tool
@@ -114,7 +116,7 @@ const Argz = union(enum) {
                 \\  monitor              stream host/system stats (weft remote monitor)
                 \\  workspace            full access to all non-system workspaces
                 \\  workspace_system     full access to all '@'-prefixed system workspaces
-                \\  host_mount           allow mounting arbitrary host paths via tune.io.mount
+                \\  host_mount           allow mounting arbitrary host paths via env.mounts
                 \\  templates: none, all, monitor, sudo (all daemon permissions)
                 \\
                 \\Workspace permissions:
@@ -604,11 +606,14 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     }
 
     var cli_args = args[1..];
-    if (cli_args.len > 0)
+    if (cli_args.len > 0 and std.mem.startsWith(u8, cli_args[0], "."))
         if (domain.log.parseCliPrefix(cli_args[0])) |lvl| {
             domain.log.setLevel(lvl);
             domain.log.cli_override = true;
             cli_args = cli_args[1..];
+        } else {
+            log.err("Expected valid log level, got {s}", .{cli_args[0]});
+            return error.InvalidLogLevel;
         };
 
     const parsed = argz.parse(Argz, alloc, io, cli_args) catch |err| {
@@ -635,9 +640,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
     }
 
     switch (parsed) {
-        .version => {
-            term.println("{s}", .{version_desc});
-        },
+        .version => term.println("{s}", .{version_desc}),
 
         .daemon => |d| if (include_daemon) switch (d) {
             .install => |i| {
@@ -658,7 +661,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .reload => {
                 clinternal.reload(io);
             },
-        },
+        } else unreachable,
         .supervised => |s| if (include_daemon)
             return try supervisor.supervised.request(io, &environ_map, switch (s) {
                 .ready => .ready,

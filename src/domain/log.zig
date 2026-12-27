@@ -13,6 +13,7 @@ pub const default_level: Level = switch (builtin.mode) {
     .safe, .fast, .small => .info,
 };
 pub var log_level: std.atomic.Value(u8) = .init(@backingInt(default_level));
+
 pub var cli_override: bool = false;
 
 pub fn setLevel(level: Level) void {

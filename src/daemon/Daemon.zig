@@ -43,7 +43,7 @@ pub const AuthConn = struct {
 pub fn deinit(self: *@This()) void {
     const log = std.log.scoped(.daemon);
     log.debug("stopping plugins", .{});
-    self.plugins.deinit(self.io);
+    self.plugins.deinit(self);
     log.debug("plugins stopped", .{});
     self.sig_ev.deinit();
     self.stop_ev.deinit();
@@ -89,9 +89,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     stats_server.world = world.id;
     stats_server.stop_ev = .{ .fd = stop_ev.fd, .owned = false };
 
-    var plugins: PluginManager = try .init(gpa, world);
-    errdefer plugins.deinit(io);
-    try plugins.loadAll(io);
+    const plugins: PluginManager = try .init(gpa, world);
 
     return .{
         .gpa = gpa,
@@ -442,6 +440,8 @@ pub fn run(self: *@This()) !void {
             try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
         break :init_cgroup;
     }
+    try Workspace.initUidCounter(self.gpa, self.io, self.config.clone(self.io).uid_start);
+    try self.plugins.loadAll(self);
     try self.recoverActiveTasks();
 
     var group: std.Io.Group = .init;
@@ -534,7 +534,7 @@ pub const Permissions = Compermit(enum(u8) {
     workspace,
     /// Full access to every system workspace
     workspace_system,
-    /// Allow mounting arbitrary host paths via tune.io.mount
+    /// Allow mounting arbitrary host paths via env.mounts
     host_mount,
     /// Allow calling for plugins
     plugin_call,

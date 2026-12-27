@@ -9,6 +9,8 @@ const race = @import("race");
 
 clients_arena: std.heap.ArenaAllocator,
 clients: []const Client,
+plugin_arena: std.heap.ArenaAllocator,
+plugin_clients: std.ArrayList(Client),
 mutex: std.Io.RwLock,
 
 pub const ClientId = union(enum) {
@@ -20,6 +22,8 @@ pub fn init(gpa: std.mem.Allocator) @This() {
     return .{
         .clients_arena = .init(gpa),
         .clients = &.{},
+        .plugin_arena = .init(gpa),
+        .plugin_clients = .empty,
         .mutex = .init,
     };
 }
@@ -27,6 +31,7 @@ pub fn init(gpa: std.mem.Allocator) @This() {
 pub fn deinit(self: *@This(), io: std.Io) void {
     self.mutex.lockUncancelable(io);
     self.clients_arena.deinit();
+    self.plugin_arena.deinit();
     self.* = undefined;
 }
 
@@ -168,6 +173,9 @@ pub fn lock(self: *@This(), io: std.Io, method: union(enum) { key: Crypt.Key, na
         .key => |key| for (self.clients) |*client| {
             if (std.crypto.timing_safe.eql(Crypt.Key, client.key, key))
                 break client;
+        } else for (self.plugin_clients.items) |*client| {
+            if (std.crypto.timing_safe.eql(Crypt.Key, client.key, key))
+                break client;
         } else {
             self.mutex.unlockShared(io);
             return null;
@@ -175,11 +183,77 @@ pub fn lock(self: *@This(), io: std.Io, method: union(enum) { key: Crypt.Key, na
         .name => |name| for (self.clients) |*client| {
             if (std.mem.eql(u8, client.name, name))
                 break client;
+        } else for (self.plugin_clients.items) |*client| {
+            if (std.mem.eql(u8, client.name, name))
+                break client;
         } else {
             self.mutex.unlockShared(io);
             return null;
         },
     };
+}
+
+pub fn registerPlugin(self: *@This(), io: std.Io, gpa: std.mem.Allocator, plugin_name: []const u8) !Crypt.Key {
+    const log = std.log.scoped(.client_manager_plugin);
+    var key: Crypt.Key = undefined;
+    io.random(&key);
+
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+
+    const ara = self.plugin_arena.allocator();
+    const client_name = try ara.print("@plugin.{s}", .{plugin_name});
+
+    var daemon_perms: Daemon.Permissions = .none;
+    var workspaces: std.StringHashMapUnmanaged(Workspace.Permissions) = .empty;
+    try workspaces.put(ara, client_name, .all);
+
+    const client_dir_path = try gpa.print(paths.weft_config_client, .{client_name});
+    defer gpa.free(client_dir_path);
+
+    if (std.Io.Dir.cwd().openDir(io, client_dir_path, .{ .iterate = true })) |dir| {
+        defer dir.close(io);
+        daemon_perms = if (dir.openDir(io, "daemon", .{ .iterate = true })) |daemon_dir| blk: {
+            defer daemon_dir.close(io);
+            break :blk try Daemon.Permissions.readDir(io, daemon_dir);
+        } else |err|
+            if (err == error.FileNotFound)
+                .none
+            else
+                return err;
+
+        var iter = dir.iterate();
+        while (try iter.next(io)) |entry|
+            if (entry.kind == .directory and !std.mem.eql(u8, entry.name, "daemon")) {
+                try Workspace.validatePattern(entry.name);
+                const perm_dir = try dir.openDir(io, entry.name, .{ .iterate = true });
+                defer perm_dir.close(io);
+                const perms: Workspace.Permissions = try .readDir(io, perm_dir);
+                try workspaces.put(ara, try ara.dupe(u8, entry.name), perms);
+            };
+        log.info("loaded permission overrides for plugin client {s}", .{client_name});
+    } else |err|
+        if (err != error.FileNotFound)
+            return err;
+
+    try self.plugin_clients.append(ara, .{
+        .name = client_name,
+        .key = key,
+        .daemon = daemon_perms,
+        .workspaces = workspaces,
+    });
+    return key;
+}
+
+pub fn unregisterPlugin(self: *@This(), io: std.Io, key: Crypt.Key) void {
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+
+    for (self.plugin_clients.items, 0..) |client, i|
+        if (std.crypto.timing_safe.eql(Crypt.Key, client.key, key)) {
+            _ = self.plugin_clients.swapRemove(i);
+            return;
+        };
 }
 
 pub fn release(self: *@This(), io: std.Io) void {

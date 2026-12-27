@@ -150,6 +150,19 @@ pub fn run(
                 errors += 1;
             }
         }
+
+        for (env.mounts) |m| {
+            const raw_target, const mode, const source = m;
+            const target = Weft.stripMode(null, raw_target) orelse raw_target;
+            if (!isValidMountPath(target)) {
+                log.err("environment '{s}': .mounts target '{s}' must be a relative path and cannot start with '.' or '/'", .{ env.name, raw_target });
+                errors += 1;
+            }
+            if (mode != .tmpfs and !isValidMountPath(source)) {
+                log.err("environment '{s}': .mounts source '{s}' must be a relative path and cannot start with '.' or '/'", .{ env.name, source });
+                errors += 1;
+            }
+        }
     }
 
     for (config.remotes.items, 0..) |r1, idx|
@@ -333,14 +346,15 @@ pub fn run(
             }
         }
 
-        for (pipeline.tune.io.mount) |m| {
-            const target, const mode, const source = m;
+        for (pipeline.env.mounts) |m| {
+            const raw_target, const mode, const source = m;
+            const target = Weft.stripMode(null, raw_target) orelse raw_target;
             if (!isValidMountPath(target)) {
-                log.err("pipeline '{s}': .mount target '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, target });
+                log.err("pipeline '{s}': .env.mounts target '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, raw_target });
                 errors += 1;
             }
             if (mode != .tmpfs and !isValidMountPath(source)) {
-                log.err("pipeline '{s}': .mount source '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, source });
+                log.err("pipeline '{s}': .env.mounts source '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, source });
                 errors += 1;
             }
         }
