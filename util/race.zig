@@ -18,7 +18,7 @@ pub const AtomicDir = struct {
         var rand_bytes: [8]u8 = undefined;
         io.random(&rand_bytes);
         const hex = std.fmt.bytesToHex(rand_bytes, .lower);
-        var bak_buf: [std.posix.PATH_MAX]u8 = undefined;
+        var bak_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const bak_path = if (std.fs.path.dirname(self.dst_path)) |parent|
             try std.fmt.bufPrint(&bak_buf, "{s}/.{s}.bak.{s}", .{ parent, base, &hex })
         else
