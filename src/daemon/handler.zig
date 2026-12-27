@@ -84,6 +84,7 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
 
     var crypt_reader: Crypt.Reader = .init(&reader.interface, auth.read_crypt, crypt_chunk_buf, &crypt_r_buf);
     var crypt_writer: Crypt.Writer = .init(&writer.interface, auth.write_crypt, crypt_w_buf);
+    defer crypt_writer.finish() catch {};
 
     const config = daemon.config.clone(daemon.io);
 

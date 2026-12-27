@@ -98,8 +98,8 @@ fn createTake(
         else => return error.InvalidServerChallenge,
     }
 
-    const sign_data = Crypt.makeSignData(&challenge_msg.challenge, &challenge_msg.server_temp_pub);
-    const sig = try identity.sign(&sign_data);
+    const transcript = Crypt.handshakeTranscript(&hello, &challenge_msg);
+    const sig = try identity.sign(&transcript);
 
     const auth: Crypt.ClientAuth = .{
         .signature = sig.toBytes(),
@@ -111,12 +111,13 @@ fn createTake(
         temp_dh.secret_key,
         challenge_msg.server_temp_pub,
     );
+    const keys = Crypt.deriveKeys(&shared_secret, &transcript);
 
     var in_nonce_bytes = challenge_msg.server_nonce;
     const in_nonce = try Nonce.fromBytes(&in_nonce_bytes);
 
-    self.crypt_reader = .init(reader, .init(&shared_secret, in_nonce), crypt_chunk_buf, crypt_r_buf);
-    self.crypt_writer = .init(writer, .init(&shared_secret, out_nonce), crypt_w_buf);
+    self.crypt_reader = .init(reader, .init(&keys.s2c, in_nonce), crypt_chunk_buf, crypt_r_buf);
+    self.crypt_writer = .init(writer, .init(&keys.c2s, out_nonce), crypt_w_buf);
 
     self.warp = try Warp.init(
         gpa,
@@ -183,6 +184,7 @@ fn connect(gpa: std.mem.Allocator, io: std.Io, addr: Remote.Address, identity: I
 pub fn destroy(self: *@This(), alloc: std.mem.Allocator, io: std.Io) void {
     self.warp.shutdown(io);
     self.pump_group.cancel(io);
+    self.crypt_writer.finish() catch {};
     switch (self.transport) {
         .net => |*n| n.stream.close(io),
         .stdio => |*s| s.child.kill(io),

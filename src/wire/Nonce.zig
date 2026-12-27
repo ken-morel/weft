@@ -48,12 +48,15 @@ pub fn toBytes(self: @This()) [24]u8 {
     std.mem.writeInt(u64, n[16..], self.counter, .little);
     return n;
 }
-pub fn fromBytes(bytes: []u8) !@This() {
+pub fn fromBytes(bytes: []const u8) !@This() {
     if (bytes.len != 24)
         return error.InvalidSize;
+    const counter = std.mem.readVarInt(u64, bytes[16..], .little);
+    if (counter != 0)
+        return error.InvalidNonce;
     return .{
         .base = std.mem.readVarInt(u128, bytes[0..16], .little),
-        .counter = std.mem.readVarInt(u64, bytes[16..], .little),
+        .counter = counter,
     };
 }
 

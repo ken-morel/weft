@@ -124,8 +124,15 @@ pub fn DeserializeErrorFor(comptime T: type) type {
 /// Get a 64-bit structural hash of type T
 pub fn hashType(comptime T: type) u64 {
     @setEvalBranchQuota(100_000);
+    return hashTypeSeen(T, &.{});
+}
+
+fn hashTypeSeen(comptime T: type, comptime seen: []const type) u64 {
+    if (comptime containsType(seen, T))
+        return 0xC7C1E5EED;
+    const next_seen = seen ++ &[_]type{T};
     if (comptime hasRepr(T))
-        return hashType(T.Zoto);
+        return hashTypeSeen(T.Zoto, next_seen);
     var h: u64 = @intCast(14695981039346656037);
     const prime = 1099511628211;
 
@@ -146,22 +153,22 @@ pub fn hashType(comptime T: type) u64 {
             for (s.field_names, s.field_types) |f_name, f_type| {
                 for (f_name) |char|
                     h = (h ^ char) *% prime;
-                h = (h ^ hashType(f_type)) *% prime;
+                h = (h ^ hashTypeSeen(f_type, next_seen)) *% prime;
             }
         },
 
         .@"union" => |u| {
             if (u.tag_type) |tt|
-                h = (h ^ hashType(tt)) *% prime;
+                h = (h ^ hashTypeSeen(tt, next_seen)) *% prime;
             for (u.field_names, u.field_types) |f_name, f_type| {
                 for (f_name) |char|
                     h = (h ^ char) *% prime;
-                h = (h ^ hashType(f_type)) *% prime;
+                h = (h ^ hashTypeSeen(f_type, next_seen)) *% prime;
             }
         },
 
         .@"enum" => |e| {
-            h = (h ^ hashType(e.tag_type)) *% prime;
+            h = (h ^ hashTypeSeen(e.tag_type, next_seen)) *% prime;
             const tag_bits = @bitSizeOf(e.tag_type);
             const U = @Int(.unsigned, tag_bits);
             inline for (e.field_names, e.field_values) |f_name, f_value| {
@@ -184,18 +191,18 @@ pub fn hashType(comptime T: type) u64 {
             h = (h ^ 0xCAFE) *% prime;
             h = (h ^ @backingInt(p.size)) *% prime;
             h = (h ^ @as(u64, if (p.attrs.@"const") 1 else 0)) *% prime;
-            h = (h ^ hashType(p.child)) *% prime;
+            h = (h ^ hashTypeSeen(p.child, next_seen)) *% prime;
         },
 
         .array => |a| {
             h = (h ^ 0xBE5F) *% prime;
             h = (h ^ a.len) *% prime;
-            h = (h ^ hashType(a.child)) *% prime;
+            h = (h ^ hashTypeSeen(a.child, next_seen)) *% prime;
         },
 
         .optional => |o| {
             h = (h ^ 0xBEEF) *% prime;
-            h = (h ^ hashType(o.child)) *% prime;
+            h = (h ^ hashTypeSeen(o.child, next_seen)) *% prime;
         },
 
         .error_set => |es| if (es.error_names) |fields| {
@@ -205,13 +212,11 @@ pub fn hashType(comptime T: type) u64 {
                     h = (h ^ char) *% prime;
                 h = (h ^ @as(u64, 0)) *% prime;
             }
-        } else {
-            h = (h ^ 0xA0EE) *% prime;
-        },
+        } else @compileError("Zoto does not support unbounded error set (anyerror)"),
 
         .error_union => |eu| {
-            h = (h ^ hashType(eu.error_set)) *% prime;
-            h = (h ^ hashType(eu.payload)) *% prime;
+            h = (h ^ hashTypeSeen(eu.error_set, next_seen)) *% prime;
+            h = (h ^ hashTypeSeen(eu.payload, next_seen)) *% prime;
         },
 
         else => @compileError("Zoto does not support hashing type: " ++ @typeName(T)),
@@ -287,8 +292,9 @@ fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: t
             ),
 
         inline .@"enum" => try writeInt(writer, std.meta.BackingInt(T), @backingInt(value)),
-        inline .@"union" => {
-            try writer.writeByte(@intCast(@backingInt(std.meta.activeTag(value))));
+        inline .@"union" => |u| {
+            const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
+            try writeInt(writer, std.meta.BackingInt(tag_type), @backingInt(std.meta.activeTag(value)));
             switch (value) {
                 inline else => |payload| try serializeValue(
                     gpa,
@@ -304,7 +310,7 @@ fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: t
                 for (value) |item|
                     try serializeValue(gpa, writer, p.child, item);
             },
-            inline .one => try serializeValue(writer, p.child, value.*),
+            inline .one => try serializeValue(gpa, writer, p.child, value.*),
             inline else => @compileError("Unsupported pointer size for zoto: " ++ @typeName(T)),
         },
         inline .array => |a| for (value) |item|
@@ -312,7 +318,7 @@ fn serializeValue(gpa: ?std.mem.Allocator, writer: *std.Io.Writer, comptime T: t
         inline .error_set => |es| if (es.error_names != null)
             try serializeValue(gpa, writer, []const u8, @errorName(value))
         else
-            try serializeValue(gpa, writer, u16, @intFromError(value)),
+            @compileError("Zoto does not support unbounded error set (anyerror)"),
         inline .error_union => |eu| if (value) |payload| {
             try writer.writeByte(1);
             try serializeValue(gpa, writer, eu.payload, payload);
@@ -424,7 +430,7 @@ fn deserializeErrorSet(src: *[]const u8, comptime E: type) DeserializeError!stru
             log.err("unknown error '{s}' for {s}", .{ name, @typeName(E) });
             break :blk error.InvalidError;
         };
-    } else .{ .err = @errorFromInt(try readInt(src, u16)) };
+    } else @compileError("Zoto does not support unbounded error set (anyerror)");
 }
 
 fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type) DeserializeErrorFor(T)!T {
@@ -488,8 +494,8 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                 @fromBackingInt(raw);
         },
         inline .@"union" => |u| {
-            const tag_id = try readByte(src);
             const tag_type = u.tag_type orelse @compileError("Union must be tagged for zoto: " ++ @typeName(T));
+            const tag_id = try readInt(src, std.meta.BackingInt(tag_type));
 
             inline for (u.field_names, u.field_types) |f_name, f_type|
                 if (@backingInt(@field(tag_type, f_name)) == tag_id)
@@ -526,12 +532,6 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                             try deserializeValue(ara, src, p.child);
 
                     return slice;
-                } else if (comptime !hasPointers(p.child)) {
-                    const byte_len = std.math.mul(usize, len_usize, @sizeOf(p.child)) catch
-                        return error.BufferTooSmall;
-                    const raw_bytes = try readSlice(src, byte_len);
-                    const typed_ptr: [*]const p.child = @ptrCast(@alignCast(raw_bytes.ptr));
-                    return @constCast(typed_ptr[0..len_usize]);
                 } else {
                     log.err("allocator required to deserialize {s}", .{@typeName(T)});
                     return error.AllocationRequired;
@@ -547,9 +547,6 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
                     else
                         try deserializeValue(ara, src, p.child);
                     return ptr;
-                } else if (comptime !hasPointers(p.child)) {
-                    const raw_bytes = try readSlice(src, @sizeOf(p.child));
-                    return @as(*const p.child, @ptrCast(@alignCast(raw_bytes.ptr)));
                 } else {
                     log.err("allocator required to deserialize {s}", .{@typeName(T)});
                     return error.AllocationRequired;
@@ -584,24 +581,6 @@ fn deserializeValue(ara: ?std.mem.Allocator, src: *[]const u8, comptime T: type)
         inline .void => return {},
         else => @compileError("Unsupported type for zoto deserialization: " ++ @typeName(T)),
     }
-}
-
-fn hasPointers(comptime T: type) bool {
-    const info = @typeInfo(T);
-    return switch (info) {
-        .pointer, .error_set, .error_union => true,
-        .@"struct" => |s| inline for (s.field_types) |f_type| {
-            if (hasPointers(f_type))
-                break true;
-        } else false,
-        .@"union" => |u| inline for (u.field_types) |f_type| {
-            if (hasPointers(f_type))
-                break true;
-        } else false,
-        .optional => |o| hasPointers(o.child),
-        .array => |a| hasPointers(a.child),
-        else => false,
-    };
 }
 
 fn writeByte(buf: *[]u8, byte: u8) !void {

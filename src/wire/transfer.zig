@@ -264,7 +264,7 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
     const compressed_buffer: []u8 = if (compress)
         try alloc.alloc(u8, Pressor.chunk_size)
     else
-        undefined;
+        &.{};
 
     while (try packer.get(io, read_buffer)) |pack| switch (pack) {
         .file => |path| {
@@ -292,9 +292,9 @@ pub fn _push(gpa: std.mem.Allocator, io: std.Io, conn: *Connection, source: []co
                 s.addWire(folder_pkt.len);
         },
         .data => |bytes| {
-            var reader: std.Io.Reader = .fixed(bytes);
-            var writer: std.Io.Writer = .fixed(compressed_buffer);
             const data, const is_compressed = if (compress) blk: {
+                var reader: std.Io.Reader = .fixed(bytes);
+                var writer: std.Io.Writer = .fixed(compressed_buffer);
                 if (pressor.compress(&reader, &writer)) |_| {
                     if (writer.buffered().len < bytes.len)
                         break :blk .{ writer.buffered(), true }

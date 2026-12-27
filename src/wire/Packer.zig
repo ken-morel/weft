@@ -19,13 +19,6 @@ pub fn packerTake(gpa: std.mem.Allocator, dir: std.Io.Dir) !@This() {
         .walker = try dir.walk(gpa),
     };
 }
-pub fn packer(gpa: std.mem.Allocator, io: std.Io, folder: std.Io.Dir) !@This() {
-    const dir = folder.openDir(io, ".", .{ .iterate = true });
-    return .{
-        .root = dir,
-        .walker = try dir.walk(gpa),
-    };
-}
 pub fn unpacker(dir: std.Io.Dir) @This() {
     return .{
         .root = dir,

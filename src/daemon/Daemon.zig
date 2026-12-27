@@ -442,21 +442,22 @@ pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !
     var auth: Crypt.ClientAuth = undefined;
     try reader.readSliceAll(std.mem.asBytes(&auth));
 
-    const sign_data = Crypt.makeSignData(&challenge, &temp_dh.public_key);
-    Crypt.Identity.verify(hello.client_public, &sign_data, auth.signature) catch
+    const transcript = Crypt.handshakeTranscript(&hello, &challenge_msg);
+    Crypt.Identity.verify(hello.client_public, &transcript, auth.signature) catch
         return error.AuthenticationFailed;
 
     const shared_secret = try std.crypto.dh.X25519.scalarmult(
         temp_dh.secret_key,
         hello.client_temp_pub,
     );
+    const keys = Crypt.deriveKeys(&shared_secret, &transcript);
 
     var in_nonce_bytes = hello.client_nonce;
     const in_nonce = try Crypt.Nonce.fromBytes(&in_nonce_bytes);
 
     return .{
-        .write_crypt = .init(&shared_secret, out_nonce),
-        .read_crypt = .init(&shared_secret, in_nonce),
+        .write_crypt = .init(&keys.s2c, out_nonce),
+        .read_crypt = .init(&keys.c2s, in_nonce),
         .key = client_key,
     };
 }

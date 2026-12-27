@@ -154,7 +154,7 @@ pub const task = struct {
         pub const Logs = struct {
             data: []const u8,
             end_offset: u64,
-            more: usize,
+            more: u64,
         };
         pub const Info = struct {
             world: ?UUIDv7 = null,
