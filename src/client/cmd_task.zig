@@ -507,10 +507,10 @@ pub fn monitor(
                     } else term.print("up:-", .{});
                 } else term.print("up:-", .{});
                 term.styled(.dim, "   timeout: ", .{});
-                if (inf.timeout) |to|
-                    term.print("{d}s", .{to})
-                else
-                    term.print("none", .{});
+                if (inf.timeout) |to| {
+                    var to_buf: [32]u8 = undefined;
+                    term.print("{s}", .{formatDuration(&to_buf, @as(u64, to) * 1000)});
+                } else term.print("none", .{});
                 if (inf.is_service)
                     term.print("   service", .{});
                 if (inf.restartable)

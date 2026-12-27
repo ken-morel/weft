@@ -293,6 +293,18 @@ pub fn monitor(
         net_tx: u64,
     } = null;
 
+    const PrevTaskCpu = struct {
+        time_ns: i96,
+        cpu_usec: u64,
+    };
+    var prev_task_cpu: std.StringHashMapUnmanaged(PrevTaskCpu) = .empty;
+    defer {
+        var it = prev_task_cpu.keyIterator();
+        while (it.next()) |k|
+            gpa.free(k.*);
+        prev_task_cpu.deinit(gpa);
+    }
+
     while (true) {
         const conn = if (maybe_conn) |*c| c else {
             try std.Io.sleep(io, .fromSeconds(5), .real);
@@ -506,14 +518,21 @@ pub fn monitor(
                     lines += 1;
                 } else for (stats.active_tasks) |active| {
                     const task_key = try frame_arena.allocator().print("{s}.{s}", .{ active.id.workspace, active.id.pipeline });
+                    const dep_str = active.id.deployment.toString();
                     term.clearLine();
-                    term.styled(Term.taskColor(task_key), "! {s} {s} ({s})", .{
-                        &active.id.deployment.toString(),
-                        task_key,
-                        @tagName(active.status),
-                    });
                     if (active.mode.len > 0)
-                        term.print("  mode:{s}", .{active.mode});
+                        term.styled(Term.taskColor(task_key), "! {s} {s}:{s} ({s})", .{
+                            &dep_str,
+                            active.mode,
+                            task_key,
+                            @tagName(active.status),
+                        })
+                    else
+                        term.styled(Term.taskColor(task_key), "! {s} {s} ({s})", .{
+                            &dep_str,
+                            task_key,
+                            @tagName(active.status),
+                        });
                     if (active.started) |started| {
                         const up_ns = stats.time.nanoseconds - started.nanoseconds;
                         if (up_ns >= 0) {
@@ -521,8 +540,10 @@ pub fn monitor(
                             term.print("  up:{s}", .{formatDuration(&up_buf, @intCast(@divTrunc(up_ns, std.time.ns_per_ms)))});
                         }
                     }
-                    if (active.timeout) |to|
-                        term.print("  timeout:{d}s", .{to});
+                    if (active.timeout) |to| {
+                        var to_buf: [32]u8 = undefined;
+                        term.print("  timeout:{s}", .{formatDuration(&to_buf, @as(u64, to) * 1000)});
+                    }
                     term.println("", .{});
 
                     term.clearLine();
@@ -532,11 +553,34 @@ pub fn monitor(
                     else
                         term.styled(.dim, "world:-", .{});
                     if (active.usage) |u| {
+                        const map_key = try frame_arena.allocator().print("{s}:{s}:{s}", .{ active.id.workspace, active.id.pipeline, &dep_str });
+                        const cpu_pct: ?u64 = if (prev_task_cpu.get(map_key)) |prev| pct: {
+                            const dt_ns = u.time.nanoseconds - prev.time_ns;
+                            if (dt_ns <= 0)
+                                break :pct null;
+                            const dt_usec: u64 = @intCast(@max(1, @divTrunc(dt_ns, std.time.ns_per_us)));
+                            const d_cpu = u.cpu_usec -| prev.cpu_usec;
+                            break :pct @min(9999, (d_cpu * 100) / dt_usec);
+                        } else null;
+
+                        if (prev_task_cpu.getPtr(map_key)) |entry|
+                            entry.* = .{ .time_ns = u.time.nanoseconds, .cpu_usec = u.cpu_usec }
+                        else {
+                            const owned_key = try gpa.dupe(u8, map_key);
+                            prev_task_cpu.put(gpa, owned_key, .{ .time_ns = u.time.nanoseconds, .cpu_usec = u.cpu_usec }) catch
+                                gpa.free(owned_key);
+                        }
+
                         var mem_buf: [32]u8 = undefined;
-                        term.styled(.dim, "  ram:{s}  pids:{d}  cpu:{d}ms", .{
+                        var swap_buf: [32]u8 = undefined;
+                        if (cpu_pct) |pct|
+                            term.styled(.dim, "  cpu:{d}%", .{pct})
+                        else
+                            term.styled(.dim, "  cpu:-", .{});
+                        term.styled(.dim, "  ram:{s}  swap:{s}  pids:{d}", .{
                             formatBytes(&mem_buf, u.memory_bytes) catch "...",
+                            formatBytes(&swap_buf, u.swap_bytes) catch "...",
                             u.pids,
-                            u.cpu_usec / 1000,
                         });
                     }
                     term.println("", .{});
