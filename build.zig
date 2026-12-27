@@ -12,14 +12,10 @@ pub fn build(b: *std.Build) void {
 
     const git_commit: []const u8 = commit: {
         const jj_res = b.runFallible(&.{
-            "jj",
-            "--no-pager",
-            "log",
-            "-r",
-            "@",
-            "--no-graph",
-            "-T",
-            "if(empty, parents.map(|p| p.commit_id().short(8)).join(\",\"), commit_id.short(8) ++ \"*\")",
+            "jj",  "--no-pager",
+            "log", "-r",
+            "@",   "--no-graph",
+            "-T",  "if(empty, parents.map(|p| p.commit_id().short(8)).join(\",\"), commit_id.short(8) ++ \"*\")",
         }, .{ .stderr_behavior = .ignore });
         if (jj_res == .success) {
             const trimmed = std.mem.trim(u8, jj_res.success, " \t\r\n");

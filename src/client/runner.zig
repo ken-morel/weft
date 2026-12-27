@@ -440,10 +440,17 @@ fn failStep(
     step: Deployment.Step,
     msg: []const u8,
     code: Task.Status.TaskError!u16,
+    retries_left: u16,
 ) void {
     depl.lock(io) catch return;
     defer depl.unlock(io);
     dep.removeRunning(ara, step.remote, step.pipeline);
+    dep.addFailed(ara, .{
+        .retries_left = retries_left,
+        .remote = step.remote,
+        .pipeline = step.pipeline,
+        .status = code,
+    }) catch {};
     view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .{ .failed = code }, .err = msg }) catch {};
     dep.save(io, project) catch {};
 }
@@ -821,7 +828,8 @@ pub fn spawnStep(
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
-    errdefer failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError);
+    var retryable = false;
+    errdefer failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError, if (retryable) pipeline.retries else 0);
 
     if (!dep.config.hasMode(step.mode))
         return error.InvalidMode;
@@ -874,6 +882,7 @@ pub fn spawnStep(
         project.env,
         script_content,
     );
+    retryable = true;
 
     if (plan.base.inputs.len > 0)
         log.debug("uploading {d} input(s) for '{s}' to '{s}'", .{ plan.base.inputs.len, step.pipeline, step.remote });
@@ -898,7 +907,7 @@ pub fn spawnStep(
             buffer,
             proto.Rm(proto.task.spawn.Res),
         ) catch |err| {
-            failStep(ara, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError);
+            failStep(ara, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError, pipeline.retries);
             return;
         };
 
@@ -914,7 +923,7 @@ pub fn spawnStep(
                 var err_buf: [512]u8 = undefined;
                 const msg = std.fmt.bufPrint(&err_buf, "{f}", .{err}) catch err.name;
                 err.log(log, "Failed to spawn task");
-                failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError);
+                failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError, pipeline.retries);
                 return;
             },
         }

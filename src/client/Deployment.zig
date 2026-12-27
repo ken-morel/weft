@@ -313,7 +313,7 @@ pub fn addSource(self: *@This(), gpa: std.mem.Allocator, src: []const u8) !void 
 pub fn addFailed(self: *@This(), gpa: std.mem.Allocator, failed: Failed) !void {
     for (self.failed) |*f| {
         if (std.mem.eql(u8, f.pipeline, failed.pipeline)) {
-            f.retries_left -|= 1;
+            f.retries_left = if (failed.retries_left == 0) 0 else f.retries_left -| 1;
             f.remote = failed.remote;
             f.status = failed.status;
             break;
