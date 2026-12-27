@@ -143,7 +143,7 @@ pub inline fn _write(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []con
 pub inline fn _readalloc(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []const u8) ![:0]const u8 {
     const path = try std.fs.path.join(gpa, &.{ g, n });
     defer gpa.free(path);
-    return try std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .unlimited, .of(u8), 0);
+    return try std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(16 << 20), .of(u8), 0);
 }
 
 pub inline fn _readbuf(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []const u8, buf: []u8) ![]const u8 {
@@ -153,21 +153,14 @@ pub inline fn _readbuf(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []c
 }
 
 pub fn procsList(self: @This(), gpa: std.mem.Allocator, io: std.Io) ![]i64 {
-    const path = try std.fs.path.join(gpa, &.{ self.path, cgroup_procs });
-    defer gpa.free(path);
-    var f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
-    var pos: usize = 0;
-    var buffer: [20]u8 = undefined;
+    const content = try _readalloc(gpa, io, self.path, cgroup_procs);
+    defer gpa.free(content);
     var pids: std.ArrayList(i64) = .empty;
     defer pids.deinit(gpa);
 
-    var n_read = try f.readPositional(io, &.{&buffer}, pos);
-    while (n_read != 0) : (n_read = try f.readPositional(io, &.{&buffer}, pos)) {
-        const read = buffer[0..n_read];
-        const end = std.mem.findScalar(u8, read, '\n') orelse read.len;
-        pos += end + 1;
-        const num = try std.fmt.parseInt(i64, read[0..end], 10);
+    var it = std.mem.tokenizeAny(u8, content, " \t\r\n");
+    while (it.next()) |tok| {
+        const num = try std.fmt.parseInt(i64, tok, 10);
         try pids.append(gpa, num);
     }
     return try pids.toOwnedSlice(gpa);
@@ -405,8 +398,8 @@ pub fn cpuMaxGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuMax {
 }
 
 pub fn cpuStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuStat {
-    var buf: [512]u8 = undefined;
-    const content = try _readbuf(gpa, io, self.path, cpu_stat, &buf);
+    const content = try _readalloc(gpa, io, self.path, cpu_stat);
+    defer gpa.free(content);
     var stat: CpuStat = .{};
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
@@ -461,8 +454,8 @@ pub fn ioWeightSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u32)
 }
 
 pub fn ioWeightGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?u32 {
-    var buf: [32]u8 = undefined;
-    const content = try _readbuf(gpa, io, self.path, io_weight, &buf);
+    const content = try _readalloc(gpa, io, self.path, io_weight);
+    defer gpa.free(content);
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     return if (std.mem.startsWith(u8, trimmed, "default")) blk: {
         var it = std.mem.tokenizeScalar(u8, trimmed, ' ');
@@ -504,8 +497,8 @@ pub fn memoryEventsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Memor
 }
 
 pub fn ioStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
-    var buf: [2048]u8 = undefined;
-    const content = try _readbuf(gpa, io, self.path, io_stat, &buf);
+    const content = try _readalloc(gpa, io, self.path, io_stat);
+    defer gpa.free(content);
     var stat: IoStat = .{};
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {

@@ -26,6 +26,8 @@ pub const Port = struct {
     peer_closed: std.atomic.Value(bool),
     queue: std.Io.Queue(?[]const u8),
     send_credits: std.Io.Semaphore,
+    send_budget: std.atomic.Value(u16),
+    recv_in_flight: std.atomic.Value(u16),
     recv_consumed: u16,
     remote: ?u16,
 };
@@ -63,12 +65,15 @@ pub const Zocket = struct {
             error.Closed => return null,
             error.Canceled => return error.Canceled,
         };
-        if (item != null and !self.port.peer_closed.load(.acquire)) {
-            self.port.recv_consumed += 1;
-            if (self.port.recv_consumed >= @max(1, self.warp.queue_size / 2)) {
-                const credits = self.port.recv_consumed;
-                self.port.recv_consumed = 0;
-                self.warp.writeFrame(io, self.port, .credit, credits, &.{}) catch {};
+        if (item != null) {
+            _ = self.port.recv_in_flight.fetchSub(1, .acq_rel);
+            if (!self.port.peer_closed.load(.acquire)) {
+                self.port.recv_consumed += 1;
+                if (self.port.recv_consumed >= @max(1, self.warp.queue_size / 2)) {
+                    const credits = self.port.recv_consumed;
+                    self.port.recv_consumed = 0;
+                    self.warp.writeFrame(io, self.port, .credit, credits, &.{}) catch {};
+                }
             }
         }
         return item;
@@ -110,6 +115,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, r: *std.Io.Reader, w: *std.Io.Wr
             .remote = null,
             .queue = .init(try alloc.alloc(?[]const u8, @as(usize, queue_size) + 1)),
             .send_credits = .{ .permits = queue_size },
+            .send_budget = .init(queue_size),
+            .recv_in_flight = .init(0),
             .recv_consumed = 0,
         };
 
@@ -176,6 +183,8 @@ fn resetPort(self: *@This(), port: *Port, generation: u16, remote: ?u16) void {
     port.remote = remote;
     port.peer_closed.store(false, .release);
     port.send_credits = .{ .permits = self.queue_size };
+    port.send_budget.store(self.queue_size, .release);
+    port.recv_in_flight.store(0, .release);
     port.recv_consumed = 0;
 }
 
@@ -190,6 +199,7 @@ pub fn releasePort(self: *@This(), io: std.Io, idx: u16) void {
     port.used = false;
     port.remote = null;
     port.peer_closed.store(false, .release);
+    port.recv_in_flight.store(0, .release);
     port.recv_consumed = 0;
     self.ports_cond.signal(io);
     self.ports_lock.unlock(io);
@@ -257,9 +267,17 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
             .credit => {
                 try self.ports_lock.lock(io);
                 defer self.ports_lock.unlock(io);
-                if (try self.resolvePortLocked(header, false)) |port|
-                    for (0..header.len) |_|
-                        port.send_credits.post(io);
+                if (try self.resolvePortLocked(header, false)) |port| {
+                    if (!port.peer_closed.load(.acquire)) {
+                        const room = @as(u16, self.queue_size) -| port.send_budget.load(.acquire);
+                        const add = @min(header.len, room);
+                        if (add > 0) {
+                            _ = port.send_budget.fetchAdd(add, .acq_rel);
+                            for (0..add) |_|
+                                port.send_credits.post(io);
+                        }
+                    }
+                }
             },
             .data => {
                 const valid = valid: {
@@ -279,9 +297,16 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
                 try self.ports_lock.lock(io);
                 defer self.ports_lock.unlock(io);
                 if (try self.resolvePortLocked(header, false)) |port| {
-                    const n = port.queue.putUncancelable(io, &.{data}, 0) catch 0;
-                    if (n == 0)
+                    if (port.peer_closed.load(.acquire) or port.recv_in_flight.load(.acquire) >= self.queue_size) {
+                        log.warn("dropping packet ({d} bytes): receive queue full or closed", .{header.len});
                         self.gpa.free(data);
+                    } else {
+                        const n = port.queue.putUncancelable(io, &.{data}, 0) catch 0;
+                        if (n == 1)
+                            _ = port.recv_in_flight.fetchAdd(1, .acq_rel)
+                        else
+                            self.gpa.free(data);
+                    }
                 } else self.gpa.free(data);
             },
         }
@@ -332,6 +357,7 @@ pub fn send(self: *@This(), io: std.Io, port: *Port, data: []const u8) !void {
         port.send_credits.post(io);
         return error.Closed;
     }
+    _ = port.send_budget.fetchSub(1, .acq_rel);
 
     return try self.writeFrame(io, port, .data, @intCast(data.len), data);
 }

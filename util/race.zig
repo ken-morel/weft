@@ -14,11 +14,33 @@ pub const AtomicDir = struct {
     }
 
     pub fn replace(self: *@This(), io: std.Io) !void {
-        self.parent_dir.deleteTree(io, self.dst_path) catch |err|
-            if (err == error.Canceled)
+        const base = std.fs.path.basename(self.dst_path);
+        var rand_bytes: [8]u8 = undefined;
+        io.random(&rand_bytes);
+        const hex = std.fmt.bytesToHex(rand_bytes, .lower);
+        var bak_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const bak_path = if (std.fs.path.dirname(self.dst_path)) |parent|
+            try std.fmt.bufPrint(&bak_buf, "{s}/.{s}.bak.{s}", .{ parent, base, &hex })
+        else
+            try std.fmt.bufPrint(&bak_buf, ".{s}.bak.{s}", .{ base, &hex });
+
+        const has_backup = if (self.parent_dir.rename(self.dst_path, self.parent_dir, bak_path, io)) |_|
+            true
+        else |err|
+            if (err == error.FileNotFound)
+                false
+            else
                 return err;
-        try self.parent_dir.rename(self.staging_path, self.parent_dir, self.dst_path, io);
+
+        self.parent_dir.rename(self.staging_path, self.parent_dir, self.dst_path, io) catch |err| {
+            if (has_backup)
+                self.parent_dir.rename(bak_path, self.parent_dir, self.dst_path, io) catch {};
+            return err;
+        };
         self.committed = true;
+
+        if (has_backup)
+            self.parent_dir.deleteTree(io, bak_path) catch {};
     }
 
     pub fn link(self: *@This(), io: std.Io) !void {
@@ -38,21 +60,30 @@ pub fn createDirAtomic(
         try dir.createDirPath(io, parent);
 
     const base = std.fs.path.basename(trimmed);
-    var rand_bytes: [4]u8 = undefined;
-    io.random(&rand_bytes);
-    const hex = std.fmt.bytesToHex(rand_bytes, .lower);
-    const staging_path = if (std.fs.path.dirname(trimmed)) |parent|
-        try gpa.print("{s}/.{s}.tmp.{s}", .{ parent, base, &hex })
-    else
-        try gpa.print(".{s}.tmp.{s}", .{ base, &hex });
-    errdefer gpa.free(staging_path);
+    var last_err: anyerror = error.PathAlreadyExists;
+    for (0..8) |_| {
+        var rand_bytes: [8]u8 = undefined;
+        io.random(&rand_bytes);
+        const hex = std.fmt.bytesToHex(rand_bytes, .lower);
+        const staging_path = if (std.fs.path.dirname(trimmed)) |parent|
+            try gpa.print("{s}/.{s}.tmp.{s}", .{ parent, base, &hex })
+        else
+            try gpa.print(".{s}.tmp.{s}", .{ base, &hex });
 
-    try dir.createDirPath(io, staging_path);
-    return .{
-        .parent_dir = dir,
-        .staging_path = staging_path,
-        .dst_path = trimmed,
-    };
+        if (dir.createDir(io, staging_path, .default_dir)) |_|
+            return .{
+                .parent_dir = dir,
+                .staging_path = staging_path,
+                .dst_path = trimmed,
+            }
+        else |err| {
+            gpa.free(staging_path);
+            if (err != error.PathAlreadyExists)
+                return err;
+            last_err = err;
+        }
+    }
+    return last_err;
 }
 
 pub fn writeFileAtomic(
@@ -89,7 +120,7 @@ pub fn RwLock(comptime T: type) type {
             };
         }
         pub inline fn deinit(self: *@This(), io: std.Io) void {
-            self.mutex.lock(io) catch {};
+            self.mutex.lockUncancelable(io);
             self.* = undefined;
         }
 
@@ -98,7 +129,7 @@ pub fn RwLock(comptime T: type) type {
             return &self.inner;
         }
         pub inline fn unlock(self: *@This(), io: std.Io) void {
-            try self.mutex.unlock(io);
+            self.mutex.unlock(io);
         }
 
         pub inline fn lockShared(self: *@This(), io: std.Io) !*const T {
@@ -106,7 +137,7 @@ pub fn RwLock(comptime T: type) type {
             return &self.inner;
         }
         pub inline fn unlockShared(self: *@This(), io: std.Io) void {
-            try self.mutex.unlockShared(io);
+            self.mutex.unlockShared(io);
         }
 
         pub inline fn clone(self: *@This(), io: std.Io) T {

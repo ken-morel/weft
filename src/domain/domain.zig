@@ -5,15 +5,15 @@ pub fn randomSecure(io: std.Io, buf: []u8) !void {
     return try io.randomSecure(buf);
 }
 
-pub const read_only_user_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
-    @fromBackingInt(@intCast(@as(u32, std.os.linux.S.IRUSR | std.os.linux.S.IWUSR)))
+pub const read_only_user_permissions: std.Io.File.Permissions = if (builtin.os.tag != .windows and std.posix.mode_t != u0)
+    .fromMode(0o600)
 else
-    .default_file);
+    .default_file;
 
-pub const readable_file_permissions = @as(std.Io.File.Permissions, if (builtin.os.tag == .linux)
-    @fromBackingInt(@intCast(@as(u32, std.os.linux.S.IRUSR | std.os.linux.S.IWUSR | std.os.linux.S.IRGRP | std.os.linux.S.IROTH)))
+pub const readable_file_permissions: std.Io.File.Permissions = if (builtin.os.tag != .windows and std.posix.mode_t != u0)
+    .fromMode(0o644)
 else
-    .default_file);
+    .default_file;
 
 pub fn isValidName(name: []const u8, allow_at: bool) bool {
     if (name.len == 0 or name.len > 64)

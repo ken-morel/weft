@@ -30,16 +30,19 @@ pub fn encode(comptime T: type, value: T) [encodedLen(T)]u8 {
 }
 
 pub fn decode(comptime T: type, str: []const u8) !T {
-    const len = encodedLen(T);
+    const len = comptime encodedLen(T);
+    const extra_bits = comptime len * 5 - @bitSizeOf(T);
     if (str.len != len)
         return error.InvalidLength;
     var val: T = 0;
-    for (str) |c| {
+    for (str, 0..) |c, i| {
         if (c >= 128)
             return error.InvalidCharacter;
         const digit = decode_table[c];
         if (digit == 255)
             return error.InvalidCharacter;
+        if (extra_bits > 0 and i == 0 and digit >= (@as(u8, 1) << @intCast(5 - extra_bits)))
+            return error.Overflow;
         val = (val << 5) | @as(T, digit);
     }
     return val;
@@ -52,26 +55,27 @@ pub fn Id(comptime T: type, comptime R: type, comptime opts: struct {
     _ = @typeInfo(R).int;
     std.debug.assert(opts.precision > 0);
     return bitpack struct {
-        timestamp: T,
         random: R,
+        timestamp: T,
         const Int = std.meta.BackingInt(@This());
         const This = @This();
 
         pub fn now(io: std.Io) !@This() {
             return .{
-                .timestamp = t: {
-                    const timestamp: std.Io.Timestamp = .now(io, .real);
-                    break :t @as(T, @truncate(timestamp.nanoseconds / opts.precision));
-                },
                 .random = r: {
                     var r: R = undefined;
-                    try io.randomSecure(@ptrCast(&r));
+                    try io.randomSecure(std.mem.asBytes(&r));
                     break :r r;
+                },
+                .timestamp = t: {
+                    const timestamp: std.Io.Timestamp = .now(io, .real);
+                    const ns: u96 = @intCast(@max(0, timestamp.nanoseconds));
+                    break :t @as(T, @truncate(@divTrunc(ns, opts.precision)));
                 },
             };
         }
         pub inline fn format(self: @This(), w: *std.Io.Writer) !void {
-            w.print("{s}", .{&self.toString()});
+            try w.writeAll(&self.toString());
         }
         pub inline fn toString(self: @This()) [encodedLen(Int)]u8 {
             return encode(Int, @backingInt(self));
@@ -92,7 +96,7 @@ pub fn Id(comptime T: type, comptime R: type, comptime opts: struct {
 
         pub const HashMapContext = struct {
             pub fn hash(_: @This(), s: This) u64 {
-                return std.hash.Wyhash.hash(0, @ptrCast(&s));
+                return std.hash.Wyhash.hash(0, std.mem.asBytes(&s));
             }
             pub fn eql(_: @This(), a: This, b: This) bool {
                 return a.eql(b);
