@@ -31,6 +31,7 @@ clients: ClientManager,
 plugins: PluginManager,
 world: World,
 sig_ev: EventFd,
+stop_ev: EventFd,
 spawn_lock: std.Io.Mutex = .init,
 
 pub const AuthConn = struct {
@@ -42,6 +43,7 @@ pub const AuthConn = struct {
 pub fn deinit(self: *@This()) void {
     self.plugins.deinit(self.io);
     self.sig_ev.deinit();
+    self.stop_ev.deinit();
     self.server.deinit(self.io);
     self.stats_server.deinit();
     self.clients.deinit(self.io);
@@ -55,6 +57,9 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
         .signals = &.{ .INT, .TERM },
     } });
     errdefer sig_ev.deinit();
+
+    var stop_ev: EventFd = try .init(.{ .manual = .{} });
+    errdefer stop_ev.deinit();
 
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     defer config_arena.deinit();
@@ -76,6 +81,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     errdefer stats_server.deinit();
     stats_server.setLimits(conf.scale.max_clients, conf.scale.max_workers);
     stats_server.world = world.uuid;
+    stats_server.stop_ev = .{ .fd = stop_ev.fd, .owned = false };
 
     var plugins: PluginManager = try .init(gpa, world);
     errdefer plugins.deinit(io);
@@ -94,6 +100,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
         .plugins = plugins,
         .world = world,
         .sig_ev = sig_ev,
+        .stop_ev = stop_ev,
     };
 }
 
@@ -130,14 +137,32 @@ pub fn runClientServer(self: *@This()) !void {
     var worker_permits: std.Io.Semaphore = .{ .permits = initial_config.scale.max_workers };
 
     while (true) {
-        const stream: std.Io.net.Stream = req: while (true)
-            break :req self.server.accept(self.io) catch |err| {
-                if (err == error.Canceled)
-                    return;
-                log.err("accept error: {any}", .{err});
-                try std.Io.sleep(self.io, .fromMilliseconds(100), .awake);
-                continue :req;
-            };
+        const res = EventFd.poll(
+            2,
+            .{
+                .{ .fd = self.server.listener.socket.handle, .owned = false },
+                self.stop_ev,
+            },
+            null,
+        ) catch |err| {
+            log.err("poll error: {any}", .{err});
+            try std.Io.sleep(self.io, .fromMilliseconds(100), .awake);
+            continue;
+        };
+        if (res.interrupted)
+            continue;
+        if (res.isReady(1))
+            return;
+        if (!res.isReady(0))
+            continue;
+
+        const stream: std.Io.net.Stream = self.server.accept(self.io) catch |err| {
+            if (err == error.Canceled)
+                return;
+            log.err("accept error: {any}", .{err});
+            try std.Io.sleep(self.io, .fromMilliseconds(100), .awake);
+            continue;
+        };
 
         _ = spawn(
             self.io,
@@ -187,6 +212,21 @@ fn runSystemServerInner(self: *@This()) !void {
 
     log.info("listening on socket {s}", .{paths.weft_socket});
     while (true) {
+        const res = try EventFd.poll(
+            2,
+            .{
+                .{ .fd = srv.socket.handle, .owned = false },
+                self.stop_ev,
+            },
+            null,
+        );
+        if (res.interrupted)
+            continue;
+        if (res.isReady(1))
+            return error.Canceled;
+        if (!res.isReady(0))
+            continue;
+
         var conn = try srv.accept(self.io);
         self.handleSystemConn(&conn) catch |err| {
             if (err == error.Canceled)
@@ -395,6 +435,7 @@ pub fn run(self: *@This()) !void {
             };
 
     log.debug("canceling daemon tasks", .{});
+    self.stop_ev.notify(1) catch {};
 
     const started: std.Io.Timestamp = .now(self.io, .boot);
     group.cancel(self.io);

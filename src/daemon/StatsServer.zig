@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const EventFd = @import("EventFd");
 const UUIDv7 = @import("UUIDv7");
 const domain = @import("../domain/domain.zig");
 const Monitor = @import("Monitor.zig");
@@ -24,6 +25,7 @@ active_zockets: std.atomic.Value(u16) = .init(0),
 max_warps: std.atomic.Value(u16) = .init(0),
 max_zockets: std.atomic.Value(u16) = .init(0),
 world: ?UUIDv7 = null,
+stop_ev: ?EventFd = null,
 
 pub const StatsIterator = struct {
     stats: []?Monitor.Stats,
@@ -187,7 +189,10 @@ pub fn serveListener(
                 return;
             };
 
-        try std.Io.sleep(self.io, .fromSeconds(2), .awake);
+        if (self.stop_ev) |ev| {
+            if (try ev.wait(2000))
+                return error.Canceled;
+        } else try std.Io.sleep(self.io, .fromSeconds(2), .awake);
     }
 }
 
@@ -216,7 +221,10 @@ fn runInner(self: *@This()) !void {
         self.monitor_lock.unlock(self.io);
         const stats = fetched catch |err| {
             log.err("fetch error: {any}", .{err});
-            try std.Io.sleep(self.io, .fromSeconds(2), .awake);
+            if (self.stop_ev) |ev| {
+                if (try ev.wait(2000))
+                    return error.Canceled;
+            } else try std.Io.sleep(self.io, .fromSeconds(2), .awake);
             continue;
         };
 
@@ -230,6 +238,9 @@ fn runInner(self: *@This()) !void {
             self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
         }
 
-        try std.Io.sleep(self.io, .fromSeconds(2), .awake);
+        if (self.stop_ev) |ev| {
+            if (try ev.wait(2000))
+                return error.Canceled;
+        } else try std.Io.sleep(self.io, .fromSeconds(2), .awake);
     }
 }

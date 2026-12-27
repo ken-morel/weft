@@ -16,19 +16,13 @@ pub fn build(b: *std.Build) void {
             "log", "-r",
             "@",   "--no-graph",
             "-T",  "if(empty, parents.map(|p| p.commit_id().short(8)).join(\",\"), commit_id.short(8) ++ \"*\")",
-        }, .{ .stderr_behavior = .ignore });
+        }, .{});
         if (jj_res == .success) {
             const trimmed = std.mem.trim(u8, jj_res.success, " \t\r\n");
             if (trimmed.len > 0)
                 break :commit trimmed;
         }
-        const git_res = b.runFallible(&.{ "git", "rev-parse", "--short=8", "HEAD" }, .{ .stderr_behavior = .ignore });
-        if (git_res == .success) {
-            const trimmed = std.mem.trim(u8, git_res.success, " \t\r\n");
-            if (trimmed.len > 0)
-                break :commit trimmed;
-        }
-        break :commit "unknown";
+        unreachable;
     };
 
     const now_sec: u64 = @intCast(@max(0, std.Io.Clock.now(.real, b.graph.io).toSeconds()));
