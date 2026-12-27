@@ -22,7 +22,13 @@ pub fn build(b: *std.Build) void {
             if (trimmed.len > 0)
                 break :commit trimmed;
         }
-        unreachable;
+        const git_res = b.runFallible(&.{ "git", "rev-parse", "--short=8", "HEAD" }, .{});
+        if (git_res == .success) {
+            const trimmed = std.mem.trim(u8, git_res.success, " \t\r\n");
+            if (trimmed.len > 0)
+                break :commit trimmed;
+        }
+        break :commit "unknown";
     };
 
     const now_sec: u64 = @intCast(@max(0, std.Io.Clock.now(.real, b.graph.io).toSeconds()));
