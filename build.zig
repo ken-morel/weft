@@ -11,24 +11,13 @@ pub fn build(b: *std.Build) void {
     const llvm = b.option(bool, "llvm", "Use llvm to build") orelse false;
 
     const git_commit: []const u8 = commit: {
-        const jj_res = b.runFallible(&.{
-            "jj",  "--no-pager",
-            "log", "-r",
-            "@",   "--no-graph",
-            "-T",  "if(empty, parents.map(|p| p.commit_id().short(8)).join(\",\"), commit_id.short(8) ++ \"*\")",
-        }, .{});
-        if (jj_res == .success) {
-            const trimmed = std.mem.trim(u8, jj_res.success, " \t\r\n");
-            if (trimmed.len > 0)
-                break :commit trimmed;
-        }
         const git_res = b.runFallible(&.{ "git", "rev-parse", "--short=8", "HEAD" }, .{});
         if (git_res == .success) {
             const trimmed = std.mem.trim(u8, git_res.success, " \t\r\n");
             if (trimmed.len > 0)
                 break :commit trimmed;
         }
-        break :commit "unknown";
+        unreachable;
     };
 
     const now_sec: u64 = @intCast(@max(0, std.Io.Clock.now(.real, b.graph.io).toSeconds()));

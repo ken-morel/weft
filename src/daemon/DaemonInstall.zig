@@ -65,11 +65,12 @@ pub const Retention = bitpack struct(u64) {
     archive: u32 = 10,
 };
 
-pub const Config = bitpack struct(u130) {
+pub const Config = bitpack struct(u132) {
     port: u16 = 9338,
     isolate: Isolate = .default,
     scale: Scale = .default,
     retention: Retention = .{},
+    log_level: domain.log.Level = domain.log.default_level,
 
     pub fn fromTemplate(spec: ?[]const u8) !@This() {
         const log = std.log.scoped(.config);

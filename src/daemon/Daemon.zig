@@ -68,6 +68,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     var config_arena: std.heap.ArenaAllocator = .init(gpa);
     defer config_arena.deinit();
     const conf = try DaemonInstall.readConfig(config_arena.allocator(), io);
+    if (!domain.log.cli_override)
+        domain.log.setLevel(conf.log_level);
 
     log.info("{any}", .{conf});
 
@@ -118,6 +120,8 @@ pub fn reload(self: *@This()) !void {
     const new_config = try DaemonInstall.readConfig(new_config_arena.allocator(), self.io);
 
     self.config.write(self.io, &new_config);
+    if (!domain.log.cli_override)
+        domain.log.setLevel(new_config.log_level);
 
     //BUG: Apply a rwlock on configuraton too
     self.stats_server.setLimits(new_config.scale.max_clients, new_config.scale.max_workers);
@@ -387,10 +391,15 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io) !void {
         const log = std.log.scoped(.daemon_start);
         log.info("Spawning `{s} daemon run`", .{path});
 
-        const argv = [_:null]?[*:0]const u8{ path, "daemon", "run" };
         const envp = [_:null]?[*:0]const u8{};
-
-        const rc = std.os.linux.execve(path, &argv, &envp);
+        const rc = if (domain.log.cli_override) blk: {
+            const prefix = domain.log.cliPrefix(@fromBackingInt(@as(u2, @truncate(domain.log.log_level.load(.monotonic)))));
+            const argv = [_:null]?[*:0]const u8{ path, prefix, "daemon", "run" };
+            break :blk std.os.linux.execve(path, &argv, &envp);
+        } else blk: {
+            const argv = [_:null]?[*:0]const u8{ path, "daemon", "run" };
+            break :blk std.os.linux.execve(path, &argv, &envp);
+        };
 
         const errno = std.os.linux.errno(rc);
         if (errno != .SUCCESS) {

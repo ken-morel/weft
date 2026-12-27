@@ -82,7 +82,11 @@ pub fn createEmptyArtifacts(
     for (output_names) |output| {
         defer _ = arena.reset(.free_all);
 
-        const artifact_path = try alloc.print(paths.artifact, task.id.w_d(output));
+        const artifact_path = std.mem.trimEnd(
+            u8,
+            try alloc.print(paths.artifact, task.id.w_d(output)),
+            "/",
+        );
 
         cwd.deleteTree(
             io,
@@ -112,7 +116,11 @@ pub fn harvestArtifacts(
         defer _ = arena.reset(.free_all);
         log.debug("harvesting output {s}", .{output});
         const out_sub = try alloc.printSentinel(paths.scratch_output, task.id.wpd_(output), 0);
-        const artifact_path = try alloc.print(paths.artifact, task.id.w_d(output));
+        const artifact_path = std.mem.trimEnd(
+            u8,
+            try alloc.print(paths.artifact, task.id.w_d(output)),
+            "/",
+        );
 
         if (std.fs.path.dirname(artifact_path)) |artifact_parent|
             try cwd.createDirPath(io, artifact_parent);

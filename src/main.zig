@@ -603,7 +603,15 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         term.deinit(gpa, io);
     }
 
-    const parsed = argz.parse(Argz, alloc, io, args[1..]) catch |err| {
+    var cli_args = args[1..];
+    if (cli_args.len > 0)
+        if (domain.log.parseCliPrefix(cli_args[0])) |lvl| {
+            domain.log.setLevel(lvl);
+            domain.log.cli_override = true;
+            cli_args = cli_args[1..];
+        };
+
+    const parsed = argz.parse(Argz, alloc, io, cli_args) catch |err| {
         log.err("failed to parse arguments: {any}; run `weft help` for help", .{err});
         return err;
     };
