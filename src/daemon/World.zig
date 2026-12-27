@@ -1,9 +1,11 @@
-const UUIDv7 = @import("UUIDv7");
+const crockford32 = @import("crockford32");
 const Task = @import("../domain/Task.zig");
 const std = @import("std");
 const paths = @import("../domain/paths.zig");
 
-uuid: UUIDv7,
+pub const Id = crockford32.Id(u30, u10, .{ .precision = 250 * std.time.ns_per_ms });
+
+id: Id,
 
 const World = @This();
 
@@ -15,7 +17,7 @@ pub fn argzParse(gpa: std.mem.Allocator, io: ?std.Io, str: []const u8) anyerror!
 pub fn fromExePath(path: []const u8) !?@This() {
     return if (std.mem.startsWith(u8, path, paths.weft_world_exe_prefix))
         .{
-            .uuid = try .parse(path[paths.weft_world_exe_prefix.len..]),
+            .id = try .parse(path[paths.weft_world_exe_prefix.len..]),
         }
     else
         null;
@@ -25,7 +27,7 @@ pub fn parse(name: []const u8) !@This() {
     return if (!std.mem.startsWith(u8, name, prefix))
         error.InvalidWorldExeName
     else
-        .{ .uuid = try .parse(name[prefix.len..]) };
+        .{ .id = try .parse(name[prefix.len..]) };
 }
 pub fn locate(io: std.Io, gpa: std.mem.Allocator) !?@This() {
     const exe_path = try std.process.executablePathAlloc(io, gpa);
@@ -34,7 +36,7 @@ pub fn locate(io: std.Io, gpa: std.mem.Allocator) !?@This() {
 }
 
 pub inline fn binary(self: @This(), gpa: std.mem.Allocator) ![:0]const u8 {
-    return try gpa.printSentinel(paths.weft_world_exe, .{&self.uuid.toString()}, 0);
+    return try gpa.printSentinel(paths.weft_world_exe, .{&self.id.toString()}, 0);
 }
 
 pub inline fn lock(io: std.Io) !std.Io.File {
@@ -53,7 +55,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
             const world_id = task.readWorld(gpa, io) catch continue;
-            if (world.uuid.eql(world_id))
+            if (world.id.eql(world_id))
                 break;
         } else {
             const path = try world.binary(gpa);
@@ -68,7 +70,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
 }
 pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
     const log = std.log.scoped(.world_snapshot);
-    const world_id: UUIDv7 = try .now(io);
+    const world_id: Id = try .now(io);
     const cwd: std.Io.Dir = .cwd();
 
     const exe_path = try std.process.executablePathAlloc(io, gpa);
@@ -95,7 +97,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
             .{ .permissions = .executable_file },
         );
     };
-    return .{ .uuid = world_id };
+    return .{ .id = world_id };
 }
 
 pub const Iterator = struct {

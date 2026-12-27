@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const UUIDv7 = @import("UUIDv7");
+const World = @import("World.zig");
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
 
@@ -45,7 +45,7 @@ pub const Stats = struct {
     pub const ActiveTask = struct {
         id: Task.Id,
         status: Task.Status,
-        world: ?UUIDv7 = null,
+        world: ?World.Id = null,
         started: ?std.Io.Timestamp = null,
         timeout: ?u32 = null,
         mode: []const u8 = "",
@@ -57,7 +57,7 @@ pub const Stats = struct {
         zockets: [2]u16 = .{ 0, 0 },
         rss_bytes: u64 = 0,
         version: []const u8 = "",
-        world: ?UUIDv7 = null,
+        world: ?World.Id = null,
     };
 
     time: std.Io.Timestamp,
@@ -435,7 +435,7 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 
-        const world: ?UUIDv7 = task.readWorld(gpa, io) catch null;
+        const world: ?World.Id = task.readWorld(gpa, io) catch null;
         const usage: ?Task.Usage = task.usage(gpa, io) catch null;
 
         var spec_arena: std.heap.ArenaAllocator = .init(gpa);

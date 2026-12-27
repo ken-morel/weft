@@ -80,7 +80,7 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: W
     var stats_server: StatsServer = try .init(gpa, io);
     errdefer stats_server.deinit();
     stats_server.setLimits(conf.scale.max_clients, conf.scale.max_workers);
-    stats_server.world = world.uuid;
+    stats_server.world = world.id;
     stats_server.stop_ev = .{ .fd = stop_ev.fd, .owned = false };
 
     var plugins: PluginManager = try .init(gpa, world);
@@ -344,7 +344,7 @@ fn recoverActiveTasks(self: *@This()) !void {
                         task.id,
                         config.isolate,
                         config.scale.max_nix_downloads,
-                        .{ .uuid = world },
+                        .{ .id = world },
                     ) catch |err|
                         log.err("failed to respawn task {s}: {any}", .{ id, err });
                 } else {

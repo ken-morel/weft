@@ -54,14 +54,14 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
 
     const world: World = try World.locate(io, gpa) orelse return error.InWhilchWorldAmI;
 
-    log.info("supervising task {f} in world {f}", .{ task.id, world.uuid });
+    log.info("supervising task {f} in world {f}", .{ task.id, world.id });
 
     var sig_fd: EventFd = try .init(.{ .signal = .{ .signals = &.{ .TERM, .TSTP, .CONT } } });
     defer sig_fd.deinit();
 
     const spec = try task.readSpec(gpa, alloc, io);
     try task.writeStatus(gpa, io, .preparing);
-    try task.writeWorld(gpa, io, world.uuid);
+    try task.writeWorld(gpa, io, world.id);
 
     try fs.createRunDirs(gpa, io, cwd, task);
     defer fs.cleanupRunDirs(gpa, io, cwd, task);

@@ -54,10 +54,11 @@ pub fn Id(comptime T: type, comptime R: type, comptime opts: struct {
     _ = @typeInfo(T).int;
     _ = @typeInfo(R).int;
     std.debug.assert(opts.precision > 0);
-    return bitpack struct {
+    const Backing = @Int(.unsigned, @bitSizeOf(T) + @bitSizeOf(R));
+    return bitpack struct(Backing) {
         random: R,
         timestamp: T,
-        const Int = std.meta.BackingInt(@This());
+        const Int = Backing;
         const This = @This();
 
         pub fn now(io: std.Io) !@This() {

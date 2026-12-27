@@ -109,6 +109,7 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
         .imports = &.{},
     });
+    _ = UUIDv7;
 
     const Walker = b.addModule("Walker", .{
         .root_source_file = b.path("util/Walker.zig"),
@@ -177,7 +178,6 @@ pub fn build(b: *std.Build) void {
             .{ .name = "EventFd", .module = EventFd },
             .{ .name = "Glob", .module = Glob },
             .{ .name = "sizes", .module = sizes },
-            .{ .name = "UUIDv7", .module = UUIDv7 },
             .{ .name = "Walker", .module = Walker },
             .{ .name = "Warp", .module = Warp },
             .{ .name = "wgraph", .module = wgraph },

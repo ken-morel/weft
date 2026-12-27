@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const EventFd = @import("EventFd");
-const UUIDv7 = @import("UUIDv7");
+const World = @import("World.zig");
 const domain = @import("../domain/domain.zig");
 const Monitor = @import("Monitor.zig");
 const zoto = @import("zoto");
@@ -24,7 +24,7 @@ active_warps: std.atomic.Value(u16) = .init(0),
 active_zockets: std.atomic.Value(u16) = .init(0),
 max_warps: std.atomic.Value(u16) = .init(0),
 max_zockets: std.atomic.Value(u16) = .init(0),
-world: ?UUIDv7 = null,
+world: ?World.Id = null,
 stop_ev: ?EventFd = null,
 
 pub const StatsIterator = struct {

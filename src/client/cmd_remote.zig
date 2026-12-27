@@ -372,9 +372,8 @@ pub fn monitor(
                     term.print("{s}", .{stats.daemon.version});
                 }
                 if (stats.daemon.world) |w| {
-                    const ws = w.toString();
                     term.styled(.dim, "   world: ", .{});
-                    term.print("{s}", .{ws[0..8]});
+                    term.print("{s}", .{&w.toString()});
                 }
                 term.println("", .{});
                 break :banner;
@@ -490,10 +489,8 @@ pub fn monitor(
                 term.styled(.dim, "weft: ", .{});
                 if (stats.daemon.version.len > 0)
                     term.print("{s}   ", .{stats.daemon.version});
-                if (stats.daemon.world) |w| {
-                    const ws = w.toString();
-                    term.print("world:{s}   ", .{ws[0..8]});
-                }
+                if (stats.daemon.world) |w|
+                    term.print("world:{s}   ", .{&w.toString()});
                 term.print("{d}/{d} warps   {d}/{d} zockets   {s} rss\n", .{
                     stats.daemon.warps[0],
                     stats.daemon.warps[1],
@@ -530,10 +527,10 @@ pub fn monitor(
 
                     term.clearLine();
                     term.styled(.dim, "   ", .{});
-                    if (active.world) |w| {
-                        const ws = w.toString();
-                        term.styled(.dim, "world:{s}", .{ws[0..8]});
-                    } else term.styled(.dim, "world:-", .{});
+                    if (active.world) |w|
+                        term.styled(.dim, "world:{s}", .{&w.toString()})
+                    else
+                        term.styled(.dim, "world:-", .{});
                     if (active.usage) |u| {
                         var mem_buf: [32]u8 = undefined;
                         term.styled(.dim, "  ram:{s}  pids:{d}  cpu:{d}ms", .{

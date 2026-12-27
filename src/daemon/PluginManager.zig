@@ -24,7 +24,7 @@ pub const Plugin = struct {
 
         log.info("Launching plugin {s} from {s}", .{ name, run });
 
-        const world_id = world.uuid.toString();
+        const world_id = world.id.toString();
         var child = try std.process.spawn(io, .{
             .argv = &.{ run, name, &world_id },
             .cwd = .{ .path = dir },

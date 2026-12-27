@@ -207,7 +207,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             try mount.bind(host_home, user_home_rel, .{ .read_only = false, .allow_exec = true });
             try mount.bind(host_cwd, "work", .{ .read_only = false, .allow_exec = true });
 
-            const world: World = .{ .uuid = try task.readWorld(balloc, io) };
+            const world: World = .{ .id = try task.readWorld(balloc, io) };
             const weft_exe = try world.binary(balloc);
             try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "usr/local/bin/weft" });
             try mount.bind(weft_exe, "usr/local/bin/weft", .{ .read_only = true, .allow_exec = true });

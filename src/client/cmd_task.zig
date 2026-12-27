@@ -394,9 +394,8 @@ pub fn monitor(
                     term.print("{s}", .{inf.daemon_version});
                 }
                 if (inf.world) |w| {
-                    const ws = w.toString();
                     term.styled(.dim, "   world: ", .{});
-                    term.print("{s}", .{ws[0..8]});
+                    term.print("{s}", .{&w.toString()});
                 }
             }
             term.println("", .{});

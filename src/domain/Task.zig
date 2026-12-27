@@ -12,7 +12,7 @@ const CGroup2 = @import("CGroup2");
 const zoto = @import("zoto");
 const zoton = @import("zoton");
 const race = @import("race");
-const UUIDv7 = @import("UUIDv7");
+const World = @import("../daemon/World.zig");
 
 const Task = @This();
 
@@ -253,19 +253,19 @@ pub fn pollStatus(
     }
 }
 
-pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: UUIDv7) !void {
+pub fn writeWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io, world: World.Id) !void {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
     try race.writeFileAtomic(io, .cwd(), path, &world.toString(), .{ .replace = true });
 }
-pub fn readWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io) !UUIDv7 {
+pub fn readWorld(self: @This(), gpa: std.mem.Allocator, io: std.Io) !World.Id {
     const path = try gpa.print(paths.task_world_age, self.id.wpd());
     defer gpa.free(path);
 
-    var buf: [36]u8 = undefined;
+    var buf: [16]u8 = undefined;
     const content = try std.Io.Dir.cwd().readFile(io, path, &buf);
-    return try UUIDv7.parse(content);
+    return try World.Id.parse(content);
 }
 
 fn readSupervisorPid(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?i32 {

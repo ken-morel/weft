@@ -4,7 +4,6 @@ const Deployment = @import("../client/Deployment.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const zoto = @import("zoto");
-const UUIDv7 = @import("UUIDv7");
 const World = @import("../daemon/World.zig");
 const Scope = @import("Scope.zig");
 
@@ -157,7 +156,7 @@ pub const task = struct {
             more: u64,
         };
         pub const Info = struct {
-            world: ?UUIDv7 = null,
+            world: ?World.Id = null,
             daemon_version: []const u8 = "",
             started: ?std.Io.Timestamp = null,
             timeout: ?u32 = null,
