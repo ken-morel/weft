@@ -4,6 +4,7 @@ const errs = @import("errs");
 const World = @import("World.zig");
 const paths = @import("../domain/paths.zig");
 const Task = @import("../domain/Task.zig");
+const log = std.log.scoped(.monitor);
 
 prev_ticks: ?CpuTicks = null,
 cpu_model: ?[]const u8 = null,
@@ -439,35 +440,32 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
 
         if (!(try task.isActive(gpa, io)))
             continue;
-        const status = (try errs.ignore(task.readStatus(gpa, io), error{FileNotFound})) orelse continue;
+        const status = (try errs.warnIgnore(log, task.readStatus(gpa, io), error{FileNotFound}, "failed to read status for {f}", .{tid})) orelse continue;
         switch (status) {
             .preparing, .running, .serving, .harvesting, .frozen => {},
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 
-        const world: ?World.Id = try errs.ignore(
-            task.readWorld(gpa, io),
-            error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
-        );
-        const usage: ?Task.Usage = try task.usage(gpa, io);
+        const world: ?World.Id = try errs.warnIgnore(log, task.readWorld(gpa, io), error{FileNotFound}, "failed to read world for {f}", .{tid});
+        const usage: ?Task.Usage = (try errs.warn(log, task.usage(gpa, io), "failed to read usage for {f}", .{tid})) orelse null;
 
         var spec_arena: std.heap.ArenaAllocator = .init(gpa);
         defer spec_arena.deinit();
         const spec_alloc = spec_arena.allocator();
 
         const spec_path = try spec_alloc.print(paths.task_spec, tid.wpd());
-        const started: ?std.Io.Timestamp = if (try errs.ignore(std.Io.Dir.cwd().statFile(io, spec_path, .{}), error{FileNotFound})) |st|
+        const started: ?std.Io.Timestamp = if (try errs.warnIgnore(log, std.Io.Dir.cwd().statFile(io, spec_path, .{}), error{FileNotFound}, "failed to stat spec for {f}", .{tid})) |st|
             st.mtime
         else
             null;
 
         const status_path = try spec_alloc.print(paths.task_status, tid.wpd());
-        const status_time: ?std.Io.Timestamp = if (try errs.ignore(std.Io.Dir.cwd().statFile(io, status_path, .{}), error{FileNotFound})) |st|
+        const status_time: ?std.Io.Timestamp = if (try errs.warnIgnore(log, std.Io.Dir.cwd().statFile(io, status_path, .{}), error{FileNotFound}, "failed to stat status for {f}", .{tid})) |st|
             st.mtime
         else
             null;
 
-        const maybe_spec = try errs.ignore(task.readSpec(gpa, spec_alloc, io), error{FileNotFound});
+        const maybe_spec = try errs.warnIgnore(log, task.readSpec(gpa, spec_alloc, io), error{FileNotFound}, "failed to read spec for {f}", .{tid});
         const timeout: ?u32 = if (maybe_spec) |s| s.timeout else null;
         const mode = try gpa.dupe(u8, if (maybe_spec) |s| s.mode else "");
         errdefer gpa.free(mode);

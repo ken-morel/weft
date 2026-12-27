@@ -55,20 +55,14 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
-            const world_id = (try errs.ignore(
-                task.readWorld(gpa, io),
-                error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
-            )) orelse continue;
+            const world_id = (try errs.warnIgnore(log, task.readWorld(gpa, io), error{FileNotFound}, "failed to read world for {f}", .{task.id})) orelse continue;
             if (world.id.eql(world_id))
                 break;
         } else {
             const path = try world.binary(gpa);
             defer gpa.free(path);
             log.info("GC collecting world {s}", .{path});
-            std.Io.Dir.cwd().deleteFile(io, path) catch |err| {
-                try errs.nonFatal(err);
-                log.err("Could not drop world {s}: {any}", .{ path, err });
-            };
+            _ = try errs.warn(log, std.Io.Dir.cwd().deleteFile(io, path), "Could not drop world {s}", .{path});
         }
     }
     log.info("GC done", .{});

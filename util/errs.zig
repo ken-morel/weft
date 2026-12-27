@@ -68,3 +68,32 @@ pub inline fn nonFatal(err: anytype) Fatal!void {
     if (matchError(Fatal, err))
         return @errorCast(err);
 }
+
+pub inline fn warn(
+    comptime log: type,
+    val: anytype,
+    comptime fmt: []const u8,
+    args: anytype,
+) Fatal!?Payload(@TypeOf(val)) {
+    return val catch |err| {
+        try nonFatal(err);
+        log.warn(fmt ++ ": {any}", args ++ .{err});
+        return null;
+    };
+}
+
+pub inline fn warnIgnore(
+    comptime log: type,
+    val: anytype,
+    comptime Drop: type,
+    comptime fmt: []const u8,
+    args: anytype,
+) Fatal!?Payload(@TypeOf(val)) {
+    comptime assertNoFatal(Drop);
+    return val catch |err| {
+        try nonFatal(err);
+        if (!matchError(Drop, err))
+            log.warn(fmt ++ ": {any}", args ++ .{err});
+        return null;
+    };
+}

@@ -110,25 +110,30 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
         } else null;
 
         const status_time: ?std.Io.Timestamp = if (can_monitor) status_time: {
+            const log = std.log.scoped(.handle_task_poll);
             const status_path = try balloc.print(paths.task_status, id.wpd());
-            break :status_time if (try errs.ignore(cwd.statFile(io, status_path, .{}), error{FileNotFound})) |st|
+            break :status_time if (try errs.warnIgnore(log, cwd.statFile(io, status_path, .{}), error{FileNotFound}, "failed to stat status for {f}", .{id})) |st|
                 st.mtime
             else
                 null;
         } else null;
-        const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
-        const limits: ?Task.Limits = if (req.include_limits) try task.limits(gpa, io) else null;
+        const usage: ?Task.Usage = if (can_monitor)
+            (try errs.warn(std.log.scoped(.handle_task_poll), task.usage(gpa, io), "failed to read usage for {f}", .{id})) orelse null
+        else
+            null;
+        const limits: ?Task.Limits = if (req.include_limits)
+            (try errs.warn(std.log.scoped(.handle_task_poll), task.limits(gpa, io), "failed to read limits for {f}", .{id})) orelse null
+        else
+            null;
         const info: ?proto.task.poll.Info = if (req.include_info) info: {
-            const world = try errs.ignore(
-                task.readWorld(gpa, io),
-                error{ FileNotFound, InvalidLength, InvalidCharacter, Overflow },
-            );
+            const log = std.log.scoped(.handle_task_poll);
+            const world = try errs.warnIgnore(log, task.readWorld(gpa, io), error{FileNotFound}, "failed to read world for {f}", .{id});
             const spec_path = try balloc.print(paths.task_spec, id.wpd());
-            const started: ?std.Io.Timestamp = if (try errs.ignore(cwd.statFile(io, spec_path, .{}), error{FileNotFound})) |st|
+            const started: ?std.Io.Timestamp = if (try errs.warnIgnore(log, cwd.statFile(io, spec_path, .{}), error{FileNotFound}, "failed to stat spec for {f}", .{id})) |st|
                 st.mtime
             else
                 null;
-            const maybe_spec = try errs.ignore(task.readSpec(gpa, balloc, io), error{FileNotFound});
+            const maybe_spec = try errs.warnIgnore(log, task.readSpec(gpa, balloc, io), error{FileNotFound}, "failed to read spec for {f}", .{id});
             break :info .{
                 .world = world,
                 .daemon_version = domain.version_short,
