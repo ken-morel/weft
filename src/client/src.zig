@@ -58,7 +58,9 @@ pub fn createSourcesLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: st
         const temp_dir_path = try std.fs.path.join(gpa, &.{ parent, temp_name });
         defer gpa.free(temp_dir_path);
 
-        std.Io.Dir.cwd().deleteTree(io, temp_dir_path) catch {};
+        std.Io.Dir.cwd().deleteTree(io, temp_dir_path) catch |err|
+            if (err != error.FileNotFound)
+                return err;
         try std.Io.Dir.cwd().createDirPath(io, temp_dir_path);
         errdefer std.Io.Dir.cwd().deleteTree(io, temp_dir_path) catch {};
 

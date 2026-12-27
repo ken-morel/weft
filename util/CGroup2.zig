@@ -143,7 +143,24 @@ pub inline fn _write(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []con
 pub inline fn _readalloc(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []const u8) ![:0]const u8 {
     const path = try std.fs.path.join(gpa, &.{ g, n });
     defer gpa.free(path);
-    return try std.Io.Dir.cwd().readFileAllocOptions(io, path, gpa, .limited(16 << 20), .of(u8), 0);
+    var file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var list: std.ArrayList(u8) = .empty;
+    errdefer list.deinit(gpa);
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const read = file.readStreaming(io, &.{&buf}) catch |err|
+            if (err == error.EndOfStream)
+                break
+            else
+                return err;
+        if (read == 0)
+            break;
+        if (list.items.len + read > 16 << 20)
+            return error.StreamTooLong;
+        try list.appendSlice(gpa, buf[0..read]);
+    }
+    return try list.toOwnedSliceSentinel(gpa, 0);
 }
 
 pub inline fn _readbuf(gpa: std.mem.Allocator, io: std.Io, g: []const u8, n: []const u8, buf: []u8) ![]const u8 {
@@ -266,10 +283,22 @@ pub fn eventsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Events {
     return ev;
 }
 
-pub fn isActive(self: @This(), gpa: std.mem.Allocator, io: std.Io) bool {
+pub fn isActive(self: @This(), gpa: std.mem.Allocator, io: std.Io) !bool {
+    const path = try std.fs.path.join(gpa, &.{ self.path, cgroup_procs });
+    defer gpa.free(path);
+    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err|
+        if (err == error.FileNotFound)
+            return false
+        else
+            return err;
+    defer file.close(io);
     var buf: [16]u8 = undefined;
-    const content = _readbuf(gpa, io, self.path, cgroup_procs, &buf) catch return false;
-    return content.len > 0;
+    const read = file.readStreaming(io, &.{&buf}) catch |err|
+        if (err == error.EndOfStream)
+            return false
+        else
+            return err;
+    return read > 0;
 }
 
 pub fn memoryMaxSet(self: @This(), gpa: std.mem.Allocator, io: std.Io, val: ?u64) !void {
@@ -406,7 +435,7 @@ pub fn cpuStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !CpuStat {
         var it = std.mem.tokenizeScalar(u8, line, ' ');
         const key = it.next() orelse continue;
         const val_str = it.next() orelse continue;
-        const val = std.fmt.parseInt(u64, val_str, 10) catch continue;
+        const val = try std.fmt.parseInt(u64, val_str, 10);
         if (std.mem.eql(u8, key, "usage_usec"))
             stat.usage_usec = val
         else if (std.mem.eql(u8, key, "user_usec"))
@@ -481,7 +510,7 @@ pub fn memoryEventsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Memor
         var it = std.mem.tokenizeScalar(u8, line, ' ');
         const key = it.next() orelse continue;
         const val_str = it.next() orelse continue;
-        const val = std.fmt.parseInt(u64, val_str, 10) catch continue;
+        const val = try std.fmt.parseInt(u64, val_str, 10);
         if (std.mem.eql(u8, key, "low"))
             ev.low = val
         else if (std.mem.eql(u8, key, "high"))
@@ -507,7 +536,7 @@ pub fn ioStatGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !IoStat {
         while (it.next()) |kv| {
             const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
             const k = kv[0..eq];
-            const v = std.fmt.parseInt(u64, kv[eq + 1 ..], 10) catch continue;
+            const v = try std.fmt.parseInt(u64, kv[eq + 1 ..], 10);
             if (std.mem.eql(u8, k, "rbytes"))
                 stat.read_bytes += v
             else if (std.mem.eql(u8, k, "wbytes"))
@@ -525,13 +554,41 @@ pub fn limitsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Limits {
     var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
     dir.close(io);
     return .{
-        .cpu_max = self.cpuMaxGet(gpa, io) catch .{},
-        .cpu_weight = self.cpuWeightGet(gpa, io) catch null,
-        .memory_max = self.memoryMaxGet(gpa, io) catch null,
-        .memory_high = self.memoryHighGet(gpa, io) catch null,
-        .swap_max = self.memorySwapMaxGet(gpa, io) catch null,
-        .pids_max = self.pidsMaxGet(gpa, io) catch null,
-        .io_weight = self.ioWeightGet(gpa, io) catch null,
+        .cpu_max = self.cpuMaxGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                .{}
+            else
+                return err,
+        .cpu_weight = self.cpuWeightGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
+        .memory_max = self.memoryMaxGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
+        .memory_high = self.memoryHighGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
+        .swap_max = self.memorySwapMaxGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
+        .pids_max = self.pidsMaxGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
+        .io_weight = self.ioWeightGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                null
+            else
+                return err,
     };
 }
 
@@ -539,13 +596,45 @@ pub fn metricsGet(self: @This(), gpa: std.mem.Allocator, io: std.Io) !Metrics {
     var dir = try std.Io.Dir.cwd().openDir(io, self.path, .{});
     dir.close(io);
     return .{
-        .pids = self.pidsCurrentGet(gpa, io) catch 0,
-        .memory_bytes = self.memoryCurrentGet(gpa, io) catch 0,
-        .memory_peak_bytes = self.memoryPeakGet(gpa, io) catch 0,
-        .swap_bytes = self.memorySwapCurrentGet(gpa, io) catch 0,
-        .cpu = self.cpuStatGet(gpa, io) catch .{},
-        .io = self.ioStatGet(gpa, io) catch .{},
-        .memory_events = self.memoryEventsGet(gpa, io) catch .{},
-        .events = self.eventsGet(gpa, io) catch .{},
+        .pids = self.pidsCurrentGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                0
+            else
+                return err,
+        .memory_bytes = self.memoryCurrentGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                0
+            else
+                return err,
+        .memory_peak_bytes = self.memoryPeakGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                0
+            else
+                return err,
+        .swap_bytes = self.memorySwapCurrentGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                0
+            else
+                return err,
+        .cpu = self.cpuStatGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                .{}
+            else
+                return err,
+        .io = self.ioStatGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                .{}
+            else
+                return err,
+        .memory_events = self.memoryEventsGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                .{}
+            else
+                return err,
+        .events = self.eventsGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                .{}
+            else
+                return err,
     };
 }

@@ -717,6 +717,8 @@ fn fromZoirLeaky(
         const res = T.zotoTo(ara, repr);
         return if (comptime @typeInfo(@TypeOf(res)) == .error_union)
             res catch |err| {
+                if (err == error.OutOfMemory)
+                    return error.OutOfMemory;
                 ctx.logErr(node_idx, "invalid {s}: {any}", .{ @typeName(T), err });
                 return error.InvalidType;
             }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const errs = @import("errs");
 
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
@@ -312,14 +313,15 @@ pub fn monitor(
                 .{ .nanoseconds = ps.time_ns + 1 }
             else
                 initial_from;
-            maybe_conn = connectStats(io, clients, remote, resume_ts) catch null;
+            maybe_conn = try errs.swallow(connectStats(io, clients, remote, resume_ts));
             continue;
         };
 
-        const raw_packet = conn.recvBuf(stream_buf) catch {
+        const raw_packet = conn.recvBuf(stream_buf) catch |err| {
             conn.deinit();
             maybe_conn = null;
             clients.disconnect(io, remote.address);
+            try errs.nonFatal(err);
             continue;
         };
 

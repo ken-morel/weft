@@ -238,7 +238,10 @@ pub fn handleCmd(gpa: std.mem.Allocator, io: std.Io, cmd: anytype) !void {
                         return err;
                 defer stores.deinit(io);
                 while (try stores.next(io)) |ws| {
-                    var secrets = store.iterSecrets(gpa, io, ws) catch continue;
+                    var secrets = store.iterSecrets(gpa, io, ws) catch |err| switch (err) {
+                        error.FileNotFound, error.NotDir => continue,
+                        else => return err,
+                    };
                     defer secrets.deinit(io);
                     while (try secrets.next(io)) |secret|
                         try writer.interface.print("{s}/{s}\n", .{ ws, secret });

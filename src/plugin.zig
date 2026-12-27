@@ -186,19 +186,21 @@ pub fn Plugin(comptime T: type) type {
                         null,
                         alloc,
                         proto.Rm(proto.plugin.call.Res),
-                        .unwrap(reply, "Internal error handling plugin call"),
+                        try .unwrap(reply, "Internal error handling plugin call"),
                         .{},
                     );
                     try zocket.send(self.io, data);
                 },
                 .reload => {
                     const cfg = loadConfigLeaky(alloc, self.io, config_path, ConfigT) catch |err| {
+                        if (err == error.Canceled)
+                            return error.Canceled;
                         log.err("{s}: failed to reload config from {s}: {any}", .{ @typeName(T), config_path, err });
                         const data = try zoto.serializeAlloc(
                             null,
                             alloc,
                             proto.Rm(proto.plugin.reload.Res),
-                            .unwrap(err, "Failed to reload plugin config"),
+                            try .unwrap(err, "Failed to reload plugin config"),
                             .{},
                         );
                         try zocket.send(self.io, data);
@@ -209,7 +211,7 @@ pub fn Plugin(comptime T: type) type {
                         null,
                         alloc,
                         proto.Rm(proto.plugin.reload.Res),
-                        .unwrap(reply, null),
+                        try .unwrap(reply, null),
                         .{},
                     );
                     try zocket.send(self.io, data);
@@ -242,6 +244,7 @@ pub fn Plugin(comptime T: type) type {
         pub fn run(self: *@This(), io: std.Io) !void {
             var group: std.Io.Group = .init;
             defer group.cancel(io);
+            defer self.warp.shutdown(io);
 
             _ = try spawn(io, acceptLoop, .{ self, io, &group }, .{ .group = &group });
 

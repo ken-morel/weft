@@ -21,7 +21,11 @@ mutex: std.Io.Mutex = .init,
 pub fn init(gpa: std.mem.Allocator, io: std.Io) !@This() {
     const file = std.Io.File.stdout();
     const buffer = try gpa.alloc(u8, 4 << 10);
-    const mode = std.Io.Terminal.Mode.detect(io, file, false, false) catch .no_color;
+    const mode = std.Io.Terminal.Mode.detect(io, file, false, false) catch |err|
+        if (err == error.Canceled)
+            return err
+        else
+            .no_color;
     return .{
         .file = file,
         .file_writer = file.writer(io, buffer),
@@ -75,12 +79,16 @@ fn escape(self: *@This(), comptime fmt: []const u8, args: anytype) void {
         return;
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.escapeUnlocked(fmt, args);
 }
 
 pub fn setColor(self: *@This(), color: Color) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.colorUnlocked(color);
 }
 
@@ -109,6 +117,8 @@ pub fn clearAbove(self: *@This(), lines: u16) void {
         return;
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.escapeUnlocked("\x1b[{d}A", .{lines});
     self.escapeUnlocked("\x1b[J", .{});
 }
@@ -132,6 +142,8 @@ pub fn rule(self: *@This(), max_width: usize) void {
         };
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.escapeUnlocked("\x1b[2K\r", .{});
     self.colorUnlocked(.dim);
     self.writer().print("{s}", .{buf[0..pos]}) catch {};
@@ -143,6 +155,8 @@ pub fn rule(self: *@This(), max_width: usize) void {
 pub fn print(self: *@This(), comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.writer().print(fmt, args) catch {};
     self.flushUnlocked() catch {};
 }
@@ -154,6 +168,8 @@ pub fn println(self: *@This(), comptime fmt: []const u8, args: anytype) void {
 pub fn styled(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.colorUnlocked(color);
     self.writer().print(fmt, args) catch {};
     self.colorUnlocked(.reset);
@@ -163,6 +179,8 @@ pub fn styled(self: *@This(), color: Color, comptime fmt: []const u8, args: anyt
 pub fn styledLn(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.colorUnlocked(color);
     self.writer().print(fmt, args) catch {};
     self.colorUnlocked(.reset);
@@ -171,6 +189,8 @@ pub fn styledLn(self: *@This(), color: Color, comptime fmt: []const u8, args: an
 }
 
 pub fn getSize(self: *@This()) Size {
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     return if (!(self.file.isTty(self.io) catch false))
         default_size
     else if (builtin.os.tag == .windows)
@@ -230,6 +250,8 @@ fn tagged(
 ) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    const prev = self.io.swapCancelProtection(.blocked);
+    defer _ = self.io.swapCancelProtection(prev);
     self.escapeUnlocked("\x1b[2K\r", .{});
     if (timestamp)
         self.timestampUnlocked();

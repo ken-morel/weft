@@ -118,7 +118,7 @@ pub fn parse(data: []const u8) ?@This() {
         else if (val("FileHash:", line)) |v|
             result.file_hash = v
         else if (val("FileSize:", line)) |v|
-            result.file_size = std.fmt.parseInt(u64, v, 10) catch 0
+            result.file_size = std.fmt.parseInt(u64, v, 10) catch return null
         else if (val("NarHash:", line)) |v|
             result.nar_hash = v
         else if (val("NarSize:", line)) |v|

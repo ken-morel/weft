@@ -1,4 +1,5 @@
 const std = @import("std");
+const errs = @import("errs");
 
 const World = @import("World.zig");
 const paths = @import("../domain/paths.zig");
@@ -112,13 +113,13 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io, daemon_in: Stat
     const time = std.Io.Clock.now(.real, io);
     const cpu = try self.fetchCpu(gpa, io);
     errdefer gpa.free(cpu.model);
-    const mem = fetchRamSwap(io);
-    const disk = fetchDisk(io);
-    const net = fetchNet(io);
-    const sched = fetchLoad(io);
-    const active_tasks = fetchActiveTasks(gpa, io) catch &.{};
+    const mem = try fetchRamSwap(io);
+    const disk = try fetchDisk(io);
+    const net = try fetchNet(io);
+    const sched = try fetchLoad(io);
+    const active_tasks = try fetchActiveTasks(gpa, io);
     var daemon = daemon_in;
-    daemon.rss_bytes = fetchSelfRss(io);
+    daemon.rss_bytes = try fetchSelfRss(io);
     daemon.version = try gpa.dupe(u8, daemon_in.version);
 
     return .{
@@ -135,11 +136,19 @@ pub fn fetch(self: *@This(), gpa: std.mem.Allocator, io: std.Io, daemon_in: Stat
     };
 }
 
-fn fetchSelfRss(io: std.Io) u64 {
+fn fetchSelfRss(io: std.Io) std.Io.Cancelable!u64 {
     var buf: [128]u8 = undefined;
-    const file = std.Io.Dir.openFileAbsolute(io, "/proc/self/statm", .{}) catch return 0;
+    const file = std.Io.Dir.openFileAbsolute(io, "/proc/self/statm", .{}) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled
+        else
+            return 0;
     defer file.close(io);
-    const n = file.readPositionalAll(io, &buf, 0) catch return 0;
+    const n = file.readPositionalAll(io, &buf, 0) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled
+        else
+            return 0;
     var it = std.mem.tokenizeScalar(u8, buf[0..n], ' ');
     _ = it.next() orelse return 0;
     const rss_pages_str = it.next() orelse return 0;
@@ -149,7 +158,7 @@ fn fetchSelfRss(io: std.Io) u64 {
 
 fn fetchCpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
     var stat_buf: [4096]u8 = undefined;
-    const stat_content = readFile(io, "/proc/stat", &stat_buf) orelse "";
+    const stat_content = (try readFile(io, "/proc/stat", &stat_buf)) orelse "";
 
     var cur: CpuTicks = .{};
     var core_count: u16 = 0;
@@ -187,14 +196,14 @@ fn fetchCpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
 
     var freq: u32 = 0;
     var freq_buf: [64]u8 = undefined;
-    if (readFile(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
+    if (try readFile(io, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", &freq_buf)) |content| {
         const khz = std.fmt.parseInt(u32, std.mem.trim(u8, content, " \t\r\n"), 10) catch 0;
         freq = khz / 1000;
     }
 
     if (self.cpu_model == null or freq == 0) {
         var cpuinfo_buf: [8192]u8 = undefined;
-        if (readFile(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
+        if (try readFile(io, "/proc/cpuinfo", &cpuinfo_buf)) |cpuinfo| {
             var clines = std.mem.splitScalar(u8, cpuinfo, '\n');
             while (clines.next()) |cline| {
                 const trimmed = std.mem.trim(u8, cline, " \t\r");
@@ -222,9 +231,9 @@ fn fetchCpu(self: *@This(), gpa: std.mem.Allocator, io: std.Io) !Stats.Cpu {
     };
 }
 
-fn fetchRamSwap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
+fn fetchRamSwap(io: std.Io) !struct { ram: Stats.Ram, swap: Stats.Swap } {
     var buf: [4096]u8 = undefined;
-    const content = readFile(io, "/proc/meminfo", &buf) orelse "";
+    const content = (try readFile(io, "/proc/meminfo", &buf)) orelse "";
 
     var mem_total: u64 = 0;
     var mem_avail: u64 = 0;
@@ -264,7 +273,7 @@ fn fetchRamSwap(io: std.Io) struct { ram: Stats.Ram, swap: Stats.Swap } {
     };
 }
 
-fn fetchDisk(io: std.Io) Stats.Disk {
+fn fetchDisk(io: std.Io) !Stats.Disk {
     const Statfs = extern struct {
         f_type: isize,
         f_bsize: isize,
@@ -295,7 +304,7 @@ fn fetchDisk(io: std.Io) Stats.Disk {
     var read_bytes: u64 = 0;
     var write_bytes: u64 = 0;
     var ds_buf: [16384]u8 = undefined;
-    if (readFile(io, "/proc/diskstats", &ds_buf)) |content| {
+    if (try readFile(io, "/proc/diskstats", &ds_buf)) |content| {
         var dlines = std.mem.splitScalar(u8, content, '\n');
         while (dlines.next()) |line| {
             var it = std.mem.tokenizeAny(u8, line, " \t\r");
@@ -323,9 +332,9 @@ fn fetchDisk(io: std.Io) Stats.Disk {
     };
 }
 
-fn fetchNet(io: std.Io) Stats.Net {
+fn fetchNet(io: std.Io) !Stats.Net {
     var buf: [8192]u8 = undefined;
-    const content = readFile(io, "/proc/net/dev", &buf) orelse return .{ .rx_bytes = 0, .tx_bytes = 0, .tcp_conns = 0 };
+    const content = (try readFile(io, "/proc/net/dev", &buf)) orelse return .{ .rx_bytes = 0, .tx_bytes = 0, .tcp_conns = 0 };
 
     var total_rx: u64 = 0;
     var total_tx: u64 = 0;
@@ -357,7 +366,7 @@ fn fetchNet(io: std.Io) Stats.Net {
 
     var tcp: u32 = 0;
     var sock_buf: [512]u8 = undefined;
-    if (readFile(io, "/proc/net/sockstat", &sock_buf)) |sock_content| {
+    if (try readFile(io, "/proc/net/sockstat", &sock_buf)) |sock_content| {
         var slines = std.mem.splitScalar(u8, sock_content, '\n');
         sline: while (slines.next()) |sline| {
             const trimmed = std.mem.trim(u8, sline, " \t\r");
@@ -379,9 +388,9 @@ fn fetchNet(io: std.Io) Stats.Net {
     };
 }
 
-fn fetchLoad(io: std.Io) struct { load: [3]f32, threads: [2]u32 } {
+fn fetchLoad(io: std.Io) !struct { load: [3]f32, threads: [2]u32 } {
     var buf: [128]u8 = undefined;
-    const content = readFile(io, "/proc/loadavg", &buf) orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
+    const content = (try readFile(io, "/proc/loadavg", &buf)) orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
     var it = std.mem.tokenizeScalar(u8, content, ' ');
     const l1 = it.next() orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
     const l2 = it.next() orelse return .{ .load = .{ 0, 0, 0 }, .threads = .{ 0, 0 } };
@@ -413,10 +422,10 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
         list.deinit(gpa);
     }
 
-    var tasks = Task.iterate(io) catch return &.{};
+    var tasks = (try errs.ignore(Task.iterate(io), error{FileNotFound})) orelse return &.{};
     defer tasks.deinit(io);
 
-    while (tasks.next(io) catch null) |task| {
+    while (try tasks.next(io)) |task| {
         const tid = task.id;
 
         const duplicate = existing: for (list.items) |existing| {
@@ -428,38 +437,34 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
         if (duplicate)
             continue;
 
-        if (!(task.isActive(gpa, io) catch false))
+        if (!(try task.isActive(gpa, io)))
             continue;
-        const status = task.readStatus(gpa, io) catch continue;
+        const status = (try errs.ignore(task.readStatus(gpa, io), error{FileNotFound})) orelse continue;
         switch (status) {
             .preparing, .running, .serving, .harvesting, .frozen => {},
             .done, .skipped, .failed, .killed, .not_found => continue,
         }
 
-        const world: ?World.Id = task.readWorld(gpa, io) catch null;
-        const usage: ?Task.Usage = task.usage(gpa, io) catch null;
+        const world: ?World.Id = try errs.ignore(task.readWorld(gpa, io), error{FileNotFound});
+        const usage: ?Task.Usage = try task.usage(gpa, io);
 
         var spec_arena: std.heap.ArenaAllocator = .init(gpa);
         defer spec_arena.deinit();
         const spec_alloc = spec_arena.allocator();
 
-        const started: ?std.Io.Timestamp = if (spec_alloc.print(paths.task_spec, tid.wpd()) catch null) |spec_path|
-            if (std.Io.Dir.cwd().statFile(io, spec_path, .{}) catch null) |st|
-                st.mtime
-            else
-                null
+        const spec_path = try spec_alloc.print(paths.task_spec, tid.wpd());
+        const started: ?std.Io.Timestamp = if (try errs.ignore(std.Io.Dir.cwd().statFile(io, spec_path, .{}), error{FileNotFound})) |st|
+            st.mtime
         else
             null;
 
-        const status_time: ?std.Io.Timestamp = if (spec_alloc.print(paths.task_status, tid.wpd()) catch null) |status_path|
-            if (std.Io.Dir.cwd().statFile(io, status_path, .{}) catch null) |st|
-                st.mtime
-            else
-                null
+        const status_path = try spec_alloc.print(paths.task_status, tid.wpd());
+        const status_time: ?std.Io.Timestamp = if (try errs.ignore(std.Io.Dir.cwd().statFile(io, status_path, .{}), error{FileNotFound})) |st|
+            st.mtime
         else
             null;
 
-        const maybe_spec = task.readSpec(gpa, spec_alloc, io) catch null;
+        const maybe_spec = try errs.ignore(task.readSpec(gpa, spec_alloc, io), error{FileNotFound});
         const timeout: ?u32 = if (maybe_spec) |s| s.timeout else null;
         const mode = try gpa.dupe(u8, if (maybe_spec) |s| s.mode else "");
         errdefer gpa.free(mode);
@@ -494,9 +499,9 @@ fn parseNextU64(it: anytype) u64 {
     return std.fmt.parseInt(u64, s, 10) catch 0;
 }
 
-fn readFile(io: std.Io, path: []const u8, buf: []u8) ?[]const u8 {
-    const file = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only }) catch return null;
+fn readFile(io: std.Io, path: []const u8, buf: []u8) !?[]const u8 {
+    const file = (try errs.swallow(std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only }))) orelse return null;
     defer file.close(io);
-    const n = file.readPositionalAll(io, buf, 0) catch return null;
+    const n = (try errs.swallow(file.readPositionalAll(io, buf, 0))) orelse return null;
     return buf[0..n];
 }

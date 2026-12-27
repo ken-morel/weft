@@ -72,7 +72,9 @@ pub const Zocket = struct {
                 if (self.port.recv_consumed >= @max(1, self.warp.queue_size / 2)) {
                     const credits = self.port.recv_consumed;
                     self.port.recv_consumed = 0;
-                    self.warp.writeFrame(io, self.port, .credit, credits, &.{}) catch {};
+                    self.warp.writeFrame(io, self.port, .credit, credits, &.{}) catch |err|
+                        if (err == error.Canceled)
+                            return error.Canceled;
                 }
             }
         }
@@ -252,7 +254,9 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
                         .generation = header.generation,
                         .initiator = false,
                         .kind = .close,
-                    }, &.{}) catch {};
+                    }, &.{}) catch |err|
+                        if (err == error.Canceled)
+                            return error.Canceled;
                 }
             },
             .close => {
@@ -315,14 +319,16 @@ pub fn accept(self: *@This(), io: std.Io) !Zocket {
 pub fn run(self: *@This(), io: std.Io, queue: ?*std.Io.Queue(Zocket)) !void {
     while (true) {
         var zocket = self.accept(io) catch |err| switch (err) {
-            error.EndOfStream, error.Canceled, error.ReadFailed => return,
+            error.EndOfStream, error.ReadFailed => return,
             else => return err,
         };
         errdefer zocket.close(io) catch {};
         if (queue) |q|
             try q.putOne(io, zocket)
         else
-            zocket.close(io) catch {};
+            zocket.close(io) catch |err|
+                if (err == error.Canceled)
+                    return error.Canceled;
     }
 }
 

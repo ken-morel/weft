@@ -40,7 +40,9 @@ pub const AtomicDir = struct {
         self.committed = true;
 
         if (has_backup)
-            self.parent_dir.deleteTree(io, bak_path) catch {};
+            self.parent_dir.deleteTree(io, bak_path) catch |err|
+                if (err == error.Canceled)
+                    return error.Canceled;
     }
 
     pub fn link(self: *@This(), io: std.Io) !void {

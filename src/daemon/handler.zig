@@ -27,6 +27,8 @@ inline fn reply(
             v.err.log(log, name ++ " failed");
         break :ok v;
     } else |err| err: {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.err(name ++ " failed: {any}", .{err});
         if (@errorReturnTrace()) |trace|
             std.debug.dumpErrorReturnTrace(trace)
@@ -100,6 +102,7 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
 
     var zocket_group: std.Io.Group = .init;
     defer zocket_group.cancel(daemon.io);
+    defer warp.shutdown(daemon.io);
 
     while (true) {
         var zocket = zocket: {

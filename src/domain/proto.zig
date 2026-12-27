@@ -47,15 +47,22 @@ pub const ErrorMessage = struct {
 };
 pub fn Rm(comptime T: type) type {
     return union(enum) {
-        pub inline fn unwrap(val: anyerror!@This(), msg: ?[]const u8) @This() {
-            return val catch |err| .{ .err = .take(@errorName(err), msg) };
+        pub inline fn unwrap(val: anyerror!@This(), msg: ?[]const u8) std.Io.Cancelable!@This() {
+            return val catch |err|
+                if (err == error.Canceled)
+                    error.Canceled
+                else
+                    .{ .err = .take(@errorName(err), msg) };
         }
 
-        pub inline fn rewrap(val: anyerror!T, msg: ?[]const u8) @This() {
+        pub inline fn rewrap(val: anyerror!T, msg: ?[]const u8) std.Io.Cancelable!@This() {
             return if (val) |v|
                 .{ .ok = v }
             else |err|
-                .{ .err = .take(@errorName(err), msg) };
+                if (err == error.Canceled)
+                    error.Canceled
+                else
+                    .{ .err = .take(@errorName(err), msg) };
         }
         ok: T,
         err: ErrorMessage,

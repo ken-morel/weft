@@ -1,4 +1,5 @@
 const std = @import("std");
+const errs = @import("errs");
 
 const Deployment = @import("../../client/Deployment.zig");
 const domain = @import("../../domain/domain.zig");
@@ -108,29 +109,23 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             };
         } else null;
 
-        const status_time: ?std.Io.Timestamp = if (can_monitor)
-            if (balloc.print(paths.task_status, id.wpd()) catch null) |status_path|
-                if (cwd.statFile(io, status_path, .{}) catch null) |st|
-                    st.mtime
-                else
-                    null
-            else
-                null
-        else
-            null;
-        const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
-        const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
-        const info: ?proto.task.poll.Info = if (req.include_info) info: {
-            const world = task.readWorld(gpa, io) catch null;
-            const spec_path = balloc.print(paths.task_spec, id.wpd()) catch null;
-            const started: ?std.Io.Timestamp = if (spec_path) |sp|
-                if (cwd.statFile(io, sp, .{}) catch null) |st|
-                    st.mtime
-                else
-                    null
+        const status_time: ?std.Io.Timestamp = if (can_monitor) status_time: {
+            const status_path = try balloc.print(paths.task_status, id.wpd());
+            break :status_time if (try errs.ignore(cwd.statFile(io, status_path, .{}), error{FileNotFound})) |st|
+                st.mtime
             else
                 null;
-            const maybe_spec = task.readSpec(gpa, balloc, io) catch null;
+        } else null;
+        const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
+        const limits: ?Task.Limits = if (req.include_limits) try task.limits(gpa, io) else null;
+        const info: ?proto.task.poll.Info = if (req.include_info) info: {
+            const world = try errs.ignore(task.readWorld(gpa, io), error{FileNotFound});
+            const spec_path = try balloc.print(paths.task_spec, id.wpd());
+            const started: ?std.Io.Timestamp = if (try errs.ignore(cwd.statFile(io, spec_path, .{}), error{FileNotFound})) |st|
+                st.mtime
+            else
+                null;
+            const maybe_spec = try errs.ignore(task.readSpec(gpa, balloc, io), error{FileNotFound});
             break :info .{
                 .world = world,
                 .daemon_version = domain.version_short,
@@ -193,18 +188,18 @@ fn collectActiveDeployments(
     io: std.Io,
     cwd: std.Io.Dir,
     workspace: []const u8,
-) []const Deployment.Id {
+) ![]const Deployment.Id {
     _ = cwd;
-    var tasks = Task.iterate(io) catch return &.{};
+    var tasks = (try errs.ignore(Task.iterate(io), error{FileNotFound})) orelse return &.{};
     defer tasks.deinit(io);
 
     var active_deps: std.ArrayList(Deployment.Id) = .empty;
-    while (tasks.next(io) catch null) |t| {
+    while (try tasks.next(io)) |t| {
         if (!std.mem.eql(u8, t.id.workspace, workspace))
             continue;
-        if (!(t.isActive(gpa, io) catch false))
+        if (!(try t.isActive(gpa, io)))
             continue;
-        active_deps.append(alloc, t.id.deployment) catch continue;
+        try active_deps.append(alloc, t.id.deployment);
     }
     return active_deps.items;
 }
@@ -256,8 +251,11 @@ fn pruneArtifact(
 
             const name = old_id.toString();
             log.debug("pruning old artifact dir {s}{s}", .{ parent_path, &name });
-            parent_dir.deleteTree(io, &name) catch |err|
+            parent_dir.deleteTree(io, &name) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 log.warn("failed to prune artifact dir {s}{s}: {any}", .{ parent_path, &name, err });
+            };
         };
 }
 
@@ -315,14 +313,17 @@ fn applyRetention(gpa: std.mem.Allocator, io: std.Io, spec: Task.Spec, retention
 
                 const name = old_id.toString();
                 log.debug("pruning old task dir {s}{s}", .{ task_dir_path, &name });
-                parent_dir.deleteTree(io, &name) catch |err|
+                parent_dir.deleteTree(io, &name) catch |err| {
+                    if (err == error.Canceled)
+                        return error.Canceled;
                     log.warn("failed to prune task dir {s}{s}: {any}", .{ task_dir_path, &name, err });
+                };
                 old_task.deleteActiveLink(gpa, io);
             };
     }
 
     const keep_artifacts: usize = retention.artifacts -| 1;
-    const active_deps = collectActiveDeployments(gpa, alloc, io, cwd, spec.id.workspace);
+    const active_deps = try collectActiveDeployments(gpa, alloc, io, cwd, spec.id.workspace);
 
     for (spec.outputs) |output|
         try pruneArtifact(gpa, alloc, io, cwd, spec.id.workspace, output, spec.id.deployment, keep_artifacts, active_deps);
@@ -398,8 +399,11 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
         var scope: Scope = .empty;
         for (plan.calls) |call| {
             const in_ns = try scope.applyLinksLeaky(alloc, call.literal, .{ .vars = call.vars });
-            const resp = daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns) catch |err|
+            const resp = daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 return .{ .err = .take(@errorName(err), try resp_ara.print("plugin call '{s}' failed", .{call.call})) };
+            };
             switch (resp) {
                 .ok => |res| try scope.put(alloc, call.bind, res.namespace),
                 .err => |err| return .{ .err = try err.dupe(resp_ara) },
@@ -429,7 +433,7 @@ pub fn spawn(daemon: *Daemon, resp_ara: std.mem.Allocator, client_key: Crypt.Key
 
         const task_dir = try gpa.print(paths.task, task.id.wpd());
         defer gpa.free(task_dir);
-        std.Io.Dir.cwd().deleteTree(daemon.io, task_dir) catch {};
+        _ = try errs.ignore(std.Io.Dir.cwd().deleteTree(daemon.io, task_dir), error{FileNotFound});
         try std.Io.Dir.cwd().createDirPath(daemon.io, task_dir);
         log.debug("created task dir {s}", .{task_dir});
 

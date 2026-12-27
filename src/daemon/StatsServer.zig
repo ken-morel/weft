@@ -99,7 +99,13 @@ pub fn iterator(self: *const @This()) StatsIterator {
 
 fn appendSerialized(self: *@This(), send_buffer: []u8, pending: *std.ArrayList([]u8), stat: Monitor.Stats) !void {
     var hw: std.Io.Writer = .fixed(send_buffer);
-    zoto.serialize(null, &hw, Monitor.Stats, stat, .{ .header = true }) catch return;
+    zoto.serialize(null, &hw, Monitor.Stats, stat, .{ .header = true }) catch |err| {
+        if (err == error.WriteFailed) {
+            log.warn("stats sample exceeded max packet size, dropping", .{});
+            return;
+        }
+        return err;
+    };
     const pkt = try self.gpa.dupe(u8, hw.buffered());
     errdefer self.gpa.free(pkt);
     return try pending.append(self.gpa, pkt);
@@ -122,7 +128,7 @@ pub fn serveListener(
 
     while (true) {
         const authorized = authorized: {
-            const client = (clients.lock(self.io, .{ .key = key }, true) catch break :authorized false) orelse
+            const client = (try clients.lock(self.io, .{ .key = key }, true)) orelse
                 break :authorized false;
             defer clients.release(self.io);
             break :authorized client.daemon.has(.monitor);
@@ -173,7 +179,10 @@ pub fn serveListener(
                 self.stats_idx = (self.stats_idx + 1) % self.stats_history.len;
                 try self.appendSerialized(send_buffer, &pending, stats);
                 last_ns = stats.time.nanoseconds;
-            } else |err| log.err("initial fetch error: {any}", .{err});
+            } else |err| if (err == error.Canceled)
+                return error.Canceled
+            else
+                log.err("initial fetch error: {any}", .{err});
         }
 
         if (first_pass) {
@@ -220,6 +229,8 @@ fn runInner(self: *@This()) !void {
         const fetched = self.monitor.fetch(self.gpa, self.io, self.daemonStats());
         self.monitor_lock.unlock(self.io);
         const stats = fetched catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("fetch error: {any}", .{err});
             if (self.stop_ev) |ev| {
                 if (try ev.wait(2000))

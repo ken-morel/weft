@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build = @import("build");
+pub const errs = @import("errs");
 
 pub const version_short = std.fmt.comptimePrint(
     "v{s}.{s}+{s}",

@@ -35,7 +35,11 @@ fn ensurePackages(
     const cwd: std.Io.Dir = .cwd();
     const missing = pkg: for (pkgs) |pkg| {
         const store_path = try alloc.print("/var/lib/weft/nix/store/{s}", .{pkg});
-        cwd.access(io, store_path, .{}) catch break :pkg true;
+        cwd.access(io, store_path, .{}) catch |err|
+            if (err == error.FileNotFound)
+                break :pkg true
+            else
+                return err;
     } else false;
 
     if (!missing)
@@ -143,7 +147,9 @@ fn ensurePackages(
     };
 
     try conn.sendObject(buffer, proto.task.poll.Req, null);
-    _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
+    _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled;
 
     try view.update(io);
     try term.flush();

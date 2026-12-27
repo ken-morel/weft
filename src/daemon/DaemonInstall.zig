@@ -111,18 +111,27 @@ pub const InitSystem = enum {
         const cwd = std.Io.Dir.cwd();
         if (cwd.access(io, "/run/systemd/system", .{})) |_|
             return .systemd
-        else |e| if (e != error.FileNotFound)
-            return .systemd;
+        else |e| switch (e) {
+            error.FileNotFound => {},
+            error.AccessDenied => return .systemd,
+            else => return e,
+        }
 
         if (cwd.access(io, "/run/runit/runsvdir", .{})) |_|
             return .runit
-        else |e| if (e != error.FileNotFound)
-            return .runit;
+        else |e| switch (e) {
+            error.FileNotFound => {},
+            error.AccessDenied => return .runit,
+            else => return e,
+        }
 
         if (cwd.access(io, "/run/openrc", .{})) |_|
             return .openrc
-        else |e| if (e != error.FileNotFound)
-            return .openrc;
+        else |e| switch (e) {
+            error.FileNotFound => {},
+            error.AccessDenied => return .openrc,
+            else => return e,
+        }
 
         return .none;
     }
@@ -233,7 +242,13 @@ pub const InitSystem = enum {
                 , .sub_path = "/etc/sv/weft/run", .flags = .{
                     .permissions = .executable_file,
                 } });
-                const already_supervised = if (cwd.access(io, "/etc/sv/weft/supervise/ok", .{})) |_| true else |_| false;
+                const already_supervised = if (cwd.access(io, "/etc/sv/weft/supervise/ok", .{})) |_|
+                    true
+                else |err|
+                    if (err == error.FileNotFound)
+                        false
+                    else
+                        return err;
                 cwd.symLink(
                     io,
                     "/etc/sv/weft",
@@ -307,13 +322,22 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
     };
 
     const should_stop = if (pid1 == .systemd)
-        if (cwd.access(io, "/etc/systemd/system/weft.service", .{})) |_| true else |_| false
+        if (cwd.access(io, "/etc/systemd/system/weft.service", .{})) |_|
+            true
+        else |err|
+            if (err == error.FileNotFound)
+                false
+            else
+                return err
     else
         true;
 
     if (should_stop)
-        pid1.stop(io, "weft") catch |err|
+        pid1.stop(io, "weft") catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.info("Could not stop existing service: {any}", .{err});
+        };
 
     install_exe: {
         const exe_path = try std.process.executablePathAlloc(io, alloc);
@@ -331,7 +355,8 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
 
         if (readConfig(alloc, io)) |c| {
             config.port = c.port;
-        } else |_| {}
+        } else |err| if (err != error.FileNotFound)
+            return err;
 
         try cwd.createDirPath(io, paths.weft_config);
 
@@ -403,21 +428,41 @@ pub fn setupBin(gpa: std.mem.Allocator, io: std.Io) !void {
 
     var tools = std.mem.splitScalar(u8, allowed_tools, ',');
     while (tools.next()) |tool| {
-        if (bin_dir.access(io, tool, .{ .follow_symlinks = false })) |_| {
-            continue;
-        } else |_| {}
+        if (bin_dir.access(io, tool, .{ .follow_symlinks = false })) |_|
+            continue
+        else |err| if (err != error.FileNotFound)
+            return err;
 
-        const target = if (cwd.access(io, try alloc.print("/bin/{s}", .{tool}), .{})) |_|
-            try alloc.print("/bin/{s}", .{tool})
-        else |_| if (cwd.access(io, try alloc.print("/usr/bin/{s}", .{tool}), .{})) |_|
-            try alloc.print("/usr/bin/{s}", .{tool})
-        else |_| if (cwd.access(io, try alloc.print("/usr/local/bin/{s}", .{tool}), .{})) |_|
-            try alloc.print("/usr/local/bin/{s}", .{tool})
-        else |_|
-            continue;
+        const target = target: {
+            const p1 = try alloc.print("/bin/{s}", .{tool});
+            if (cwd.access(io, p1, .{})) |_|
+                break :target p1
+            else |err| if (err != error.FileNotFound)
+                return err;
 
-        cwd.hardLink(target, bin_dir, tool, io, .{ .follow_symlinks = true }) catch {
-            cwd.copyFile(target, bin_dir, tool, io, .{}) catch continue;
+            const p2 = try alloc.print("/usr/bin/{s}", .{tool});
+            if (cwd.access(io, p2, .{})) |_|
+                break :target p2
+            else |err| if (err != error.FileNotFound)
+                return err;
+
+            const p3 = try alloc.print("/usr/local/bin/{s}", .{tool});
+            if (cwd.access(io, p3, .{})) |_|
+                break :target p3
+            else |err| if (err != error.FileNotFound)
+                return err;
+
+            continue;
+        };
+
+        cwd.hardLink(target, bin_dir, tool, io, .{ .follow_symlinks = true }) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
+            cwd.copyFile(target, bin_dir, tool, io, .{}) catch |cerr| {
+                if (cerr == error.Canceled)
+                    return error.Canceled;
+                continue;
+            };
             try bin_dir.setFilePermissions(io, tool, .executable_file, .{});
         };
     }

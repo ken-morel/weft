@@ -101,28 +101,34 @@ pub fn kill(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
     }
 }
 
-pub fn freeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+pub fn freeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) std.Io.Cancelable!void {
     if (self.cgroup) |*cg|
         cg.frozenSet(
             gpa,
             io,
             true,
-        ) catch |err|
-            log.warn("failed to freeze cgroup: {s}", .{@errorName(err)})
+        ) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
+            log.warn("failed to freeze cgroup: {s}", .{@errorName(err)});
+        }
     else {
         _ = std.os.linux.kill(-self.child_pid, .STOP);
         _ = std.os.linux.kill(self.child_pid, .STOP);
     }
 }
 
-pub fn unfreeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+pub fn unfreeze(self: *@This(), gpa: std.mem.Allocator, io: std.Io) std.Io.Cancelable!void {
     if (self.cgroup) |*cg|
         cg.frozenSet(
             gpa,
             io,
             false,
-        ) catch |err|
-            log.warn("failed to unfreeze cgroup: {s}", .{@errorName(err)})
+        ) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
+            log.warn("failed to unfreeze cgroup: {s}", .{@errorName(err)});
+        }
     else {
         _ = std.os.linux.kill(-self.child_pid, .CONT);
         _ = std.os.linux.kill(self.child_pid, .CONT);

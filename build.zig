@@ -157,6 +157,14 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const errs = b.addModule("errs", .{
+        .root_source_file = b.path("util/errs.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
     const race = b.addModule("race", .{
         .root_source_file = b.path("util/race.zig"),
         .target = target,
@@ -175,6 +183,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "CGroup2", .module = CGroup2 },
             .{ .name = "compermit", .module = compermit },
             .{ .name = "crockford32", .module = crockford32 },
+            .{ .name = "errs", .module = errs },
             .{ .name = "EventFd", .module = EventFd },
             .{ .name = "Glob", .module = Glob },
             .{ .name = "sizes", .module = sizes },

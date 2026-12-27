@@ -467,7 +467,7 @@ fn fetchNarinfoRemote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Clie
     var attempt: usize = 0;
     while (true)
         return NarInfo.fetch(gpa, client, hash) catch |err| {
-            if (attempt + 1 >= max_http_attempts or err == error.InvalidHash or err == error.InvalidNarInfo)
+            if (err == error.Canceled or err == error.OutOfMemory or attempt + 1 >= max_http_attempts or err == error.InvalidHash or err == error.InvalidNarInfo)
                 return err;
             log.warn("narinfo fetch failed for {s} ({s}), retrying ({d}/{d})...", .{
                 hash,
@@ -498,7 +498,9 @@ pub fn readCachedNarinfo(gpa: std.mem.Allocator, io: std.Io, hash: []const u8) !
             }
             gpa.free(content);
             log.warn("cached narinfo for {s} is invalid, refetching...", .{hash});
-            narinfo_dir.deleteFile(io, path) catch {};
+            narinfo_dir.deleteFile(io, path) catch |err|
+                if (err != error.FileNotFound)
+                    return err;
         } else |err| if (err != error.FileNotFound)
             return err;
     } else |err| if (err != error.FileNotFound)
@@ -812,7 +814,7 @@ fn verifyAndUnpack(
         return error.NarSizeMismatch;
 
     var tail_buf: [1]u8 = undefined;
-    const extra = hashing.inner.readSliceShort(&tail_buf) catch 0;
+    const extra = try hashing.inner.readSliceShort(&tail_buf);
     if (extra > 0)
         return error.NarSizeMismatch;
     if (hashing.bytes_read != narinfo.nar_size)

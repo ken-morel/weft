@@ -1,6 +1,7 @@
 const crockford32 = @import("crockford32");
 const Task = @import("../domain/Task.zig");
 const std = @import("std");
+const errs = @import("errs");
 const paths = @import("../domain/paths.zig");
 
 pub const Id = crockford32.Id(u30, u10, .{ .precision = 250 * std.time.ns_per_ms });
@@ -54,7 +55,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
         var tasks = try Task.iterate(io);
         defer tasks.deinit(io);
         while (try tasks.next(io)) |task| {
-            const world_id = task.readWorld(gpa, io) catch continue;
+            const world_id = (try errs.ignore(task.readWorld(gpa, io), error{FileNotFound})) orelse continue;
             if (world.id.eql(world_id))
                 break;
         } else {
@@ -62,6 +63,7 @@ pub fn gc(gpa: std.mem.Allocator, io: std.Io) !void {
             defer gpa.free(path);
             log.info("GC collecting world {s}", .{path});
             std.Io.Dir.cwd().deleteFile(io, path) catch |err| {
+                try errs.nonFatal(err);
                 log.err("Could not drop world {s}: {any}", .{ path, err });
             };
         }
@@ -88,6 +90,7 @@ pub fn snapshot(gpa: std.mem.Allocator, io: std.Io) !@This() {
         io,
         .{ .follow_symlinks = true },
     ) catch |err| {
+        try errs.nonFatal(err);
         log.warn("Could not hard link {s} to {s}({any}). Falling back to a copy...", .{ exe_path, bin, err });
         try cwd.copyFile(
             exe_path,

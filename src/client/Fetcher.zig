@@ -239,6 +239,8 @@ fn fetchWrapper(self: *@This(), io: std.Io, key: []const u8) !void {
             try std.Io.sleep(io, .fromSeconds(1), .awake);
 
         self.fetch(io, key) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             if (attempt < 2)
                 continue;
 

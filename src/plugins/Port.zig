@@ -142,7 +142,7 @@ const State = struct {
             var offset: u32 = 0;
             while (offset < span) : (offset += 1) {
                 const candidate: u16 = @intCast(config.port_min + ((start + offset) % span));
-                if (!self.isPortReserved(candidate) and canBindPort(io, host, candidate))
+                if (!self.isPortReserved(candidate) and try canBindPort(io, host, candidate))
                     return candidate;
             }
             return error.NoFreePort;
@@ -219,12 +219,12 @@ const State = struct {
         } else null;
     }
 
-    fn reap(self: *@This(), gpa: std.mem.Allocator, io: std.Io, grace_period_s: i64) bool {
+    fn reap(self: *@This(), gpa: std.mem.Allocator, io: std.Io, grace_period_s: i64) std.Io.Cancelable!bool {
         var changed = false;
         var i: usize = 0;
         while (i < self.allocations.len) {
             const a = self.allocations[i];
-            if (isTaskDead(gpa, io, a.task, a.created_at, grace_period_s)) {
+            if (try isTaskDead(gpa, io, a.task, a.created_at, grace_period_s)) {
                 log.info("reaped allocation port {d} ({f})", .{ a.port, a.task });
                 swapRemove(Allocation, &self.allocations, i);
                 changed = true;
@@ -318,20 +318,22 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
     const ara = arena.allocator();
 
     var state: State = State.loadLeaky(ara, io) catch |err| err: {
+        if (err == error.Canceled or err == error.OutOfMemory)
+            return err;
         log.err("failed to load state from {s}: {any}, starting empty", .{ state_path, err });
         break :err .{};
     };
 
-    var dirty = state.reap(gpa, io, config.grace_period_s);
+    var dirty = try state.reap(gpa, io, config.grace_period_s);
 
     var idx: usize = 0;
     while (idx < state.proxies.len) {
         const p = &state.proxies[idx];
-        const active_dead = isTaskDead(gpa, io, p.active_task, p.created_at, config.grace_period_s);
+        const active_dead = try isTaskDead(gpa, io, p.active_task, p.created_at, config.grace_period_s);
         const newest: ?Allocation = newest: {
             var best: ?Allocation = null;
             for (state.allocations) |a| {
-                if (!sameOwner(a.task, p.active_task) or isTaskDead(gpa, io, a.task, a.created_at, config.grace_period_s))
+                if (!sameOwner(a.task, p.active_task) or try isTaskDead(gpa, io, a.task, a.created_at, config.grace_period_s))
                     continue;
                 if (best) |b| {
                     if (a.task.deployment.gt(b.task.deployment))
@@ -360,6 +362,8 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
             p.target_host,
             p.active_port,
         ) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("failed to restore proxy {s}:{d}: {any}", .{ p.host, p.listen_port, err });
             idx += 1;
             continue;
@@ -378,8 +382,11 @@ pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !@This() {
     }
 
     if (dirty)
-        state.save(gpa, io) catch |err|
+        state.save(gpa, io) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("failed to save state after init: {any}", .{err});
+        };
 
     log.info("initialized from {s}: {d} allocation(s), {d} binding(s), {d} live proxy(ies)", .{
         state_path, state.allocations.len, state.bindings.len, self.proxies.items.len,
@@ -407,8 +414,7 @@ pub fn call(
     ctx: *plugin.Context,
     req: proto.plugin.call.Req,
 ) !proto.Rm(proto.plugin.call.Res) {
-    self.config_lock.lockShared(self.io) catch |err|
-        return .{ .err = .take(@errorName(err), "failed to acquire config lock") };
+    try self.config_lock.lockShared(self.io);
     defer self.config_lock.unlockShared(self.io);
     const config = self.config;
     const is_cross_ws = if (std.mem.lastIndexOfScalar(u8, req.spec, '.')) |dot|
@@ -423,12 +429,16 @@ pub fn call(
         else
             .exclusive,
     ) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.err("failed to acquire state lock: {any}", .{err});
         return .{ .err = .take(@errorName(err), "failed to acquire port state lock") };
     };
     defer lock_file.close(self.io);
 
     var state = State.loadLeaky(ctx.ara, self.io) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.err("failed to load state: {any}", .{err});
         return .{ .err = .take(@errorName(err), "failed to load port state") };
     };
@@ -436,7 +446,7 @@ pub fn call(
     const reaped = if (is_cross_ws)
         false
     else
-        state.reap(self.gpa, self.io, config.grace_period_s);
+        try state.reap(self.gpa, self.io, config.grace_period_s);
 
     const result = switch (try self.resolveCallLeaky(ctx.ara, self.io, config, &state, req)) {
         .ok => |v| v,
@@ -444,6 +454,8 @@ pub fn call(
     };
     if (!is_cross_ws and (result.changed or reaped))
         state.save(self.gpa, self.io) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("failed to save state: {any}", .{err});
             return .{ .err = .take(@errorName(err), "failed to save port state") };
         };
@@ -474,6 +486,8 @@ fn resolveCallLeaky(
 
     if (spec.len == 0) {
         const port = state.allocPortLeaky(ara, io, req.task, host, config) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("alloc failed for {f}: {any}", .{ req.task, err });
             return .{ .err = .take(@errorName(err), try ara.print("failed to allocate port on {s}", .{host})) };
         };
@@ -491,6 +505,8 @@ fn resolveCallLeaky(
             if (!domain.isValidName(bind_name, false))
                 return .{ .err = .take("InvalidArgument", try ara.print("invalid exposed port name '{s}'", .{bind_name})) };
             const res = state.bindPortLeaky(ara, io, req.task.workspace, bind_name, true, host, config) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 log.err("bind '.{s}' failed for {f}: {any}", .{ bind_name, req.task, err });
                 return .{ .err = .take(@errorName(err), try ara.print("failed to bind exposed port '.{s}' on {s}", .{ bind_name, host })) };
             };
@@ -519,6 +535,8 @@ fn resolveCallLeaky(
         if (!domain.isValidName(raw, false))
             return .{ .err = .take("InvalidArgument", try ara.print("invalid port name '{s}'", .{raw})) };
         const res = state.bindPortLeaky(ara, io, req.task.workspace, raw, false, host, config) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("bind '{s}' failed for {f}: {any}", .{ raw, req.task, err });
             return .{ .err = .take(@errorName(err), try ara.print("failed to bind port '{s}' on {s}", .{ raw, host })) };
         };
@@ -529,6 +547,8 @@ fn resolveCallLeaky(
         return .{ .ok = .{ .port = parsed.port, .changed = parsed.changed } };
 
     const backend_port = self.setupProxyLeaky(ara, io, config, state, req.task, host, target_host, parsed.port) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.err("proxy {s}:{d} failed for {f}: {any}", .{ host, parsed.port, req.task, err });
         return .{ .err = .take(@errorName(err), try ara.print("failed to setup proxy on {s}:{d}", .{ host, parsed.port })) };
     };
@@ -553,24 +573,34 @@ fn nowSeconds(io: std.Io) i64 {
     return std.Io.Clock.now(.real, io).toSeconds();
 }
 
-fn canBindPort(io: std.Io, host: []const u8, port: u16) bool {
+fn canBindPort(io: std.Io, host: []const u8, port: u16) std.Io.Cancelable!bool {
     const addr = std.Io.net.IpAddress.parse(host, port) catch return false;
-    var srv = addr.listen(io, .{ .reuse_address = true }) catch return false;
+    var srv = addr.listen(io, .{ .reuse_address = true }) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled
+        else
+            return false;
     srv.deinit(io);
     return true;
 }
 
-fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: i64, grace_period_s: i64) bool {
+fn isTaskDead(gpa: std.mem.Allocator, io: std.Io, id: Task.Id, created_at: i64, grace_period_s: i64) std.Io.Cancelable!bool {
     const task: Task = .{ .id = id };
     return if (task.readStatus(gpa, io)) |status| switch (status) {
         .done, .failed, .killed, .skipped => true,
         .preparing, .running, .serving, .harvesting, .frozen, .not_found => false,
-    } else |_| dead: {
+    } else |err| dead: {
+        if (err == error.Canceled)
+            return error.Canceled;
         const now = nowSeconds(io);
         break :dead if (now >= created_at and now - created_at < grace_period_s)
             false
         else
-            !(task.isActive(gpa, io) catch false);
+            !(task.isActive(gpa, io) catch |aerr|
+                if (aerr == error.Canceled)
+                    return error.Canceled
+                else
+                    false);
     };
 }
 
@@ -647,11 +677,11 @@ fn setupProxyLeaky(
         if (b.port == listen_port and !std.mem.eql(u8, b.workspace, task_id.workspace))
             return error.PortInUseByOther;
     for (state.allocations) |a|
-        if (a.port == listen_port and !sameOwner(a.task, task_id) and !isTaskDead(self.gpa, io, a.task, a.created_at, grace_period_s))
+        if (a.port == listen_port and !sameOwner(a.task, task_id) and !(try isTaskDead(self.gpa, io, a.task, a.created_at, grace_period_s)))
             return error.PortInUseByOther;
 
     if (state.findProxy(listen_port)) |existing| {
-        const old_dead = isTaskDead(self.gpa, io, existing.active_task, existing.created_at, grace_period_s);
+        const old_dead = try isTaskDead(self.gpa, io, existing.active_task, existing.created_at, grace_period_s);
         if (!sameOwner(existing.active_task, task_id) and !old_dead)
             return error.PortInUseByOther;
 
@@ -752,20 +782,32 @@ fn watchSwap(
             }
         } else if (last == null) {
             const now = nowSeconds(io);
-            if (now >= created_at and now - created_at > grace_period_s and !(new_task.isActive(gpa, io) catch false))
+            if (now >= created_at and now - created_at > grace_period_s and !(new_task.isActive(gpa, io) catch |err|
+                if (err == error.Canceled)
+                    return error.Canceled
+                else
+                    false))
                 return;
         }
 
         const old_dead = old_dead: {
-            const lock_file = State.lock(io, .shared) catch break :old_dead false;
+            const lock_file = State.lock(io, .shared) catch |err|
+                if (err == error.Canceled)
+                    return error.Canceled
+                else
+                    break :old_dead false;
             defer lock_file.close(io);
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
-            var state = State.loadLeaky(arena.allocator(), io) catch break :old_dead false;
+            var state = State.loadLeaky(arena.allocator(), io) catch |err|
+                if (err == error.Canceled)
+                    return error.Canceled
+                else
+                    break :old_dead false;
             const current = state.findProxy(proxy.listen_port) orelse return;
             if (current.active_task.deployment.gt(new_task_id.deployment))
                 return;
-            break :old_dead isTaskDead(gpa, io, current.active_task, current.created_at, grace_period_s);
+            break :old_dead try isTaskDead(gpa, io, current.active_task, current.created_at, grace_period_s);
         };
         if (old_dead)
             return try commitProxySwap(gpa, io, proxy, new_task_id, new_port, created_at, "old task exited");
@@ -794,8 +836,11 @@ fn acceptLoop(io: std.Io, bg_group: *std.Io.Group, proxy: *LiveProxy) !void {
             forwardConn,
             .{ io, client, target },
             .{ .group = bg_group },
-        ) catch
+        ) catch |err| {
             client.close(io);
+            if (err == error.Canceled)
+                return error.Canceled;
+        };
     }
 }
 
@@ -832,12 +877,10 @@ fn forwardConn(io: std.Io, client: std.Io.net.Stream, target: std.Io.net.IpAddre
 pub fn taskSpawn(_: *@This(), _: *plugin.Context, _: Task.Spec) !void {}
 
 pub fn reload(self: *@This(), _: *plugin.Context, config: Config) !proto.Rm(proto.plugin.reload.Res) {
-    const owned = config.dupe(self.gpa) catch
-        return error.PluginError;
+    const owned = try config.dupe(self.gpa);
     errdefer self.gpa.free(owned.default_host);
 
-    self.config_lock.lock(self.io) catch
-        return error.PluginError;
+    try self.config_lock.lock(self.io);
     defer self.config_lock.unlock(self.io);
 
     self.gpa.free(self.config.default_host);

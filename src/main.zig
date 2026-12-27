@@ -1,4 +1,5 @@
 const std = @import("std");
+const errs = @import("errs");
 const builtin = @import("builtin");
 
 const argz = @import("argz");
@@ -684,7 +685,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const project_dir = try std.Io.Dir.cwd().openDir(io, ".", .{ .iterate = true });
             defer project_dir.close(io);
             const project = try Project.openLeaky(alloc, io, project_dir);
-            var inst = ClientInstall.init(gpa, alloc, io, &environ_map) catch null;
+            var inst = try errs.swallow(ClientInstall.init(gpa, alloc, io, &environ_map));
 
             try cmd_check.run(gpa, io, project, if (inst) |*i| i else null);
         },
@@ -740,9 +741,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             const project = try Project.openLeaky(alloc, io, project_dir);
 
             const resume_id = if (cmd.deployment) |dep_arg|
-                project.findDeploymentId(io, dep_arg) catch {
-                    log.err("deployment '{s}' not found or ambiguous", .{dep_arg});
-                    return error.InvalidDeploymentId;
+                project.findDeploymentId(io, dep_arg) catch |err| switch (err) {
+                    error.DeploymentNotFound, error.AmbiguousDeploymentId, error.QueryTooShort => {
+                        log.err("deployment '{s}' not found or ambiguous", .{dep_arg});
+                        return error.InvalidDeploymentId;
+                    },
+                    else => return err,
                 }
             else
                 try project.latestDeploymentId(io) orelse {
@@ -866,7 +870,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .kill => |k| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
+                const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
                 const target: Step = Step.parseTarget(k.step, "default") catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, k.step });
@@ -877,7 +881,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .logs => |l| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
+                const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
                 const target: Step = Step.parseTarget(l.step, "default") catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, l.step });
@@ -888,7 +892,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             },
             .monitor => |m| {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
+                const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
                 const target: Step = Step.parseTarget(m.step, "default") catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, m.step });
@@ -923,9 +927,9 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
             .monitor => |cmd| {
                 const remote_name = cmd.remote;
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
-                const project = Project.openLeaky(alloc, io, .cwd()) catch null;
+                const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
                 const config = if (project) |p|
-                    p.getConfigLeaky(alloc, io) catch null
+                    try errs.ignore(p.getConfigLeaky(alloc, io), error{ConfigNotFound})
                 else
                     null;
 

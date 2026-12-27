@@ -20,6 +20,8 @@ pub fn openLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
 pub fn resolveDeploymentId(self: @This(), io: std.Io, spec: ?[]const u8) !Deployment.Id {
     return if (spec) |dep_str|
         self.findDeploymentId(io, dep_str) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
@@ -148,7 +150,10 @@ pub fn latestDeploymentIdForStep(self: @This(), gpa: std.mem.Allocator, io: std.
     for (ids.items) |id| {
         defer _ = scan_arena.reset(.retain_capacity);
         const scan_alloc = scan_arena.allocator();
-        const dep = self.loadDeploymentLeaky(scan_alloc, scan_alloc, io, id) catch continue;
+        const dep = self.loadDeploymentLeaky(scan_alloc, scan_alloc, io, id) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => return err,
+            else => continue,
+        };
         if (dep.containsStep(step))
             return id;
     }

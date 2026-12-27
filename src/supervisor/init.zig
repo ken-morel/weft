@@ -185,7 +185,8 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                 if (cwd.statFile(io, "/etc/ld.so.cache", .{ .follow_symlinks = true })) |_| {
                     try rootfs_dir.writeFile(io, .{ .data = "", .sub_path = "etc/ld.so.cache" });
                     try mount.bind("/etc/ld.so.cache", "etc/ld.so.cache", .{ .read_only = true });
-                } else |_| {}
+                } else |err| if (err != error.FileNotFound)
+                    return err;
                 break :host_bin;
             }
 
@@ -201,7 +202,8 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                     dir.close(io);
                     try rootfs_dir.createDirPath(io, cert_pair.@"1");
                     try mount.bind(cert_pair.@"0", cert_pair.@"1", .{ .read_only = true });
-                } else |_| {};
+                } else |err| if (err != error.FileNotFound)
+                    return err;
             }
 
             try mount.bind(host_home, user_home_rel, .{ .read_only = false, .allow_exec = true });
@@ -303,7 +305,9 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                         if (cwd.openDir(io, source_host, .{})) |d| {
                             d.close(io);
                             try domain.createDirPathOwned(io, rootfs_dir, target, null);
-                        } else |_| {
+                        } else |err| if (err != error.NotDir)
+                            return err
+                        else {
                             const parent, const owns_parent = if (std.fs.path.dirname(target)) |p|
                                 .{ try domain.openDirPathSafe(rootfs_dir, p, null), true }
                             else

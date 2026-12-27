@@ -87,11 +87,11 @@ pub const Client = struct {
                 io,
                 "daemon",
                 .{ .iterate = true },
-            ) catch |err| {
-                if (err != error.FileNotFound)
-                    log.warn("Could not load client {s}'s daemon permissions: {any}", .{ name, err });
-                break :daemon .none;
-            };
+            ) catch |err|
+                if (err == error.FileNotFound)
+                    break :daemon .none
+                else
+                    return err;
             defer daemon_dir.close(io);
             break :daemon Daemon.Permissions.readDir(
                 io,
@@ -229,10 +229,16 @@ fn findClientByKey(
         if (skip_name) |skip|
             if (std.mem.eql(u8, entry.name, skip))
                 continue;
-        const cdir = clients_dir.openDir(io, entry.name, .{}) catch continue;
+        const cdir = clients_dir.openDir(io, entry.name, .{}) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => continue,
+            else => return err,
+        };
         defer cdir.close(io);
         var key_buf: [128]u8 = undefined;
-        const key_raw = cdir.readFile(io, "key", &key_buf) catch continue;
+        const key_raw = cdir.readFile(io, "key", &key_buf) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => continue,
+            else => return err,
+        };
         const parsed_key, _ = parseKeyHex(key_raw) catch continue;
         if (std.crypto.timing_safe.eql(Crypt.Key, parsed_key, key))
             break try gpa.dupe(u8, entry.name);
@@ -365,9 +371,11 @@ pub fn add(
 
     for (parsed_ws.items) |ws| {
         const pattern, const perms = ws;
-        if (perms.eql(.none))
-            client_dir.deleteTree(io, pattern) catch {}
-        else {
+        if (perms.eql(.none)) {
+            client_dir.deleteTree(io, pattern) catch |err|
+                if (err != error.FileNotFound)
+                    return err;
+        } else {
             const ws_dir = try client_dir.createDirPathOpen(
                 io,
                 pattern,

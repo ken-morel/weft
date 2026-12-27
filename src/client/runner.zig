@@ -157,7 +157,7 @@ pub fn runDeploymentLeaky(
             if (batch_tasks.items.len == 0)
                 continue;
 
-            pollRemote(
+            try pollRemote(
                 gpa,
                 ara,
                 io,
@@ -284,7 +284,9 @@ fn reconcileOnResume(
         }
 
         try conn.sendObject(log_buffer, proto.task.poll.Req, null);
-        _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch {};
+        _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch |err|
+            if (err == error.Canceled)
+                return error.Canceled;
     }
 }
 
@@ -303,14 +305,22 @@ fn pollRemote(
     clients: *Client.Manager,
     fetcher: ?*Fetcher,
     follow: bool,
-) void {
+) !void {
+    const log = std.log.scoped(.runner);
     const alloc = poll_arena.allocator();
     var failed = false;
     poll: {
-        var conn = clients.connect(io, remote.address) catch return;
+        var conn = clients.connect(io, remote.address) catch |err| {
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
+            log.warn("lost connection to '{s}', retrying...", .{remote_name});
+            return;
+        };
         defer conn.deinit();
 
-        conn.sendObject(log_buffer, proto.Request, .task_poll) catch {
+        conn.sendObject(log_buffer, proto.Request, .task_poll) catch |err| {
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
             failed = true;
             break :poll;
         };
@@ -329,12 +339,16 @@ fn pollRemote(
             &conn,
             fetcher,
             follow,
-        ) catch {
+        ) catch |err| {
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
             failed = true;
         };
     }
-    if (failed)
+    if (failed) {
+        log.warn("lost connection to '{s}', retrying...", .{remote_name});
         clients.disconnect(io, remote.address);
+    }
 }
 
 fn pollBatch(
@@ -427,7 +441,9 @@ fn pollBatch(
     }
 
     try conn.sendObject(log_buffer, proto.task.poll.Req, null);
-    _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch {};
+    _ = conn.recvObjectBuf(log_buffer, proto.Rm(proto.task.poll.Res)) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled;
 }
 
 fn failStep(
@@ -442,7 +458,7 @@ fn failStep(
     code: Task.Status.TaskError!u16,
     retries_left: u16,
 ) void {
-    depl.lock(io) catch return;
+    depl.lockUncancelable(io);
     defer depl.unlock(io);
     dep.removeRunning(ara, step.remote, step.pipeline);
     dep.addFailed(ara, .{
@@ -630,14 +646,17 @@ pub fn runTaskLeaky(
             else if (deployment.getArtifact(in) != null)
                 continue
             else {
-                const art_dir = project.artifactDirPath(alloc, io, deployment.id, in) catch null;
-                const on_disk = if (art_dir) |dir_path| disk_check: {
-                    defer alloc.free(dir_path);
-                    if (std.Io.Dir.cwd().access(io, dir_path, .{})) |_|
+                const art_dir = try project.artifactDirPath(alloc, io, deployment.id, in);
+                const on_disk = disk_check: {
+                    defer alloc.free(art_dir);
+                    if (std.Io.Dir.cwd().access(io, art_dir, .{})) |_|
                         break :disk_check true
-                    else |_|
-                        break :disk_check false;
-                } else false;
+                    else |err|
+                        if (err == error.FileNotFound)
+                            break :disk_check false
+                        else
+                            return err;
+                };
 
                 if (on_disk) {
                     const prod = deployment.config.getProducer(in);
@@ -751,7 +770,7 @@ pub fn runTaskLeaky(
             .logs_offset = step_task.log_offset,
         }};
 
-        pollRemote(
+        try pollRemote(
             gpa,
             ara,
             io,
@@ -772,8 +791,11 @@ pub fn runTaskLeaky(
         try view.update(io);
     }
     try group.await(io);
-    fetcher.awaitAll(io) catch |err|
+    fetcher.awaitAll(io) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.warn("error waiting for artifact transfers: {any}", .{err});
+    };
     try view.update(io);
 
     const final_task = view.getTask(io, step.remote, step.pipeline) orelse {
@@ -829,7 +851,9 @@ pub fn spawnStep(
     defer arena.deinit();
     const alloc = arena.allocator();
     var retryable = false;
-    errdefer failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError, if (retryable) pipeline.retries else 0);
+    var canceled = false;
+    errdefer if (!canceled)
+        failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError, if (retryable) pipeline.retries else 0);
 
     if (!dep.config.hasMode(step.mode))
         return error.InvalidMode;
@@ -895,38 +919,82 @@ pub fn spawnStep(
     try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .preparing });
 
     spawn_task: {
-        var conn = try fetcher.clients.connect(io, remote.address);
-        defer conn.deinit();
+        var last_err: []const u8 = "TaskSpawnRemoteError";
+        for (0..3) |attempt| {
+            if (attempt > 0)
+                std.Io.sleep(io, .fromSeconds(2), .awake) catch |err| {
+                    canceled = true;
+                    return err;
+                };
 
-        try conn.sendObject(buffer, proto.Request, .task_spawn);
-        try conn.sendObject(buffer, proto.task.spawn.Req, .{
-            .plan = plan,
-        });
+            var conn = fetcher.clients.connect(io, remote.address) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory) {
+                    canceled = err == error.Canceled;
+                    return err;
+                }
+                last_err = @errorName(err);
+                log.warn("connect to '{s}' failed ({s}), retrying ({d}/3)...", .{ step.remote, last_err, attempt + 1 });
+                fetcher.clients.disconnect(io, remote.address);
+                continue;
+            };
+            defer conn.deinit();
 
-        const res = conn.recvObjectBuf(
-            buffer,
-            proto.Rm(proto.task.spawn.Res),
-        ) catch |err| {
-            failStep(ara, io, depl, dep, view, project, step, @errorName(err), error.TaskSpawnRemoteError, pipeline.retries);
-            return;
-        };
+            conn.sendObject(buffer, proto.Request, .task_spawn) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory) {
+                    canceled = err == error.Canceled;
+                    return err;
+                }
+                last_err = @errorName(err);
+                log.warn("send to '{s}' failed ({s}), retrying ({d}/3)...", .{ step.remote, last_err, attempt + 1 });
+                fetcher.clients.disconnect(io, remote.address);
+                continue;
+            };
+            conn.sendObject(buffer, proto.task.spawn.Req, .{
+                .plan = plan,
+            }) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory) {
+                    canceled = err == error.Canceled;
+                    return err;
+                }
+                last_err = @errorName(err);
+                log.warn("send spawn request to '{s}' failed ({s}), retrying ({d}/3)...", .{ step.remote, last_err, attempt + 1 });
+                fetcher.clients.disconnect(io, remote.address);
+                continue;
+            };
 
-        switch (res) {
-            .ok => {
-                log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
-                try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
-            },
-            .err => |err| if (std.mem.eql(u8, err.name, "TaskAlreadyRunning")) {
-                log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
-                try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
-            } else {
-                var err_buf: [512]u8 = undefined;
-                const msg = std.fmt.bufPrint(&err_buf, "{f}", .{err}) catch err.name;
-                err.log(log, "Failed to spawn task");
-                failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError, pipeline.retries);
-                return;
-            },
+            const res = conn.recvObjectBuf(
+                buffer,
+                proto.Rm(proto.task.spawn.Res),
+            ) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory) {
+                    canceled = err == error.Canceled;
+                    return err;
+                }
+                last_err = @errorName(err);
+                log.warn("connection to '{s}' dropped waiting for spawn ({s}), retrying ({d}/3)...", .{ step.remote, last_err, attempt + 1 });
+                fetcher.clients.disconnect(io, remote.address);
+                continue;
+            };
+
+            switch (res) {
+                .ok => {
+                    log.debug("task '{s}' spawned on '{s}'", .{ step.pipeline, step.remote });
+                    try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
+                },
+                .err => |err| if (std.mem.eql(u8, err.name, "TaskAlreadyRunning")) {
+                    log.info("task '{s}' is already running on '{s}', attaching", .{ step.pipeline, step.remote });
+                    try view.setTask(io, step.remote, step.pipeline, step.mode, .{ .status = .running, .spawned = true });
+                } else {
+                    var err_buf: [512]u8 = undefined;
+                    const msg = std.fmt.bufPrint(&err_buf, "{f}", .{err}) catch err.name;
+                    err.log(log, "Failed to spawn task");
+                    failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnRemoteError, pipeline.retries);
+                    return;
+                },
+            }
+            break :spawn_task;
         }
-        break :spawn_task;
+        failStep(ara, io, depl, dep, view, project, step, last_err, error.TaskSpawnRemoteError, pipeline.retries);
+        return;
     }
 }

@@ -199,10 +199,8 @@ pub fn writeSpec(self: @This(), gpa: std.mem.Allocator, io: std.Io, spec: Spec) 
     try atomic.replace(io);
 }
 pub fn readSpec(self: @This(), gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io) !Spec {
-    const log = std.log.scoped(.task_io);
     const spec_path = try gpa.print(paths.task_spec, self.id.wpd());
     defer gpa.free(spec_path);
-    log.debug("reading spec from {s}", .{spec_path});
     var txt: []const u8 = try std.Io.Dir.cwd().readFileAlloc(io, spec_path, ara, .limited64(Task.Spec.max_size));
     return try zoto.deserialize(ara, &txt, Task.Spec, .{ .header = true });
 }
@@ -241,7 +239,7 @@ pub fn pollStatus(
                 true;
             if (changed)
                 return status;
-        } else |err| if (err == error.Canceled)
+        } else |err| if (err != error.FileNotFound)
             return err;
 
         if (timeout) |limit| {
@@ -439,11 +437,15 @@ pub const Limits = struct {
     pids_max: ?u64 = null,
 };
 
-pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) ?Limits {
+pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Limits {
     from_cgroup: {
-        var cg = self.cgroup(gpa) catch break :from_cgroup;
+        var cg = try self.cgroup(gpa);
         defer cg.deinit(gpa);
-        const lim = cg.limitsGet(gpa, io) catch break :from_cgroup;
+        const lim = cg.limitsGet(gpa, io) catch |err|
+            if (err == error.FileNotFound)
+                break :from_cgroup
+            else
+                return err;
         return .{
             .cpu_quota = lim.cpu_max.quota,
             .cpu_period = lim.cpu_max.period,
@@ -456,7 +458,11 @@ pub fn limits(self: @This(), gpa: std.mem.Allocator, io: std.Io) ?Limits {
 
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const spec = self.readSpec(gpa, arena.allocator(), io) catch return null;
+    const spec = self.readSpec(gpa, arena.allocator(), io) catch |err|
+        if (err == error.FileNotFound)
+            return null
+        else
+            return err;
     return .{
         .cpu_quota = spec.tune.cpu.quota,
         .cpu_period = spec.tune.cpu.max orelse 100000,
@@ -471,13 +477,13 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
     const now = std.Io.Clock.now(.real, io);
 
     from_cgroup: {
-        var cg = self.cgroup(gpa) catch break :from_cgroup;
+        var cg = try self.cgroup(gpa);
         defer cg.deinit(gpa);
         const m = cg.metricsGet(gpa, io) catch |err|
-            if (err == error.Canceled)
-                return err
+            if (err == error.FileNotFound)
+                break :from_cgroup
             else
-                break :from_cgroup;
+                return err;
         if (m.pids == 0)
             break :from_cgroup;
         return .{
@@ -503,10 +509,13 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
 
     var res: Usage = .{ .time = now };
     proc_tree: {
-        var proc_dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch {
-            res.pids = 1;
-            break :proc_tree;
-        };
+        var proc_dir = std.Io.Dir.cwd().openDir(io, "/proc", .{ .iterate = true }) catch |err|
+            if (err == error.Canceled)
+                return err
+            else {
+                res.pids = 1;
+                break :proc_tree;
+            };
         defer proc_dir.close(io);
 
         const ProcEntry = struct { pid: i32, ppid: i32 };
@@ -514,17 +523,25 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
         defer procs.deinit(gpa);
 
         var iter = proc_dir.iterate();
-        while (iter.next(io) catch null) |entry| {
+        while (iter.next(io) catch |err|
+            if (err == error.Canceled)
+                return err
+            else
+                null) |entry| {
             const pid = std.fmt.parseInt(i32, entry.name, 10) catch continue;
             var path_buf: [64]u8 = undefined;
             const stat_path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch continue;
             var stat_buf: [512]u8 = undefined;
-            const stat_str = std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch continue;
+            const stat_str = std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch |err|
+                if (err == error.Canceled)
+                    return err
+                else
+                    continue;
             const rparen = std.mem.lastIndexOfScalar(u8, stat_str, ')') orelse continue;
             var it = std.mem.tokenizeScalar(u8, stat_str[rparen + 1 ..], ' ');
             _ = it.next();
             const ppid = std.fmt.parseInt(i32, it.next() orelse continue, 10) catch continue;
-            procs.append(gpa, .{ .pid = pid, .ppid = ppid }) catch continue;
+            try procs.append(gpa, .{ .pid = pid, .ppid = ppid });
         }
 
         const in_tree = try gpa.alloc(bool, procs.items.len);
@@ -563,12 +580,17 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
                     _ = it.next();
                     if (it.next()) |rss_str|
                         res.memory_bytes += (std.fmt.parseInt(u64, rss_str, 10) catch 0) * 4096;
-                } else |_| {}
+                } else |err| if (err == error.Canceled)
+                    return err;
             } else |_| {}
 
             if (std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{proc.pid})) |stat_path| {
                 var stat_buf: [512]u8 = undefined;
-                if (std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch null) |stat_str|
+                if (std.Io.Dir.cwd().readFile(io, stat_path, &stat_buf) catch |err|
+                    if (err == error.Canceled)
+                        return err
+                    else
+                        null) |stat_str|
                     if (std.mem.lastIndexOfScalar(u8, stat_str, ')')) |rparen| {
                         var it = std.mem.tokenizeScalar(u8, stat_str[rparen + 1 ..], ' ');
                         var idx: usize = 0;

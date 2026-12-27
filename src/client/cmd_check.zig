@@ -62,16 +62,12 @@ fn checkCycle(
     config: Weft,
     pipeline: Weft.Pipeline,
     stack: *std.ArrayList([]const u8),
-) bool {
+) !bool {
     for (stack.items) |name|
         if (std.mem.eql(u8, name, pipeline.name))
             return true;
 
-    stack.append(
-        alloc,
-        pipeline.name,
-    ) catch
-        return false;
+    try stack.append(alloc, pipeline.name);
     defer _ = stack.pop();
 
     for (pipeline.in) |raw_input| {
@@ -80,7 +76,7 @@ fn checkCycle(
             continue
         else for (config.pipelines.items) |other|
             if (other.produces(input))
-                if (checkCycle(alloc, config, other, stack))
+                if (try checkCycle(alloc, config, other, stack))
                     return true;
     }
 
@@ -98,6 +94,8 @@ pub fn run(
     const alloc = arena.allocator();
 
     const config = project.getConfigLeaky(alloc, io) catch |err| {
+        if (err == error.Canceled or err == error.OutOfMemory)
+            return err;
         log.err("failed to parse weft/weft.zon: {s}", .{@errorName(err)});
         return error.InvalidConfig;
     };
@@ -126,6 +124,8 @@ pub fn run(
             errors += 1;
         }
         project.dir.access(io, root, .{}) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.warn("source '{s}' at '{s}': {any}", .{ src_entry.@"0", root, err });
             warnings += 1;
         };
@@ -160,7 +160,7 @@ pub fn run(
             };
 
     const client_cfg = if (inst) |i|
-        i.readConfigLeaky(gpa, alloc, io) catch null
+        try i.readConfigLeaky(gpa, alloc, io)
     else
         null;
 
@@ -187,7 +187,9 @@ pub fn run(
                     if (!located) {
                         if (try project.locateScript(alloc, io, script_name)) |sp| {
                             alloc.free(sp);
-                        } else if (project.dir.access(io, script_name, .{})) |_| {} else |_| {
+                        } else if (project.dir.access(io, script_name, .{})) |_| {} else |err| {
+                            if (err == error.Canceled)
+                                return error.Canceled;
                             log.err("remote '{s}': connection script '{s}' not found in client config, weft/, or project directory", .{ r.name, script_name });
                             errors += 1;
                         }
@@ -267,7 +269,7 @@ pub fn run(
         }
 
         cycle_stack.clearRetainingCapacity();
-        if (checkCycle(alloc, config, pipeline, &cycle_stack)) {
+        if (try checkCycle(alloc, config, pipeline, &cycle_stack)) {
             log.err("pipeline '{s}': cyclic dependency detected", .{pipeline.name});
             errors += 1;
         }
@@ -361,6 +363,8 @@ pub fn run(
                     if (try project.locateScript(alloc, io, custom)) |sp| {
                         defer alloc.free(sp);
                         var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
+                            if (err == error.Canceled)
+                                return error.Canceled;
                             log.err("pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
                             errors += 1;
                             continue;
@@ -368,7 +372,11 @@ pub fn run(
                         defer file.close(io);
 
                         var header: [2]u8 = undefined;
-                        const n = file.readPositionalAll(io, &header, 0) catch 0;
+                        const n = file.readPositionalAll(io, &header, 0) catch |err|
+                            if (err == error.Canceled)
+                                return error.Canceled
+                            else
+                                0;
                         if (n < 2 or !std.mem.eql(u8, &header, "#!")) {
                             log.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
                             warnings += 1;
@@ -383,6 +391,8 @@ pub fn run(
             if (try project.locateScript(alloc, io, pipeline.name)) |sp| {
                 defer alloc.free(sp);
                 var file = std.Io.Dir.openFileAbsolute(io, sp, .{}) catch |err| {
+                    if (err == error.Canceled)
+                        return error.Canceled;
                     log.err("pipeline '{s}': failed to open script at '{s}': {s}", .{ pipeline.name, sp, @errorName(err) });
                     errors += 1;
                     continue;
@@ -390,7 +400,11 @@ pub fn run(
                 defer file.close(io);
 
                 var header: [2]u8 = undefined;
-                const n = file.readPositionalAll(io, &header, 0) catch 0;
+                const n = file.readPositionalAll(io, &header, 0) catch |err|
+                    if (err == error.Canceled)
+                        return error.Canceled
+                    else
+                        0;
                 if (n < 2 or !std.mem.eql(u8, &header, "#!")) {
                     log.warn("pipeline '{s}': script '{s}' does not have a #! shebang", .{ pipeline.name, sp });
                     warnings += 1;
@@ -415,7 +429,9 @@ pub fn run(
                 mode,
                 project.env,
                 "",
-            ) catch {
+            ) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory)
+                    return err;
                 errors += 1;
             };
         }

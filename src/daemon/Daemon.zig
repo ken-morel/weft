@@ -41,7 +41,10 @@ pub const AuthConn = struct {
 };
 
 pub fn deinit(self: *@This()) void {
+    const log = std.log.scoped(.daemon);
+    log.debug("stopping plugins", .{});
     self.plugins.deinit(self.io);
+    log.debug("plugins stopped", .{});
     self.sig_ev.deinit();
     self.stop_ev.deinit();
     self.server.deinit(self.io);
@@ -49,6 +52,7 @@ pub fn deinit(self: *@This()) void {
     self.clients.deinit(self.io);
     self.config.deinit(self.io);
     self.* = undefined;
+    log.debug("daemon deinit complete", .{});
 }
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io, install: DaemonInstall, world: World) !@This() {
@@ -288,8 +292,11 @@ fn handleSystemConn(self: *@This(), conn: *std.Io.net.Stream) !void {
     );
     log.info("received command: {any}", .{cmd});
     switch (cmd) {
-        .reload => self.reload() catch |err|
-            log.err("failed to reload keys: {any}", .{err}),
+        .reload => self.reload() catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
+            log.err("failed to reload keys: {any}", .{err});
+        },
     }
 }
 
@@ -309,6 +316,8 @@ fn recoverActiveTasks(self: *@This()) !void {
         const id = try task.id.toString(alloc);
 
         const status = task.readStatus(self.gpa, self.io) catch |err| {
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
             log.warn("removing dead active task '{s}' (status unreadable: {any})", .{ id, err });
             task.deleteActiveLink(self.gpa, self.io);
             continue;
@@ -320,17 +329,23 @@ fn recoverActiveTasks(self: *@This()) !void {
                 task.deleteActiveLink(self.gpa, self.io);
             },
             .preparing, .running, .serving, .harvesting, .frozen => {
-                const running = task.isActive(self.gpa, self.io) catch false;
+                const running = try task.isActive(self.gpa, self.io);
                 if (running)
                     continue;
 
                 const spec = task.readSpec(self.gpa, alloc, self.io) catch |err| {
+                    if (err == error.Canceled or err == error.OutOfMemory)
+                        return err;
                     log.warn("task '{s}' is inactive and spec unreadable ({any}); removing dead symlink", .{ id, err });
-                    task.writeStatus(self.gpa, self.io, .killed) catch {};
+                    task.writeStatus(self.gpa, self.io, .killed) catch |werr|
+                        if (werr == error.Canceled)
+                            return error.Canceled;
                     task.deleteActiveLink(self.gpa, self.io);
                     continue;
                 };
                 const world = task.readWorld(self.gpa, self.io) catch |err| {
+                    if (err == error.Canceled or err == error.OutOfMemory)
+                        return err;
                     log.warn("couldn't read world of task {s}: {any}", .{ id, err });
                     continue;
                 };
@@ -345,11 +360,16 @@ fn recoverActiveTasks(self: *@This()) !void {
                         config.isolate,
                         config.scale.max_nix_downloads,
                         .{ .id = world },
-                    ) catch |err|
+                    ) catch |err| {
+                        if (err == error.Canceled)
+                            return error.Canceled;
                         log.err("failed to respawn task {s}: {any}", .{ id, err });
+                    };
                 } else {
                     log.info("task {s} is inactive and not restartable; marking killed and removing symlink", .{id});
-                    task.writeStatus(self.gpa, self.io, .killed) catch {};
+                    task.writeStatus(self.gpa, self.io, .killed) catch |werr|
+                        if (werr == error.Canceled)
+                            return error.Canceled;
                     task.deleteActiveLink(self.gpa, self.io);
                 }
             },
@@ -400,32 +420,36 @@ pub fn run(self: *@This()) !void {
     try race.writeFileAtomic(self.io, cwd, paths.weft_pid, pid_str, .{ .replace = true });
     defer std.Io.Dir.cwd().deleteFile(self.io, paths.weft_pid) catch {};
 
-    DaemonInstall.setupBin(self.gpa, self.io) catch |err|
+    DaemonInstall.setupBin(self.gpa, self.io) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.warn("could not setup bin dir: {any}", .{err});
-
-    var group = group: {
-        if (self.config.clone(self.io).isolate.cgroups) init_cgroup: {
-            var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
-            for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-                try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
-
-            var weft_cg = CGroup2.init(self.gpa, "weft") catch break :init_cgroup;
-            defer weft_cg.deinit(self.gpa);
-            weft_cg.create(self.io) catch |err|
-                log.warn("could not create /sys/fs/cgroup/weft: {any}", .{err});
-            for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-                try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
-        }
-        try self.recoverActiveTasks();
-
-        var group: std.Io.Group = .init;
-        _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
-        _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
-        _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
-
-        log.info("starting on port {d} (pid {d})", .{ self.config.clone(self.io).port, std.os.linux.getpid() });
-        break :group group;
     };
+
+    if (self.config.clone(self.io).isolate.cgroups) init_cgroup: {
+        var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
+        for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
+            try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
+
+        var weft_cg = try CGroup2.init(self.gpa, "weft");
+        defer weft_cg.deinit(self.gpa);
+        weft_cg.create(self.io) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
+            log.warn("could not create /sys/fs/cgroup/weft: {any}", .{err});
+        };
+        for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
+            try weft_cg.subtreeControlSet(self.gpa, self.io, ctrl);
+        break :init_cgroup;
+    }
+    try self.recoverActiveTasks();
+
+    var group: std.Io.Group = .init;
+    _ = try spawn(self.io, runClientServer, .{self}, .{ .group = &group });
+    _ = try spawn(self.io, StatsServer.run, .{ &self.stats_server, &self.clients }, .{ .group = &group });
+    _ = try spawn(self.io, runSystemServer, .{self}, .{ .group = &group });
+
+    log.info("starting on port {d} (pid {d})", .{ self.config.clone(self.io).port, std.os.linux.getpid() });
 
     while (true)
         if (try self.sig_ev.wait(null))

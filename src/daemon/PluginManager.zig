@@ -1,4 +1,5 @@
 const std = @import("std");
+const errs = @import("errs");
 const zoto = @import("zoto");
 const paths = @import("../domain/paths.zig");
 const Warp = @import("Warp");
@@ -66,6 +67,13 @@ pub const Plugin = struct {
         return self;
     }
     pub fn destroy(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+        const log = std.log.scoped(.plugin_manager);
+        log.debug("destroying plugin", .{});
+        self.warp.shutdown(io);
+        if (self.child.stdin) |s| {
+            s.close(io);
+            self.child.stdin = null;
+        }
         if (self.child.id) |pid| {
             _ = std.os.linux.kill(pid, .TERM);
             _ = self.child.wait(io) catch {};
@@ -95,6 +103,8 @@ pub inline fn init(gpa: std.mem.Allocator, world: World) !@This() {
 pub fn deinit(self: *@This(), io: std.Io) void {
     var iter = self.plugins.iterator();
     while (iter.next()) |entry| {
+        const log = std.log.scoped(.plugin_manager);
+        log.debug("destroying plugin {s}", .{entry.key_ptr.*});
         self.gpa.free(entry.key_ptr.*);
         entry.value_ptr.*.destroy(self.gpa, io);
     }
@@ -147,6 +157,9 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
     const log = std.log.scoped(.plugin_manager);
     try self.lock.lockShared(io);
     defer self.lock.unlockShared(io);
+    const payload = try zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{});
+    defer self.gpa.free(payload);
+
     {
         var iter = self.plugins.iterator();
 
@@ -154,18 +167,16 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
             log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
             const plugin = entry.value_ptr.*;
             var zocket = plugin.warp.connect(io) catch |err| {
+                try errs.nonFatal(err);
                 log.err("Failed to connect to plugin {s}: {any}", .{ entry.key_ptr.*, err });
                 continue;
             };
             defer zocket.close(io) catch |err|
                 log.err("Error closing zocket: {any}", .{err});
-            const payload = zoto.serializeAlloc(null, self.gpa, proto.plugin.DaemonRequest, .{ .notify_task_spawn = .{ .spec = spec } }, .{}) catch |err| {
-                log.err("Failed to serialize notify_task_spawn for {s}: {any}", .{ entry.key_ptr.*, err });
-                continue;
-            };
-            defer self.gpa.free(payload);
-            zocket.send(io, payload) catch |err|
+            zocket.send(io, payload) catch |err| {
+                try errs.nonFatal(err);
                 log.err("Failed to notify plugin {s}: {any}", .{ entry.key_ptr.*, err });
+            };
         }
     }
 }
@@ -215,16 +226,19 @@ pub fn reloadAll(self: *@This(), io: std.Io) !void {
         log.info("Reloading plugin: {s}", .{entry.key_ptr.*});
         const plugin = entry.value_ptr.*;
         var zocket = plugin.warp.connect(io) catch |err| {
+            try errs.nonFatal(err);
             log.err("Error connecting to plugin '{s}' for reload: {any}", .{ entry.key_ptr.*, err });
             continue;
         };
         defer zocket.close(io) catch |err|
             log.err("Error closing zocket: {any}", .{err});
         zocket.send(io, payload) catch |err| {
+            try errs.nonFatal(err);
             log.err("Error sending reload to plugin '{s}': {any}", .{ entry.key_ptr.*, err });
             continue;
         };
         const reply = (zocket.recv(io) catch |err| {
+            try errs.nonFatal(err);
             log.err("Error receiving reload reply from plugin '{s}': {any}", .{ entry.key_ptr.*, err });
             continue;
         }) orelse continue;

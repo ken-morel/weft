@@ -94,11 +94,11 @@ pub fn run(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir) 
             continue;
 
         if (ready.isReadable(1))
-            self.handleSignals(gpa, io);
+            try self.handleSignals(gpa, io);
 
         if (ready.isReadable(2)) {
-            self.handleSocket(io);
-            self.applyPendingAction(gpa, io);
+            try self.handleSocket(io);
+            try self.applyPendingAction(gpa, io);
         }
 
         if (self.enter_serving and !self.serving and !self.killed and !self.timed_out)
@@ -229,7 +229,7 @@ fn handleTimeout(self: *@This(), gpa: std.mem.Allocator, io: std.Io) bool {
         false;
 }
 
-fn handleSignals(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+fn handleSignals(self: *@This(), gpa: std.mem.Allocator, io: std.Io) std.Io.Cancelable!void {
     while (self.sig_fd.readSignal()) |sig| switch (sig) {
         .TERM => {
             log.info("received kill signal, terminating task", .{});
@@ -238,31 +238,41 @@ fn handleSignals(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
         },
         .TSTP => {
             log.info("received freeze signal, freezing task", .{});
-            self.sandbox.freeze(gpa, io);
+            try self.sandbox.freeze(gpa, io);
             self.task.writeStatus(
                 gpa,
                 io,
                 .frozen,
-            ) catch |err|
+            ) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 log.warn("failed to write frozen status: {s}", .{@errorName(err)});
+            };
         },
         .CONT => {
             log.info("received unfreeze signal, unfreezing task", .{});
-            self.sandbox.unfreeze(gpa, io);
+            try self.sandbox.unfreeze(gpa, io);
             const resume_status: Task.Status = if (self.serving) .serving else .running;
             self.task.writeStatus(
                 gpa,
                 io,
                 resume_status,
-            ) catch |err|
+            ) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 log.warn("failed to write resumed status: {s}", .{@errorName(err)});
+            };
         },
         else => {},
     };
 }
 
-fn handleSocket(self: *@This(), io: std.Io) void {
-    var conn = self.srv.accept(io) catch return;
+fn handleSocket(self: *@This(), io: std.Io) std.Io.Cancelable!void {
+    var conn = self.srv.accept(io) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled
+        else
+            return;
     defer conn.close(io);
 
     const tv: std.os.linux.timeval = .{ .sec = 0, .usec = 250_000 };
@@ -283,7 +293,11 @@ fn handleSocket(self: *@This(), io: std.Io) void {
 
     var rbuf: [256]u8 = undefined;
     var reader = conn.reader(io, &rbuf);
-    _ = reader.interface.fillMore() catch {};
+    _ = reader.interface.fillMore() catch {
+        if (reader.err) |re|
+            if (re == error.Canceled)
+                return error.Canceled;
+    };
     var slice: []const u8 = reader.interface.buffered();
 
     const req = zoto.deserialize(null, &slice, proto.supervised.Req, .{ .header = true }) catch return;
@@ -292,7 +306,11 @@ fn handleSocket(self: *@This(), io: std.Io) void {
     var wbuf: [128]u8 = undefined;
     var writer = conn.writer(io, &wbuf);
     zoto.serialize(null, &writer.interface, proto.Rm(proto.supervised.Res), res, .{ .header = true }) catch {};
-    writer.interface.flush() catch {};
+    writer.interface.flush() catch {
+        if (writer.err) |we|
+            if (we == error.Canceled)
+                return error.Canceled;
+    };
 }
 
 fn handleRequest(self: *@This(), req: proto.supervised.Req) proto.Rm(proto.supervised.Res) {
@@ -313,7 +331,7 @@ fn handleRequest(self: *@This(), req: proto.supervised.Req) proto.Rm(proto.super
     };
 }
 
-fn applyPendingAction(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
+fn applyPendingAction(self: *@This(), gpa: std.mem.Allocator, io: std.Io) std.Io.Cancelable!void {
     const action = self.pending_action;
     self.pending_action = .none;
     switch (action) {
@@ -325,13 +343,16 @@ fn applyPendingAction(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
         },
         .freeze => {
             log.info("task requested freeze, freezing task", .{});
-            self.sandbox.freeze(gpa, io);
+            try self.sandbox.freeze(gpa, io);
             self.task.writeStatus(
                 gpa,
                 io,
                 .frozen,
-            ) catch |err|
+            ) catch |err| {
+                if (err == error.Canceled)
+                    return error.Canceled;
                 log.warn("failed to write frozen status: {s}", .{@errorName(err)});
+            };
         },
     }
 }
@@ -372,8 +393,11 @@ fn transitionToServing(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: 
             self.task,
             self.spec.outputs,
             true,
-        ) catch |err|
+        ) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.warn("failed to harvest service outputs: {s}", .{@errorName(err)});
+        };
         self.harvested = true;
     }
     self.serving = true;
@@ -382,7 +406,10 @@ fn transitionToServing(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: 
         gpa,
         io,
         .serving,
-    ) catch |err|
+    ) catch |err| {
+        if (err == error.Canceled)
+            return error.Canceled;
         log.warn("failed to write serving status: {s}", .{@errorName(err)});
+    };
     return false;
 }

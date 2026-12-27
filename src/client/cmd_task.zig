@@ -132,7 +132,7 @@ pub fn resolveTargetLeaky(
                 .key = try ara.print("{s}.{s}", .{ remote.name, step.pipeline }),
             };
         } else |err| {
-            if (workspace_override == null)
+            if (err != error.ConfigNotFound or workspace_override == null)
                 return err;
         }
     }
@@ -197,6 +197,8 @@ pub fn spawn(
 
     const dep_id = if (deployment_spec) |dep_str|
         project.findDeploymentId(io, dep_str) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             log.err("deployment '{s}' not found or ambiguous: {any}", .{ dep_str, err });
             return error.InvalidDeploymentId;
         }
@@ -280,12 +282,6 @@ pub fn monitor(
     clients.inst = inst;
     clients.project = project;
 
-    var conn = clients.connect(io, target.remote.address) catch |err| {
-        log.err("connection to remote '{s}' failed: {any}", .{ target.remote.name, err });
-        return err;
-    };
-    defer conn.deinit();
-
     const buffer = try alloc.alloc(u8, Connection.max_packet_size);
     const stdout: std.Io.File = .stdout();
 
@@ -295,11 +291,12 @@ pub fn monitor(
         term.flush() catch {};
     };
 
-    try conn.sendObject(buffer, proto.Request, .task_poll);
-    defer {
-        conn.sendObject(buffer, proto.task.poll.Req, null) catch {};
-        _ = conn.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
-    }
+    var maybe_conn: ?Client.Connection = null;
+    defer if (maybe_conn) |*c| {
+        c.sendObject(buffer, proto.task.poll.Req, null) catch {};
+        _ = c.recvObjectBuf(buffer, proto.Rm(proto.task.poll.Res)) catch {};
+        c.deinit();
+    };
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
@@ -314,14 +311,53 @@ pub fn monitor(
     while (true) {
         defer _ = frame_arena.reset(.retain_capacity);
 
-        try conn.sendObject(buffer, proto.task.poll.Req, .{
+        const conn = if (maybe_conn) |*c| c else conn: {
+            var new_conn = clients.connect(io, target.remote.address) catch |err| {
+                if (err == error.Canceled or err == error.OutOfMemory)
+                    return err;
+                log.warn("connection to remote '{s}' failed ({s}), retrying...", .{ target.remote.name, @errorName(err) });
+                try std.Io.sleep(io, .fromSeconds(2), .awake);
+                continue;
+            };
+            new_conn.sendObject(buffer, proto.Request, .task_poll) catch |err| {
+                new_conn.deinit();
+                clients.disconnect(io, target.remote.address);
+                if (err == error.Canceled or err == error.OutOfMemory)
+                    return err;
+                log.warn("lost connection to remote '{s}' ({s}), retrying...", .{ target.remote.name, @errorName(err) });
+                try std.Io.sleep(io, .fromSeconds(2), .awake);
+                continue;
+            };
+            maybe_conn = new_conn;
+            break :conn &maybe_conn.?;
+        };
+
+        conn.sendObject(buffer, proto.task.poll.Req, .{
             .task = target.task_id,
             .logs_offset = null,
             .include_limits = samples_count == 0,
-            .include_info = samples_count == 0,
-        });
+            .include_info = cached_info == null,
+        }) catch |err| {
+            conn.deinit();
+            maybe_conn = null;
+            clients.disconnect(io, target.remote.address);
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
+            log.warn("lost connection to remote '{s}' ({s}), retrying...", .{ target.remote.name, @errorName(err) });
+            try std.Io.sleep(io, .fromSeconds(2), .awake);
+            continue;
+        };
 
-        const res = try conn.recvObject(frame_arena.allocator(), proto.Rm(proto.task.poll.Res));
+        const res = conn.recvObject(frame_arena.allocator(), proto.Rm(proto.task.poll.Res)) catch |err| {
+            conn.deinit();
+            maybe_conn = null;
+            clients.disconnect(io, target.remote.address);
+            if (err == error.Canceled or err == error.OutOfMemory)
+                return err;
+            log.warn("lost connection to remote '{s}' ({s}), retrying...", .{ target.remote.name, @errorName(err) });
+            try std.Io.sleep(io, .fromSeconds(2), .awake);
+            continue;
+        };
         const item = switch (res) {
             .ok => |v| v orelse return,
             .err => |err| {

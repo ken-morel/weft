@@ -287,6 +287,10 @@ pub const Manager = struct {
             const line = reader.interface.takeDelimiterExclusive(
                 '\n',
             ) catch |err| {
+                if (err == error.ReadFailed)
+                    if (reader.err) |re|
+                        if (re == error.Canceled)
+                            return error.Canceled;
                 log.err("address provider '{s}' did not print an address on its first line: {any}", .{ cmd[0], err });
                 return error.ProviderNoAddress;
             };
@@ -345,7 +349,7 @@ pub const Manager = struct {
             }
         } else return;
 
-        self.lock.lock(io) catch return;
+        self.lock.lockUncancelable(io);
         defer self.lock.unlock(io);
 
         var idx: usize = 0;
@@ -361,7 +365,7 @@ pub const Manager = struct {
     }
 
     fn evictClient(self: *@This(), io: std.Io, target: *Client) void {
-        self.lock.lock(io) catch return;
+        self.lock.lockUncancelable(io);
         defer self.lock.unlock(io);
 
         var idx: usize = 0;
@@ -379,7 +383,9 @@ pub const Manager = struct {
         const client = try self.getOrConnectClient(io, addr);
         const zocket = client.warp.connect(
             io,
-        ) catch {
+        ) catch |err| {
+            if (err == error.Canceled)
+                return error.Canceled;
             self.evictClient(io, client);
             const fresh = try self.getOrConnectClient(io, addr);
             return .init(io, try fresh.warp.connect(io));

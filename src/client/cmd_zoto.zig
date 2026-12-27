@@ -480,18 +480,37 @@ pub fn runEncode(
     }
 }
 
-fn promptReopen(io: std.Io) bool {
-    const tty = std.Io.Dir.openFileAbsolute(io, "/dev/tty", .{ .mode = .read_write }) catch return false;
+fn promptReopen(io: std.Io) std.Io.Cancelable!bool {
+    const tty = std.Io.Dir.openFileAbsolute(io, "/dev/tty", .{ .mode = .read_write }) catch |err|
+        if (err == error.Canceled)
+            return error.Canceled
+        else
+            return false;
     defer tty.close(io);
 
     var wbuf: [64]u8 = undefined;
     var w = tty.writerStreaming(io, &wbuf);
-    w.interface.writeAll("Re-open editor? [Y/n] ") catch return false;
-    w.interface.flush() catch return false;
+    w.interface.writeAll("Re-open editor? [Y/n] ") catch {
+        if (w.err) |we|
+            if (we == error.Canceled)
+                return error.Canceled;
+        return false;
+    };
+    w.interface.flush() catch {
+        if (w.err) |we|
+            if (we == error.Canceled)
+                return error.Canceled;
+        return false;
+    };
 
     var rbuf: [64]u8 = undefined;
     var r = tty.readerStreaming(io, &rbuf);
-    const line = r.interface.takeDelimiterExclusive('\n') catch return false;
+    const line = r.interface.takeDelimiterExclusive('\n') catch {
+        if (r.err) |re|
+            if (re == error.Canceled)
+                return error.Canceled;
+        return false;
+    };
     const trimmed = std.mem.trim(u8, line, " \t\r");
     return trimmed.len == 0 or (trimmed[0] != 'n' and trimmed[0] != 'N');
 }
@@ -571,8 +590,14 @@ pub fn runEdit(
             null,
             null,
         ) catch |err| {
+            if (err == error.OutOfMemory)
+                return err;
+            if (err == error.ReadFailed)
+                if (tmp_reader.err) |re|
+                    if (re == error.Canceled)
+                        return error.Canceled;
             log.err("failed to encode edited ZOTON: {any}", .{err});
-            if (promptReopen(io))
+            if (try promptReopen(io))
                 continue
             else
                 return err;
