@@ -275,22 +275,6 @@ fn handleSocket(self: *@This(), io: std.Io) std.Io.Cancelable!void {
             return;
     defer conn.close(io);
 
-    const tv: std.os.linux.timeval = .{ .sec = 0, .usec = 250_000 };
-    _ = std.os.linux.setsockopt(
-        conn.socket.handle,
-        std.os.linux.SOL.SOCKET,
-        std.os.linux.SO.RCVTIMEO,
-        std.mem.asBytes(&tv).ptr,
-        @sizeOf(std.os.linux.timeval),
-    );
-    _ = std.os.linux.setsockopt(
-        conn.socket.handle,
-        std.os.linux.SOL.SOCKET,
-        std.os.linux.SO.SNDTIMEO,
-        std.mem.asBytes(&tv).ptr,
-        @sizeOf(std.os.linux.timeval),
-    );
-
     var rbuf: [256]u8 = undefined;
     var reader = conn.reader(io, &rbuf);
     _ = reader.interface.fillMore() catch {

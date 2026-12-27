@@ -69,18 +69,21 @@ fn runInner(daemon: *Daemon, worker_permits: *std.Io.Semaphore, stream: std.Io.n
     var reader = stream.reader(daemon.io, reader_buf);
     var writer = stream.writer(daemon.io, writer_buf);
 
-    var r_tv: std.os.linux.timeval = .{ .sec = 10, .usec = 0 };
-    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
-    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.SNDTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
-
-    const auth = try daemon.connect(
-        &reader.interface,
-        &writer.interface,
-    );
-
-    r_tv = .{ .sec = 0, .usec = 0 };
-    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
-    _ = std.os.linux.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.SNDTIMEO, std.mem.asBytes(&r_tv).ptr, @sizeOf(std.os.linux.timeval));
+    var sel_buf: [2]union(enum) {
+        auth: (@typeInfo(@TypeOf(Daemon.connect)).@"fn".return_type orelse unreachable),
+        timeout: std.Io.Cancelable!void,
+    } = undefined;
+    var sel: std.Io.Select(@TypeOf(sel_buf[0])) = .init(daemon.io, &sel_buf);
+    defer sel.cancelDiscard();
+    try sel.concurrent(.auth, Daemon.connect, .{ daemon, &reader.interface, &writer.interface });
+    try sel.concurrent(.timeout, std.Io.sleep, .{ daemon.io, .fromSeconds(10), .awake });
+    const auth = switch (try sel.await()) {
+        .auth => |res| try res,
+        .timeout => |res| {
+            try res;
+            return error.HandshakeTimeout;
+        },
+    };
 
     const client_key = auth.key;
 

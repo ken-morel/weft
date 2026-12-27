@@ -257,15 +257,6 @@ fn handleSystemConn(self: *@This(), conn: *std.Io.net.Stream) !void {
     if (std.os.linux.errno(cred_rc) != .SUCCESS or cred.uid != 0)
         return error.Unauthorized;
 
-    const tv: std.os.linux.timeval = .{ .sec = 0, .usec = 250_000 };
-    _ = std.os.linux.setsockopt(
-        conn.socket.handle,
-        std.os.linux.SOL.SOCKET,
-        std.os.linux.SO.RCVTIMEO,
-        std.mem.asBytes(&tv).ptr,
-        @sizeOf(std.os.linux.timeval),
-    );
-
     var rbuf: [4 << 10]u8 = undefined;
     var msg_buf: [4 << 10]u8 = undefined;
     var reader = conn.reader(self.io, &rbuf);
