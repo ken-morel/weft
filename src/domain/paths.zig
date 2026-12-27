@@ -139,6 +139,7 @@ pub fn ensureDirs(io: std.Io) !void {
         weft_nix_narinfo,
         weft_world,
         weft_plugin,
+        "/nix/store",
     };
     inline for (sys_paths) |p|
         std.Io.Dir.cwd().createDirPath(io, p) catch |err|

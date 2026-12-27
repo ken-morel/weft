@@ -154,7 +154,7 @@ fn ensurePackages(
     } else return error.EnvSetupFailed;
 }
 
-fn resolveEnvsLeaky(
+pub fn resolveEnvsLeaky(
     gpa: std.mem.Allocator,
     ara: std.mem.Allocator,
     io: std.Io,
@@ -286,7 +286,7 @@ pub fn run(
     }
 
     const base_path = child_env.get("PATH") orelse "/usr/bin:/bin";
-    try resolved.apply(gpa, &child_env, base_path, "/var/lib/weft/nix/store", mode, config.workspace);
+    try resolved.apply(gpa, &child_env, base_path, "/nix/store", mode, config.workspace);
     try child_env.put("WEFT_ENV", names_spec);
 
     const shell = child_env.get("SHELL") orelse "/bin/sh";
@@ -295,25 +295,110 @@ pub fn run(
     else
         &.{shell};
 
-    const argv_env = try gpa.alloc([]const u8, argv.len + 2);
-    defer gpa.free(argv_env);
-    @memcpy(argv_env[2..], argv);
-    argv_env[0] = "env";
-    argv_env[1] = "--";
+    const argv_z = try alloc.allocSentinel(?[*:0]const u8, argv.len + 2, null);
+    argv_z[0] = "env";
+    argv_z[1] = "--";
+    for (argv, argv_z[2..]) |arg, *dst|
+        dst.* = try alloc.dupeSentinel(u8, arg, 0);
+
+    const envp_z = try alloc.allocSentinel(?[*:0]const u8, child_env.count(), null);
+    for (envp_z, child_env.keys(), child_env.values()) |*dst, k, v|
+        dst.* = try alloc.printSentinel("{s}={s}", .{ k, v }, 0);
+
+    const uid = std.os.linux.getuid();
+    const gid = std.os.linux.getgid();
+    var uid_map_buf: [64]u8 = undefined;
+    var gid_map_buf: [64]u8 = undefined;
+    const uid_map = try std.fmt.bufPrint(&uid_map_buf, "{d} {d} 1\n", .{ uid, uid });
+    const gid_map = try std.fmt.bufPrint(&gid_map_buf, "{d} {d} 1\n", .{ gid, gid });
 
     log.info("running command", .{});
-    var child = try std.process.spawn(io, .{
-        .argv = argv_env,
-        .stdin = .inherit,
-        .stdout = .inherit,
-        .stderr = .inherit,
-        .environ_map = &child_env,
-    });
-    const wait_term = try child.wait(io);
-    switch (wait_term) {
-        .exited => |code| if (code != 0)
-            std.process.exit(code),
-        .signal => |sig| std.process.exit(128 + @as(u8, @truncate(@backingInt(sig)))),
-        else => std.process.exit(1),
+    const pid_rc = std.os.linux.fork();
+    const fork_err = std.os.linux.errno(pid_rc);
+    if (fork_err != .SUCCESS) {
+        log.err("fork failed: {s}", .{@tagName(fork_err)});
+        return error.ForkFailed;
+    }
+
+    if (pid_rc == 0) {
+        if (std.os.linux.errno(std.os.linux.unshare(std.os.linux.CLONE.NEWUSER | std.os.linux.CLONE.NEWNS)) != .SUCCESS) {
+            const msg = "error(env): unshare(CLONE_NEWUSER | CLONE_NEWNS) failed\n";
+            _ = std.os.linux.write(2, msg.ptr, msg.len);
+            std.os.linux.exit_group(126);
+        }
+
+        setgroups: {
+            const rc = std.os.linux.openat(std.os.linux.AT.FDCWD, "/proc/self/setgroups", .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
+            if (std.os.linux.errno(rc) != .SUCCESS)
+                break :setgroups;
+            const fd: std.os.linux.fd_t = @intCast(rc);
+            defer _ = std.os.linux.close(fd);
+            _ = std.os.linux.write(fd, "deny", 4);
+        }
+
+        for ([_]struct { path: [*:0]const u8, data: []const u8 }{
+            .{ .path = "/proc/self/uid_map", .data = uid_map },
+            .{ .path = "/proc/self/gid_map", .data = gid_map },
+        }) |map| {
+            const rc = std.os.linux.openat(std.os.linux.AT.FDCWD, map.path, .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
+            if (std.os.linux.errno(rc) != .SUCCESS) {
+                const msg = "error(env): failed to open uid_map/gid_map\n";
+                _ = std.os.linux.write(2, msg.ptr, msg.len);
+                std.os.linux.exit_group(126);
+            }
+            const fd: std.os.linux.fd_t = @intCast(rc);
+            defer _ = std.os.linux.close(fd);
+            const wrc = std.os.linux.write(fd, map.data.ptr, map.data.len);
+            if (std.os.linux.errno(wrc) != .SUCCESS or wrc != map.data.len) {
+                const msg = "error(env): failed to write uid_map/gid_map\n";
+                _ = std.os.linux.write(2, msg.ptr, msg.len);
+                std.os.linux.exit_group(126);
+            }
+        }
+
+        if (std.os.linux.errno(std.os.linux.mount(null, "/", null, std.os.linux.MS.REC | std.os.linux.MS.PRIVATE, 0)) != .SUCCESS) {
+            const msg = "error(env): failed to make mounts private\n";
+            _ = std.os.linux.write(2, msg.ptr, msg.len);
+            std.os.linux.exit_group(126);
+        }
+
+        const bind_err = std.os.linux.errno(std.os.linux.mount("/var/lib/weft/nix/store", "/nix/store", null, std.os.linux.MS.BIND | std.os.linux.MS.REC, 0));
+        if (bind_err != .SUCCESS) {
+            const msg = if (bind_err == .NOENT)
+                "error(env): /nix/store mountpoint does not exist (run 'sudo mkdir -p /nix/store' once)\n"
+            else
+                "error(env): failed to bind-mount /var/lib/weft/nix/store onto /nix/store\n";
+            _ = std.os.linux.write(2, msg.ptr, msg.len);
+            std.os.linux.exit_group(126);
+        }
+
+        _ = std.os.linux.mount(null, "/nix/store", null, std.os.linux.MS.BIND | std.os.linux.MS.REMOUNT | std.os.linux.MS.RDONLY | std.os.linux.MS.REC, 0);
+
+        if (std.os.linux.errno(std.os.linux.execve("/usr/bin/env", argv_z.ptr, envp_z.ptr)) == .NOENT)
+            _ = std.os.linux.execve("/bin/env", argv_z.ptr, envp_z.ptr);
+        const msg = "error(env): failed to exec env\n";
+        _ = std.os.linux.write(2, msg.ptr, msg.len);
+        std.os.linux.exit_group(127);
+    } else {
+        const child_pid: std.os.linux.pid_t = @intCast(pid_rc);
+        var status: u32 = 0;
+        while (true) {
+            const werr = std.os.linux.errno(std.os.linux.waitpid(child_pid, @ptrCast(&status), 0));
+            if (werr == .INTR)
+                continue
+            else if (werr != .SUCCESS)
+                return error.WaitFailed
+            else
+                break;
+        }
+
+        const code: u8 = if (std.os.linux.W.IFEXITED(status))
+            std.os.linux.W.EXITSTATUS(status)
+        else if (std.os.linux.W.IFSIGNALED(status))
+            128 + @as(u8, @truncate(@backingInt(std.os.linux.W.TERMSIG(status))))
+        else
+            1;
+        if (code != 0)
+            std.process.exit(code);
     }
 }
