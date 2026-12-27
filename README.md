@@ -7,7 +7,7 @@ Weft is a Linux deployment and task orchestration tool written in Zig. A single 
 - **Direct Linux supervision**: Tasks run under a built-in supervisor rather than a container daemon (Docker, Podman). Isolation is configured per host (`kvm`, `lxc`, `vz`) using Linux namespaces (`mount`, `pid`, `net`, `uts`, `ipc`, `cgroup`), `pivot_root`, and cgroups v2, degrading gracefully on restricted kernels such as unprivileged LXC, OpenVZ, or Google Colab.
 - **Daemonless Nix provisioning**: Pipeline and developer environments pull binary closures directly from `cache.nixos.org` into `/var/lib/weft/nix/store/` without requiring NixOS or a `nix-daemon` on the target host.
 - **Pluggable transports**: Remotes communicate over direct TCP, local stdio proxy scripts (`!<script>`), or dynamic address-provider scripts (`~<script>`).
-- **Authenticated & multiplexed wire protocol**: Client-to-daemon connections use a single Ed25519 + X25519 handshake per remote, encrypting the underlying stream in XChaCha20-Poly1305 AEAD chunks and multiplexing concurrent RPCs, transfers, and live stats over credit-controlled `Warp` zockets with per-request type-hash verification.
+- **Authenticated & multiplexed wire protocol**: Client-to-daemon connections use a single transcript-bound Ed25519 + X25519 handshake per remote, deriving separate directional XChaCha20-Poly1305 keys via HKDF-SHA256 and multiplexing concurrent RPCs, transfers, and live stats over credit-controlled `Warp` zockets with authenticated chunk AAD/EOF framing and per-request type-hash verification.
 
 **Contents:**
 [Quick Start](#quick-start) · [1. Installation](#1-installation) · [2. Deployments & Execution Model](#2-deployments-and-execution-model) · [3. Writing Pipeline Scripts](#3-writing-pipeline-scripts) · [4. CLI Reference](#4-cli-reference) · [5. Supervised Commands](#5-supervised-commands-weft-supervised) · [6. Project Configuration](#6-project-configuration-weftweftzon) · [7. Daemon & Supervisor Internals](#7-daemon-and-supervisor-internals) · [8. Plugins](#8-plugins) · [9. GitHub Actions](#9-github-actions)
@@ -379,7 +379,7 @@ Inspects, spawns, terminates, or monitors individual tasks on a remote daemon.
 - `weft task logs {[remote.]pipeline} [deployment] [-workspace <name>] [-from <offset>] [--no-follow]`
   Streams combined `stdout`/`stderr` starting at byte `<offset>` (default `0`). Follows active tasks by default (`-follow` defaults to `true`; pass `--no-follow` to drain existing logs and exit). On interactive TTYs, prints a styled header/footer; when piped, emits pure raw log bytes to `stdout`.
 - `weft task monitor {[remote.]pipeline} [deployment] [-workspace <name>] [-samples <n>] [-interval <duration>] [--raw]`
-  Displays live CPU and memory graphs for a single task (default interval `1s`; accepts durations like `500ms`, `2s`). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
+  Displays live CPU, memory, and status graphs for a single task alongside daemon version, world UUID, mode, uptime, and timeout metadata (default interval `1s`; accepts durations like `500ms`, `2s`). Pass `--raw` to emit raw `zoto` poll responses to `stdout`.
   A possible application is to stream raw weft task monitor stats to `weft zoto decode --json`.
 
 When `deployment` is omitted for `kill`, `logs`, or `monitor`, Weft searches `weft/do/` newest-first for the most recent deployment containing that pipeline. `kill`, `logs`, and `monitor` can also be run from **outside** a project directory (or against CI-triggered deployments not present in local `weft/do/`) by passing a full 8-character deployment ID and `-workspace <name>`.
@@ -468,7 +468,7 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 - `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [extra...]`
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely. `user@` defaults to `root@`.
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
-  Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, and active task resource metrics from a remote daemon (requires `monitor` or `sudo` daemon permission).
+  Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, daemon version/world, and per-task metadata (mode, uptime, timeout, world, RAM, PIDs, CPU) from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
   - `-from`: History start point: `now` (default), `earliest`, `-<duration>` (e.g. `-30m`, `-1h30m`, `-2d`), `@<unix_secs>`, or ISO-8601 date/time (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[Z]`).
   - `--raw`: Emits raw `zoto` stat frames to `stdout` instead of rendering the TUI.
@@ -1265,7 +1265,8 @@ Optional ZOTON configuration file reloaded live on `sudo weft daemon reload` (`p
     .port_min = 0,             // Optional lower bound (0 = OS ephemeral ports)
     .port_max = 0,             // Optional upper bound
     .default_host = "127.0.0.1",
-    .grace_period_s = 30,      // Grace window before reaping tasks without status yet
+    .allow_public_bind = false, // Allow binding non-loopback addresses
+    .grace_period_s = 30,       // Grace window before reaping tasks without status yet
 }
 ```
 
