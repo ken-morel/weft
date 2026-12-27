@@ -119,7 +119,7 @@ pub fn Map(comptime V: type) type {
                 .{ .items = try gpa.dupe(Entry, self.items) };
         }
 
-        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
+        pub fn _zotonSerialize(self: @This(), gpa: ?std.mem.Allocator, out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -127,7 +127,7 @@ pub fn Map(comptime V: type) type {
                 for (self.items) |entry| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(entry.@"0")});
-                    try serializeValue(V, null, entry.@"1", out, depth + 1);
+                    try serializeValue(V, gpa, entry.@"1", out, depth + 1);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -135,11 +135,11 @@ pub fn Map(comptime V: type) type {
             }
         }
 
-        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) JsonSerializeError(V)!void {
+        pub fn _jsonSerialize(self: @This(), gpa: ?std.mem.Allocator, jw: *std.json.Stringify) JsonSerializeError(V)!void {
             try jw.beginObject();
             for (self.items) |entry| {
                 try jw.objectField(entry.@"0");
-                try writeJsonValue(null, jw, V, entry.@"1");
+                try writeJsonValue(gpa, jw, V, entry.@"1");
             }
             try jw.endObject();
         }
@@ -192,7 +192,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             } else null;
         }
 
-        pub fn _zotonSerialize(self: @This(), out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
+        pub fn _zotonSerialize(self: @This(), gpa: ?std.mem.Allocator, out: *std.Io.Writer, depth: usize) SerializeError(V)!void {
             if (self.items.len == 0)
                 try out.writeAll(".{}")
             else {
@@ -200,7 +200,7 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
                 for (self.items) |item| {
                     try indent(out, depth + 1);
                     try out.print(".{f} = ", .{std.zig.fmtId(@field(item, key_name))});
-                    try serializeStruct(V, null, item, out, depth + 1, key_name);
+                    try serializeStruct(V, gpa, item, out, depth + 1, key_name);
                     try out.writeAll(",\n");
                 }
                 try indent(out, depth);
@@ -208,11 +208,11 @@ pub fn NamedMap(comptime key_field: @EnumLiteral(), comptime V: type) type {
             }
         }
 
-        pub fn _jsonSerialize(self: @This(), jw: *std.json.Stringify) JsonSerializeError(V)!void {
+        pub fn _jsonSerialize(self: @This(), gpa: ?std.mem.Allocator, jw: *std.json.Stringify) JsonSerializeError(V)!void {
             try jw.beginObject();
             for (self.items) |item| {
                 try jw.objectField(@field(item, key_name));
-                try writeJsonStruct(null, jw, V, item, key_name);
+                try writeJsonStruct(gpa, jw, V, item, key_name);
             }
             try jw.endObject();
         }
@@ -285,6 +285,19 @@ fn writeString(val: []const u8, out: *std.Io.Writer, depth: usize) std.Io.Writer
 fn isAmbiguousErrorUnionPayload(comptime P: type) bool {
     return switch (@typeInfo(P)) {
         .@"enum", .error_set, .error_union, .@"union" => true,
+        .@"struct" => |s| blk: {
+            if (s.is_tuple)
+                break :blk false;
+            var visible_count: usize = 0;
+            var only_name: []const u8 = "";
+            for (s.field_names) |f_name| {
+                if (isHiddenField(f_name))
+                    continue;
+                visible_count += 1;
+                only_name = f_name;
+            }
+            break :blk visible_count == 1 and (std.mem.eql(u8, only_name, "ok") or std.mem.eql(u8, only_name, "err"));
+        },
         else => false,
     };
 }
@@ -333,7 +346,7 @@ fn writeJsonValue(gpa: ?std.mem.Allocator, jw: *std.json.Stringify, comptime T: 
             null, val);
         return try writeJsonValue(gpa, jw, T.Zoto, repr);
     } else if (comptime zoto.hasDecl(T, "_jsonSerialize"))
-        return try val._jsonSerialize(jw);
+        return try val._jsonSerialize(gpa, jw);
 
     switch (@typeInfo(T)) {
         .void => {
@@ -460,7 +473,7 @@ pub fn serializeValue(comptime T: type, gpa: ?std.mem.Allocator, val: T, out: *s
         return try serializeValue(T.Zoto, gpa, repr, out, depth);
     }
     if (comptime zoto.hasDecl(T, "_zotonSerialize"))
-        return try val._zotonSerialize(out, depth);
+        return try val._zotonSerialize(gpa, out, depth);
 
     switch (@typeInfo(T)) {
         .void => try out.writeAll(".{}"),
@@ -479,7 +492,7 @@ pub fn serializeValue(comptime T: type, gpa: ?std.mem.Allocator, val: T, out: *s
         .error_union => |eu| if (comptime isAmbiguousErrorUnionPayload(eu.payload)) {
             if (val) |payload| {
                 try out.writeAll(".{ .ok = ");
-                try serializeValue(eu.payload, payload, out, depth);
+                try serializeValue(eu.payload, gpa, payload, out, depth);
                 try out.writeAll(" }");
             } else |err| try out.print(".{{ .err = .{f} }}", .{std.zig.fmtId(@errorName(err))});
         } else if (val) |payload|

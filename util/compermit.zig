@@ -147,14 +147,13 @@ pub fn Compermit(comptime T: type, comptime whitelist: type, comptime blacklist:
             return r;
         }
         pub fn writeDir(self: @This(), io: std.Io, dir: std.Io.Dir) !void {
-            var iter = dir.iterate();
-            while (try iter.next(io)) |entry| {
-                if (entry.kind == .file)
-                    try dir.deleteFile(io, entry.name);
-            }
             inline for (fields) |field|
                 if (@field(self.flags, field))
-                    try dir.writeFile(io, .{ .sub_path = field, .data = "" });
+                    try dir.writeFile(io, .{ .sub_path = field, .data = "" })
+                else
+                    dir.deleteFile(io, field) catch |err|
+                        if (err != error.FileNotFound)
+                            return err;
         }
     };
 }

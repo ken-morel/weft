@@ -81,7 +81,7 @@ pub const CellOptions = struct {
         if (size == 0)
             return 0;
         const min, const max = self.range;
-        if (max <= min)
+        if (!std.math.isFinite(val) or !std.math.isFinite(min) or !std.math.isFinite(max) or max <= min)
             return 0;
 
         return switch (self.scale) {

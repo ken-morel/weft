@@ -96,7 +96,14 @@ pub fn doSupervise(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: Daem
     try fs.prepareWorkspace(gpa, io, cwd, task, &spec, uid);
 
     const skip = if (spec.service == null or (spec.service orelse unreachable).siblings == .start)
-        try siblings.resolve(gpa, io, &task, spec.sibling)
+        switch (try siblings.resolve(gpa, io, &task, spec.sibling, sig_fd, null)) {
+            .proceed => false,
+            .skip => true,
+            .killed => {
+                log.info("task killed while waiting for sibling", .{});
+                return try task.writeStatus(gpa, io, .killed);
+            },
+        }
     else
         false;
 

@@ -73,48 +73,73 @@ pub fn match(self: @This(), path: []const u8, is_dir: bool) bool {
     }
 }
 
-fn globMatch(pattern: []const u8, str: []const u8) bool {
-    return globMatchInner(pattern, 0, str, 0);
-}
+fn globMatch(pat: []const u8, str: []const u8) bool {
+    var p: usize = 0;
+    var s: usize = 0;
+    var star_p: ?usize = null;
+    var star_s: usize = 0;
+    var dstar_p: ?usize = null;
+    var dstar_s: usize = 0;
+    var dstar_slash: bool = false;
 
-fn globMatchInner(pat: []const u8, pi: usize, str: []const u8, si: usize) bool {
-    var p = pi;
-    var s = si;
-
-    while (p < pat.len) {
-        if (pat[p] == '*' and p + 1 < pat.len and pat[p + 1] == '*') {
+    while (s < str.len) {
+        if (p + 1 < pat.len and pat[p] == '*' and pat[p + 1] == '*') {
             p += 2;
-            if (p < pat.len and pat[p] == '/') p += 1;
-            var ss = s;
-            while (true) {
-                if (globMatchInner(pat, p, str, ss)) return true;
-                const slash = std.mem.indexOfScalarPos(u8, str, ss, '/') orelse
-                    return globMatchInner(pat, p, str, str.len);
-                ss = slash + 1;
-            }
+            const slash = p < pat.len and pat[p] == '/';
+            if (slash)
+                p += 1;
+            dstar_p = p;
+            dstar_s = s;
+            dstar_slash = slash;
+            star_p = null;
+            continue;
         }
-
-        if (pat[p] == '*') {
+        if (p < pat.len and pat[p] == '*') {
             p += 1;
-            var save_s = s;
-            while (true) {
-                if (globMatchInner(pat, p, str, save_s)) return true;
-                if (save_s >= str.len or str[save_s] == '/') return false;
-                save_s += 1;
-            }
+            star_p = p;
+            star_s = s;
+            continue;
         }
-
-        if (pat[p] == '?') {
-            if (s >= str.len or str[s] == '/') return false;
+        if (p < pat.len and ((pat[p] == '?' and str[s] != '/') or pat[p] == str[s])) {
+            if (str[s] == '/')
+                star_p = null;
             p += 1;
             s += 1;
             continue;
         }
-
-        if (s >= str.len or pat[p] != str[s]) return false;
-        p += 1;
-        s += 1;
+        if (star_p) |sp| {
+            if (star_s < str.len and str[star_s] != '/') {
+                star_s += 1;
+                s = star_s;
+                p = sp;
+                continue;
+            }
+            star_p = null;
+        }
+        if (dstar_p) |dp| {
+            if (dstar_slash) {
+                const next_slash = std.mem.indexOfScalarPos(u8, str, dstar_s, '/') orelse return false;
+                dstar_s = next_slash + 1;
+            } else {
+                dstar_s += 1;
+            }
+            s = dstar_s;
+            p = dp;
+            star_p = null;
+            continue;
+        }
+        return false;
     }
 
-    return s == str.len;
+    while (p < pat.len) {
+        if (p + 1 < pat.len and pat[p] == '*' and pat[p + 1] == '*') {
+            p += 2;
+            if (p < pat.len and pat[p] == '/')
+                p += 1;
+        } else if (pat[p] == '*') {
+            p += 1;
+        } else return false;
+    }
+
+    return true;
 }

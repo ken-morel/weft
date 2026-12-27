@@ -41,8 +41,14 @@ pub inline fn writer(self: *@This()) *std.Io.Writer {
     return &self.file_writer.interface;
 }
 
-pub inline fn flush(self: *@This()) !void {
+fn flushUnlocked(self: *@This()) !void {
     try self.writer().flush();
+}
+
+pub fn flush(self: *@This()) !void {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    try self.flushUnlocked();
 }
 
 pub fn terminal(self: *@This()) std.Io.Terminal {
@@ -101,8 +107,10 @@ pub fn moveUp(self: *@This(), n: u16) void {
 pub fn clearAbove(self: *@This(), lines: u16) void {
     if (!self.is_tty or lines == 0)
         return;
-    self.moveUp(lines);
-    self.clearToEnd();
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    self.escapeUnlocked("\x1b[{d}A", .{lines});
+    self.escapeUnlocked("\x1b[J", .{});
 }
 
 pub fn headerInterval(self: *@This(), footer_lines: u16) usize {
@@ -122,15 +130,21 @@ pub fn rule(self: *@This(), max_width: usize) void {
             @memcpy(buf[pos .. pos + glyph.len], glyph);
             pos += glyph.len;
         };
-    self.clearLine();
-    self.styledLn(.dim, "{s}", .{buf[0..pos]});
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    self.escapeUnlocked("\x1b[2K\r", .{});
+    self.colorUnlocked(.dim);
+    self.writer().print("{s}", .{buf[0..pos]}) catch {};
+    self.colorUnlocked(.reset);
+    self.writer().writeByte('\n') catch {};
+    self.flushUnlocked() catch {};
 }
 
 pub fn print(self: *@This(), comptime fmt: []const u8, args: anytype) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     self.writer().print(fmt, args) catch {};
-    self.flush() catch {};
+    self.flushUnlocked() catch {};
 }
 
 pub fn println(self: *@This(), comptime fmt: []const u8, args: anytype) void {
@@ -143,7 +157,7 @@ pub fn styled(self: *@This(), color: Color, comptime fmt: []const u8, args: anyt
     self.colorUnlocked(color);
     self.writer().print(fmt, args) catch {};
     self.colorUnlocked(.reset);
-    self.flush() catch {};
+    self.flushUnlocked() catch {};
 }
 
 pub fn styledLn(self: *@This(), color: Color, comptime fmt: []const u8, args: anytype) void {
@@ -153,7 +167,7 @@ pub fn styledLn(self: *@This(), color: Color, comptime fmt: []const u8, args: an
     self.writer().print(fmt, args) catch {};
     self.colorUnlocked(.reset);
     self.writer().writeByte('\n') catch {};
-    self.flush() catch {};
+    self.flushUnlocked() catch {};
 }
 
 pub fn getSize(self: *@This()) Size {
@@ -223,7 +237,7 @@ fn tagged(
     self.writer().writeAll(tag_text) catch {};
     self.colorUnlocked(.reset);
     self.writer().print(fmt ++ "\n", args) catch {};
-    self.flush() catch {};
+    self.flushUnlocked() catch {};
 }
 
 pub fn writeEvent(self: *@This(), tag_color: Color, tag_text: []const u8, comptime fmt: []const u8, args: anytype) void {
@@ -267,7 +281,21 @@ fn taskLogUnlocked(self: *@This(), color: Color, prefix: []const u8, line: []con
 
     var rest = line;
     while (true) {
-        const take = @min(line_width, rest.len);
+        var take: usize = 0;
+        var cols: usize = 0;
+        while (take < rest.len and cols < line_width) {
+            if (rest[take] == 0x1b and take + 1 < rest.len and rest[take + 1] == '[') {
+                var esc_end = take + 2;
+                while (esc_end < rest.len and (rest[esc_end] < 0x40 or rest[esc_end] > 0x7e))
+                    esc_end += 1;
+                take = if (esc_end < rest.len) esc_end + 1 else rest.len;
+                continue;
+            }
+            const cp_len = std.unicode.utf8ByteSequenceLength(rest[take]) catch 1;
+            const step = @min(cp_len, rest.len - take);
+            take += step;
+            cols += 1;
+        }
         try w.writeAll(rest[0..take]);
         try w.writeByte('\n');
         rest = rest[take..];
@@ -288,5 +316,5 @@ pub fn printLogs(self: *@This(), task: []const u8, content: []const u8) !void {
     var lines = std.mem.splitScalar(u8, std.mem.trim(u8, content, "\r\n"), '\n');
     while (lines.next()) |line|
         try self.taskLogUnlocked(color, task, std.mem.trimEnd(u8, line, "\r"), width);
-    try self.flush();
+    try self.flushUnlocked();
 }

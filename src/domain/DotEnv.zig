@@ -9,6 +9,8 @@ pub fn loadLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
 
     var iter = iter_dir.iterate();
     while (try iter.next(io)) |entry| {
+        if (entry.kind != .file and entry.kind != .sym_link)
+            continue;
         const name = if (std.mem.eql(u8, entry.name, ".env"))
             &.{}
         else if (std.mem.startsWith(u8, entry.name, ".env."))
@@ -16,12 +18,16 @@ pub fn loadLeaky(ara: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !@This() {
         else
             continue;
 
-        const map = try loadFileLeaky(
+        const map = loadFileLeaky(
             ara,
             io,
             dir,
             entry.name,
-        );
+        ) catch |err|
+            if (err == error.IsDir)
+                continue
+            else
+                return err;
         try registers.put(ara, try ara.dupe(u8, name), map);
     }
     return .{
@@ -57,8 +63,28 @@ pub fn parseInto(alloc: std.mem.Allocator, map: *std.StringHashMapUnmanaged([]co
             continue;
 
         var val = std.mem.trim(u8, trimmed[eq_pos + 1 ..], " \t");
-        if (val.len >= 2 and ((val[0] == '"' and val[val.len - 1] == '"') or (val[0] == '\'' and val[val.len - 1] == '\'')))
-            val = val[1 .. val.len - 1];
+        if (val.len >= 2 and ((val[0] == '"' and val[val.len - 1] == '"') or (val[0] == '\'' and val[val.len - 1] == '\''))) {
+            const quote = val[0];
+            const inner = val[1 .. val.len - 1];
+            var has_unescaped = false;
+            var esc = false;
+            for (inner) |c| {
+                if (esc) {
+                    esc = false;
+                    continue;
+                }
+                if (quote == '"' and c == '\\') {
+                    esc = true;
+                    continue;
+                }
+                if (c == quote) {
+                    has_unescaped = true;
+                    break;
+                }
+            }
+            if (!has_unescaped)
+                val = inner;
+        }
 
         try map.put(alloc, key, val);
     }

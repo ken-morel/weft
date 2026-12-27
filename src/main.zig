@@ -305,7 +305,7 @@ const Argz = union(enum) {
         },
 
         gen: struct {
-            pub const doc = "Generate a new random Ed25519 seed and print it as hex";
+            pub const doc = "Generate a new random 32-byte Ed25519 seed and write raw bytes to stdout (refuses TTY)";
         },
     },
 
@@ -999,8 +999,13 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 },
 
                 .gen => {
+                    if (term.is_tty) {
+                        log.err("refusing to write raw key bytes to a TTY; redirect stdout to a file or pipe", .{});
+                        return error.RefusingTty;
+                    }
                     const identity: Identity = try .generate(io);
-                    term.print("{s}", .{&identity.seed});
+                    try term.writer().writeAll(&identity.seed);
+                    try term.flush();
                     return;
                 },
             }
@@ -1011,6 +1016,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     .allocator = gpa,
                     .io = io,
                 };
+                defer client.deinit();
                 const res = try nix.devbox.search(gpa, &client, s.query, .{});
                 defer res.deinit();
                 for (res.value.results) |r| {

@@ -339,19 +339,29 @@ fn applyPendingAction(self: *@This(), gpa: std.mem.Allocator, io: std.Io) void {
 fn transitionToServing(self: *@This(), gpa: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir) !bool {
     const svc = self.spec.service orelse unreachable;
     if (svc.siblings == .ready) {
-        const do_skip = siblings.resolve(
+        const res = siblings.resolve(
             gpa,
             io,
             &self.task,
             self.spec.sibling,
+            self.sig_fd,
+            self.sandbox.pid_fd,
         ) catch |err| {
             self.sandbox.kill(gpa, io);
             return err;
         };
-        if (do_skip) {
-            self.skipped_at_ready = true;
-            self.sandbox.kill(gpa, io);
-            return true;
+        switch (res) {
+            .proceed => {},
+            .skip => {
+                self.skipped_at_ready = true;
+                self.sandbox.kill(gpa, io);
+                return true;
+            },
+            .killed => {
+                self.killed = true;
+                self.sandbox.kill(gpa, io);
+                return true;
+            },
         }
     }
     if (!self.harvested) {

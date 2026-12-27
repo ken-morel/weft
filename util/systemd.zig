@@ -1,5 +1,17 @@
 const std = @import("std");
 
+fn validateUnitName(unit: []const u8) !void {
+    if (unit.len == 0 or unit[0] == '-')
+        return error.InvalidUnitName;
+    if (std.mem.indexOfAny(u8, unit, &.{ 0, '\r', '\n' }) != null)
+        return error.InvalidUnitName;
+}
+
+fn validatePropertyValue(value: []const u8) !void {
+    if (std.mem.indexOfAny(u8, value, &.{ 0, '\r', '\n' }) != null)
+        return error.InvalidPropertyValue;
+}
+
 pub const StandardOutput = union(enum) {
     inherit,
     null,
@@ -18,16 +30,17 @@ pub const StandardOutput = union(enum) {
     fn formatProperty(self: @This(), alloc: std.mem.Allocator, pre: []const u8) ![]const u8 {
         const tag = @tagName(self);
         const name: []const u8, const val: ?[]const u8 = switch (self) {
-            .inherit, .null, .tty, .journal, .kmsg, .console, .socket => .{ tag[0..], &.{} },
-            .journal_plus_console => .{ "journal+console"[0..], &.{} },
-            .kmsg_plus_console => .{ "kmsg+console"[0..], &.{} },
+            .inherit, .null, .tty, .journal, .kmsg, .console, .socket => .{ tag[0..], null },
+            .journal_plus_console => .{ "journal+console"[0..], null },
+            .kmsg_plus_console => .{ "kmsg+console"[0..], null },
             .file, .append, .truncate, .fd => |val| .{ tag, val },
         };
 
-        return if (val) |v|
-            std.mem.join(alloc, &.{}, &.{ "-p", pre, "=", name, ":", v })
-        else
-            std.mem.join(alloc, &.{}, &.{ "-p", pre, "=", name });
+        if (val) |v| {
+            try validatePropertyValue(v);
+            return try std.mem.join(alloc, &.{}, &.{ "-p", pre, "=", name, ":", v });
+        }
+        return try std.mem.join(alloc, &.{}, &.{ "-p", pre, "=", name });
     }
 };
 
@@ -94,6 +107,8 @@ pub fn run(
         } = .{},
     },
 ) !std.process.Child {
+    try validateUnitName(unit);
+
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -109,11 +124,13 @@ pub fn run(
             try alloc.print("--unit={s}", .{unit}),
         );
 
-        if (opts.unit.description) |desc|
+        if (opts.unit.description) |desc| {
+            try validatePropertyValue(desc);
             try cmd.append(
                 alloc,
                 try alloc.print("--description={s}", .{desc}),
             );
+        }
 
         try cmd.append(
             alloc,
@@ -131,10 +148,14 @@ pub fn run(
         break :unit;
     }
     run: {
-        if (opts.run.user) |user|
+        if (opts.run.user) |user| {
+            try validatePropertyValue(user);
             try cmd.append(alloc, try alloc.print("-pUser={s}", .{user}));
-        if (opts.run.group) |group|
+        }
+        if (opts.run.group) |group| {
+            try validatePropertyValue(group);
             try cmd.append(alloc, try alloc.print("-pGroup={s}", .{group}));
+        }
 
         if (opts.run.wait)
             try cmd.append(alloc, "--wait");
@@ -149,11 +170,15 @@ pub fn run(
         if (opts.run.remain_after_exit)
             try cmd.append(alloc, "--remain-after-exit");
 
-        for (opts.run.state_directories) |state_dir|
+        for (opts.run.state_directories) |state_dir| {
+            try validatePropertyValue(state_dir);
             try cmd.append(alloc, try alloc.print("-pStateDirectory={s}", .{state_dir}));
+        }
 
-        if (opts.run.cwd) |cwd|
+        if (opts.run.cwd) |cwd| {
+            try validatePropertyValue(cwd);
             try cmd.append(alloc, try alloc.print("--working-directory={s}", .{cwd}));
+        }
 
         for (opts.run.env) |env| {
             try cmd.append(alloc, "-E");
@@ -165,12 +190,18 @@ pub fn run(
         if (opts.run.stderr) |stderr|
             try cmd.append(alloc, try stderr.formatProperty(alloc, "StandardError"));
 
-        if (opts.run.hooks.prestart) |hook|
+        if (opts.run.hooks.prestart) |hook| {
+            try validatePropertyValue(hook);
             try cmd.append(alloc, try alloc.print("-pExecStartPre={s}", .{hook}));
-        if (opts.run.hooks.poststart) |hook|
+        }
+        if (opts.run.hooks.poststart) |hook| {
+            try validatePropertyValue(hook);
             try cmd.append(alloc, try alloc.print("-pExecStartPost={s}", .{hook}));
-        if (opts.run.hooks.poststop) |hook|
+        }
+        if (opts.run.hooks.poststop) |hook| {
+            try validatePropertyValue(hook);
             try cmd.append(alloc, try alloc.print("-pExecStopPost={s}", .{hook}));
+        }
 
         break :run;
     }
@@ -189,28 +220,42 @@ pub fn run(
             .strict => try cmd.append(alloc, "-pProtectSystem=strict"),
         }
 
-        for (opts.fs.read) |read_path|
+        for (opts.fs.read) |read_path| {
+            try validatePropertyValue(read_path);
             try cmd.append(alloc, try alloc.print("-pReadOnlyPaths=-{s}", .{read_path}));
+        }
 
-        for (opts.fs.write) |write_path|
+        for (opts.fs.write) |write_path| {
+            try validatePropertyValue(write_path);
             try cmd.append(alloc, try alloc.print("-pReadWritePaths={s}", .{write_path}));
+        }
 
-        for (opts.fs.inaccessible) |inaccessible_path|
+        for (opts.fs.inaccessible) |inaccessible_path| {
+            try validatePropertyValue(inaccessible_path);
             try cmd.append(alloc, try alloc.print("-pInaccessiblePaths={s}", .{inaccessible_path}));
+        }
 
         if (opts.fs.private_tmp)
             try cmd.append(alloc, "-pPrivateTmp=yes");
 
-        for (opts.fs.tmpfs) |spec|
+        for (opts.fs.tmpfs) |spec| {
+            try validatePropertyValue(spec);
             try cmd.append(alloc, try alloc.print("-pTemporaryFileSystem={s}", .{spec}));
+        }
 
-        if (opts.fs.root_image) |img|
+        if (opts.fs.root_image) |img| {
+            try validatePropertyValue(img);
             try cmd.append(alloc, try alloc.print("-pRootImage={s}", .{img}));
+        }
 
-        for (opts.fs.bind_paths) |spec|
+        for (opts.fs.bind_paths) |spec| {
+            try validatePropertyValue(spec);
             try cmd.append(alloc, try alloc.print("-pBindPaths={s}", .{spec}));
-        for (opts.fs.bind_paths_read) |spec|
+        }
+        for (opts.fs.bind_paths_read) |spec| {
+            try validatePropertyValue(spec);
             try cmd.append(alloc, try alloc.print("-pBindReadOnlyPaths={s}", .{spec}));
+        }
 
         break :fs;
     }
@@ -224,15 +269,19 @@ pub fn run(
         if (opts.permissions.protect_control_groups)
             try cmd.append(alloc, "-pProtectControlGroups=yes");
 
-        if (opts.permissions.capability_bounding_set) |cap|
+        if (opts.permissions.capability_bounding_set) |cap| {
+            try validatePropertyValue(cap);
             try cmd.append(alloc, try alloc.print("-pCapabilityBoundingSet={s}", .{cap}));
+        }
 
         if (opts.permissions.private_devices)
             try cmd.append(alloc, "-pPrivateDevices=yes");
         if (opts.permissions.private_network)
             try cmd.append(alloc, "-pPrivateNetwork=yes");
 
-        if (opts.permissions.restrict_address_families) |addr|
+        if (opts.permissions.restrict_address_families) |addr| {
+            for (addr) |a|
+                try validatePropertyValue(a);
             try cmd.append(
                 alloc,
                 try alloc.print(
@@ -240,6 +289,7 @@ pub fn run(
                     .{try std.mem.join(alloc, " ", addr)},
                 ),
             );
+        }
 
         break :permissions;
     }
@@ -275,13 +325,6 @@ pub fn run(
         break :command;
     }
 
-    {
-        std.debug.print("Running: systemd-run", .{});
-        for (cmd.items) |arg|
-            std.debug.print(" '{s}'", .{arg});
-        std.debug.print("\n", .{});
-    }
-
     return try std.process.spawn(io, .{
         .argv = cmd.items,
         .stdin = .ignore,
@@ -290,50 +333,59 @@ pub fn run(
     });
 }
 
+fn checkStatus(term: std.process.Child.Term) !void {
+    if (term != .exited or term.exited != 0)
+        return error.SystemctlFailed;
+}
+
 pub fn freeze(io: std.Io, unit: []const u8) !void {
+    try validateUnitName(unit);
     var child = try std.process.spawn(
         io,
         .{
-            .argv = &.{ "systemctl", "freeze", unit },
+            .argv = &.{ "systemctl", "freeze", "--", unit },
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .inherit,
         },
     );
-    _ = try child.wait(io);
+    try checkStatus(try child.wait(io));
 }
 
 pub fn kill(io: std.Io, unit: []const u8) !void {
+    try validateUnitName(unit);
     var child = try std.process.spawn(
         io,
         .{
-            .argv = &.{ "systemctl", "--no-ask-password", "kill", unit },
+            .argv = &.{ "systemctl", "--no-ask-password", "kill", "--", unit },
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .inherit,
         },
     );
-    _ = try child.wait(io);
+    try checkStatus(try child.wait(io));
 }
 
 pub fn stop(io: std.Io, unit: []const u8) !void {
+    try validateUnitName(unit);
     var child = try std.process.spawn(
         io,
         .{
-            .argv = &.{ "systemctl", "--no-ask-password", "stop", unit },
+            .argv = &.{ "systemctl", "--no-ask-password", "stop", "--", unit },
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .inherit,
         },
     );
-    _ = try child.wait(io);
+    try checkStatus(try child.wait(io));
 }
 
 pub fn isActive(io: std.Io, unit: []const u8) !bool {
+    try validateUnitName(unit);
     var child = try std.process.spawn(
         io,
         .{
-            .argv = &.{ "systemctl", "is-active", "--quiet", unit },
+            .argv = &.{ "systemctl", "is-active", "--quiet", "--", unit },
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .inherit,

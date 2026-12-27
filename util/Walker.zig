@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Glob = @import("Glob");
 
-const max_gitignore_size = 1 << 10;
+const max_gitignore_size = 1 << 20;
 
 const ignore_files = [_][]const u8{
     ".gitignore",
@@ -31,6 +31,7 @@ pub fn init(
         .walker = try dir.walkSelectively(arena.allocator()),
         .root = dir,
     };
+    errdefer self.walker.deinit(io);
     try self.addIgnores(arena.allocator(), io, self.root, ".");
     return self;
 }

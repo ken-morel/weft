@@ -62,8 +62,9 @@ pub fn init(init_opts: Opts) !@This() {
             for (opts.signals) |sig|
                 std.os.linux.sigaddset(&mask, sig);
 
+            var old_mask = std.os.linux.sigemptyset();
             if (opts.block and
-                std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, null)) != .SUCCESS)
+                std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, &old_mask)) != .SUCCESS)
                 break :opts error.SigprocmaskFailed;
 
             var flags: u32 = 0;
@@ -73,12 +74,14 @@ pub fn init(init_opts: Opts) !@This() {
                 flags |= std.os.linux.SFD.NONBLOCK;
 
             const rc = std.os.linux.signalfd(-1, &mask, flags);
-            break :opts if (std.os.linux.errno(rc) != .SUCCESS)
-                error.SignalfdFailed
-            else
-                .{
-                    .fd = @intCast(rc),
-                };
+            if (std.os.linux.errno(rc) != .SUCCESS) {
+                if (opts.block)
+                    _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &old_mask, null);
+                break :opts error.SignalfdFailed;
+            }
+            break :opts .{
+                .fd = @intCast(rc),
+            };
         },
         .pid => |opts| {
             const flags: u32 = if (opts.nonblock)
@@ -153,11 +156,15 @@ pub fn setSignals(self: @This(), signals: []const std.os.linux.SIG, block: bool)
     var mask = std.os.linux.sigemptyset();
     for (signals) |sig|
         std.os.linux.sigaddset(&mask, sig);
-    if (block and std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, null)) != .SUCCESS)
+    var old_mask = std.os.linux.sigemptyset();
+    if (block and std.os.linux.errno(std.os.linux.sigprocmask(std.os.linux.SIG.BLOCK, &mask, &old_mask)) != .SUCCESS)
         return error.SigprocmaskFailed;
     const rc = std.os.linux.signalfd(self.fd, &mask, 0);
-    if (std.os.linux.errno(rc) != .SUCCESS)
+    if (std.os.linux.errno(rc) != .SUCCESS) {
+        if (block)
+            _ = std.os.linux.sigprocmask(std.os.linux.SIG.SETMASK, &old_mask, null);
         return error.SignalfdFailed;
+    }
 }
 
 pub fn sendSignal(self: @This(), sig: std.os.linux.SIG) !void {

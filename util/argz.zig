@@ -50,14 +50,14 @@ pub const Args = struct {
                 continue;
             }
             if (!positional_only and isFlag(raw)) {
-                if (isNegFlag(raw) or i + 1 >= raw_args.len or isFlag(raw_args[i + 1]))
+                if (isNegFlag(raw) or i + 1 >= raw_args.len or isFlag(raw_args[i + 1]) or std.mem.eql(u8, raw_args[i + 1], "--"))
                     try args.append(gpa, .{ .toggle = .{ flagName(raw) orelse unreachable, !isNegFlag(raw) } })
-                else if (i + 1 <= raw_args.len) {
+                else {
                     try args.append(gpa, .{
                         .key_value = .{ flagName(raw_args[i]) orelse unreachable, raw_args[i + 1] },
                     });
                     skip = true;
-                } else return ArgzParseError.ExpectedArgument;
+                }
             } else try args.append(gpa, .{ .value = raw });
         }
         return .{
@@ -662,7 +662,14 @@ pub const Timestamp = union(enum) {
             sec = std.fmt.parseInt(u64, val[17..19], 10) catch return error.InvalidArgument;
         }
 
-        if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 59)
+        const is_leap = (@rem(year, 4) == 0 and @rem(year, 100) != 0) or (@rem(year, 400) == 0);
+        const max_day: u32 = switch (month) {
+            1, 3, 5, 7, 8, 10, 12 => 31,
+            4, 6, 9, 11 => 30,
+            2 => if (is_leap) 29 else 28,
+            else => return error.InvalidArgument,
+        };
+        if (day < 1 or day > max_day or hour > 23 or min > 59 or sec > 59)
             return error.InvalidArgument;
 
         const y: i64 = if (month <= 2) year - 1 else year;
@@ -683,7 +690,7 @@ pub const Timestamp = union(enum) {
         return switch (self) {
             .epoch => .{ .nanoseconds = 0 },
             .now => std.Io.Clock.now(.real, io),
-            .relative => |d| .{ .nanoseconds = @max(0, std.Io.Clock.now(.real, io).nanoseconds + d.ns) },
+            .relative => |d| .{ .nanoseconds = @max(0, std.Io.Clock.now(.real, io).nanoseconds +| d.ns) },
             .absolute => |ts| ts,
         };
     }

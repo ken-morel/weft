@@ -83,7 +83,7 @@ pub const task_status = task ++ "status";
 /// fmt: workspace, pipeline, deployment (Supervisor exclusive flock)
 pub const task_lock = task ++ "lock";
 ///fmt: workspace, pipeline, duployment
-pub const task_id_string = "{s}-{s}-{f}";
+pub const task_id_string = "{s}:{s}:{f}";
 
 /// fmt: workspace, keep
 pub const keep = workspace_keep ++ "{s}/";

@@ -18,15 +18,22 @@ pub fn request(io: std.Io, environ_map: *const std.process.Environ.Map, req: pro
 
     var rbuf: [256]u8 = undefined;
     var reader = stream.reader(io, &rbuf);
-    reader.interface.readSliceAll(
-        &rbuf,
-    ) catch |err|
-        if (err != error.EndOfStream)
-            return err;
-    var slice: []const u8 = reader.interface.buffered();
-    if (slice.len == 0)
-        slice = &rbuf;
+    var msg_buf: [256]u8 = undefined;
+    var n_read: usize = 0;
+    while (n_read < msg_buf.len) {
+        const n = reader.interface.readSliceShort(msg_buf[n_read..]) catch |err|
+            if (err == error.EndOfStream)
+                break
+            else
+                return err;
+        if (n == 0)
+            break;
+        n_read += n;
+    }
+    if (n_read == 0)
+        return error.EndOfStream;
 
+    var slice: []const u8 = msg_buf[0..n_read];
     const res = try zoto.deserialize(null, &slice, proto.Rm(proto.supervised.Res), .{ .header = true });
     switch (res) {
         .ok => {},

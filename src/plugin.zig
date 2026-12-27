@@ -194,6 +194,14 @@ pub fn Plugin(comptime T: type) type {
                 .reload => {
                     const cfg = loadConfigLeaky(alloc, self.io, config_path, ConfigT) catch |err| {
                         log.err("{s}: failed to reload config from {s}: {any}", .{ @typeName(T), config_path, err });
+                        const data = try zoto.serializeAlloc(
+                            null,
+                            alloc,
+                            proto.Rm(proto.plugin.reload.Res),
+                            .unwrap(err, "Failed to reload plugin config"),
+                            .{},
+                        );
+                        try zocket.send(self.io, data);
                         return;
                     };
                     const reply = handle_reload(&self.inner, &ctx, cfg);

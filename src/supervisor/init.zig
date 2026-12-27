@@ -216,8 +216,12 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
             try mount.bind(host_sock, "run/weft/supervisor.sock", .{ .read_only = false });
 
             try mount.mountFs("proc", "proc", "proc", null, false);
-            try mount.mountFs("tmpfs", "tmp", "tmpfs", "mode=1777", true);
-            try mount.mountFs("tmpfs", "dev/shm", "tmpfs", "mode=1777", false);
+            const tmp_cap: u64 = if (spec.tune.mem.max) |m| @min(m, 512 << 20) else 512 << 20;
+            const shm_cap: u64 = if (spec.tune.mem.max) |m| @min(m, 256 << 20) else 256 << 20;
+            const tmp_opts = try balloc.printSentinel("mode=1777,size={d}", .{tmp_cap}, 0);
+            const shm_opts = try balloc.printSentinel("mode=1777,size={d}", .{shm_cap}, 0);
+            try mount.mountFs("tmpfs", "tmp", "tmpfs", tmp_opts, true);
+            try mount.mountFs("tmpfs", "dev/shm", "tmpfs", shm_opts, false);
 
             inline for (.{ "null", "zero", "full", "random", "urandom" }) |dev| {
                 try rootfs_dir.writeFile(
@@ -339,11 +343,12 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                     },
                     .tmpfs => {
                         try domain.createDirPathOwned(io, rootfs_dir, target, null);
+                        const mount_opts = try balloc.printSentinel("mode=1777,size={d}", .{tmp_cap}, 0);
                         try mount.mountFs(
                             "tmpfs",
                             target_nul,
                             "tmpfs",
-                            "mode=1777",
+                            mount_opts,
                             true,
                         );
                     },
@@ -433,9 +438,10 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                         return error.SymlinkFailed;
                 },
                 .tmpfs => {
-                    var rand: [1 << 5]u8 = undefined;
+                    var rand: [16]u8 = undefined;
                     io.random(&rand);
-                    const tmp_path = try balloc.printSentinel("/tmp/weft-tmp/{s}", .{&std.fmt.bytesToHex(rand, .lower)}, 0);
+                    const scratch_path = try balloc.print(paths.scratch, task.id.wpd());
+                    const tmp_path = try balloc.printSentinel("{s}tmp/{s}", .{ scratch_path, &std.fmt.bytesToHex(rand, .lower) }, 0);
                     try cwd.createDirPath(io, tmp_path);
                     try chown(cwd, tmp_path, uid, uid);
                     const err = std.os.linux.errno(std.os.linux.symlinkat(tmp_path.ptr, cwd_dir.handle, target_nul.ptr));

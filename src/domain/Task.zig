@@ -134,11 +134,33 @@ pub const Id = struct {
     }
 
     pub fn fromString(str: []const u8) ?@This() {
-        var iter = std.mem.splitScalar(u8, str, '-');
+        if (std.mem.indexOfScalar(u8, str, ':')) |first| {
+            const rest = str[first + 1 ..];
+            const second = std.mem.indexOfScalar(u8, rest, ':') orelse return null;
+            const pipeline = rest[0..second];
+            const deployment_str = rest[second + 1 ..];
+            if (std.mem.indexOfScalar(u8, deployment_str, ':') != null)
+                return null;
+            const workspace = str[0..first];
+            if (workspace.len == 0 or pipeline.len == 0)
+                return null;
+            return .{
+                .workspace = workspace,
+                .pipeline = pipeline,
+                .deployment = .parse(deployment_str) catch return null,
+            };
+        }
+        const last = std.mem.lastIndexOfScalar(u8, str, '-') orelse return null;
+        const head = str[0..last];
+        const mid = std.mem.indexOfScalar(u8, head, '-') orelse return null;
+        const workspace = head[0..mid];
+        const pipeline = head[mid + 1 ..];
+        if (workspace.len == 0 or pipeline.len == 0)
+            return null;
         return .{
-            .workspace = iter.next() orelse unreachable,
-            .pipeline = iter.next() orelse return null,
-            .deployment = .parse(iter.next() orelse return null) catch return null,
+            .workspace = workspace,
+            .pipeline = pipeline,
+            .deployment = .parse(str[last + 1 ..]) catch return null,
         };
     }
 };
@@ -360,7 +382,8 @@ pub fn sendInput(self: @This(), gpa: std.mem.Allocator, io: std.Io, data: []cons
         else
             err;
     defer f.close(io);
-    f.writeStreamingAll(io, data);
+    try f.writeStreamingAll(io, data);
+    return true;
 }
 
 pub fn cgroupName(self: @This(), gpa: std.mem.Allocator) ![]const u8 {
@@ -487,13 +510,11 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
         defer proc_dir.close(io);
 
         const ProcEntry = struct { pid: i32, ppid: i32 };
-        var procs: [512]ProcEntry = undefined;
-        var num_procs: usize = 0;
+        var procs: std.ArrayList(ProcEntry) = .empty;
+        defer procs.deinit(gpa);
 
         var iter = proc_dir.iterate();
         while (iter.next(io) catch null) |entry| {
-            if (num_procs >= procs.len)
-                break;
             const pid = std.fmt.parseInt(i32, entry.name, 10) catch continue;
             var path_buf: [64]u8 = undefined;
             const stat_path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch continue;
@@ -503,12 +524,14 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
             var it = std.mem.tokenizeScalar(u8, stat_str[rparen + 1 ..], ' ');
             _ = it.next();
             const ppid = std.fmt.parseInt(i32, it.next() orelse continue, 10) catch continue;
-            procs[num_procs] = .{ .pid = pid, .ppid = ppid };
-            num_procs += 1;
+            procs.append(gpa, .{ .pid = pid, .ppid = ppid }) catch continue;
         }
 
-        var in_tree: [512]bool = @splat(false);
-        p_entry: for (procs[0..num_procs], 0..) |p_entry, i|
+        const in_tree = try gpa.alloc(bool, procs.items.len);
+        defer gpa.free(in_tree);
+        @memset(in_tree, false);
+
+        p_entry: for (procs.items, 0..) |p_entry, i|
             if (p_entry.pid == root_pid) {
                 in_tree[i] = true;
                 break :p_entry;
@@ -517,9 +540,9 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
         var changed = true;
         while (changed) {
             changed = false;
-            for (procs[0..num_procs], 0..) |child, i|
+            for (procs.items, 0..) |child, i|
                 if (!in_tree[i])
-                    parent: for (procs[0..num_procs], 0..) |parent, j|
+                    parent: for (procs.items, 0..) |parent, j|
                         if (in_tree[j] and child.ppid == parent.pid) {
                             in_tree[i] = true;
                             changed = true;
@@ -527,7 +550,7 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
                         };
         }
 
-        for (procs[0..num_procs], 0..) |proc, i| {
+        for (procs.items, 0..) |proc, i| {
             if (!in_tree[i])
                 continue;
             res.pids += 1;
