@@ -174,6 +174,7 @@ pub const task = struct {
             task: Task.Id,
             logs: ?Logs,
             status: Status,
+            status_time: ?std.Io.Timestamp = null,
             usage: ?Task.Usage = null,
             limits: ?Task.Limits = null,
             info: ?Info = null,

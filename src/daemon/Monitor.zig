@@ -47,6 +47,7 @@ pub const Stats = struct {
         status: Task.Status,
         world: ?World.Id = null,
         started: ?std.Io.Timestamp = null,
+        status_time: ?std.Io.Timestamp = null,
         timeout: ?u32 = null,
         mode: []const u8 = "",
         usage: ?Task.Usage = null,
@@ -450,6 +451,14 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
         else
             null;
 
+        const status_time: ?std.Io.Timestamp = if (spec_alloc.print(paths.task_status, tid.wpd()) catch null) |status_path|
+            if (std.Io.Dir.cwd().statFile(io, status_path, .{}) catch null) |st|
+                st.mtime
+            else
+                null
+        else
+            null;
+
         const maybe_spec = task.readSpec(gpa, spec_alloc, io) catch null;
         const timeout: ?u32 = if (maybe_spec) |s| s.timeout else null;
         const mode = try gpa.dupe(u8, if (maybe_spec) |s| s.mode else "");
@@ -463,6 +472,7 @@ fn fetchActiveTasks(gpa: std.mem.Allocator, io: std.Io) ![]const Stats.ActiveTas
             .status = status,
             .world = world,
             .started = started,
+            .status_time = status_time,
             .timeout = timeout,
             .mode = mode,
             .usage = usage,

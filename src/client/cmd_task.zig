@@ -457,14 +457,23 @@ pub fn monitor(
             term.rule(wgraph.WGraph(TaskMonitorRow).width(graph_opts));
             lines += 1;
 
+            var cpu_tot_buf: [32]u8 = undefined;
+            var cpu_usr_buf: [32]u8 = undefined;
+            var cpu_sys_buf: [32]u8 = undefined;
             term.clearLine();
             term.styled(.dim, "status: ", .{});
-            term.print("{s}", .{status_str});
+            if (item.status_time) |st_time| {
+                const age_ns = usage.time.nanoseconds - st_time.nanoseconds;
+                if (age_ns >= 0) {
+                    var age_buf: [32]u8 = undefined;
+                    term.print("{s} ({s})", .{ status_str, formatDuration(&age_buf, age_ns) });
+                } else term.print("{s}", .{status_str});
+            } else term.print("{s}", .{status_str});
             term.styled(.dim, "   cpu total: ", .{});
-            term.print("{d}ms (user {d}ms, sys {d}ms)", .{
-                usage.cpu_usec / 1000,
-                usage.user_usec / 1000,
-                usage.system_usec / 1000,
+            term.print("{s} (user {s}, sys {s})", .{
+                formatDuration(&cpu_tot_buf, @as(i96, usage.cpu_usec) * std.time.ns_per_us),
+                formatDuration(&cpu_usr_buf, @as(i96, usage.user_usec) * std.time.ns_per_us),
+                formatDuration(&cpu_sys_buf, @as(i96, usage.system_usec) * std.time.ns_per_us),
             });
             if (usage.oom_kills > 0) {
                 term.styled(.bright_red, "   oom kills: {d}", .{usage.oom_kills});

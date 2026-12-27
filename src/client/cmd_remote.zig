@@ -519,19 +519,26 @@ pub fn monitor(
                 } else for (stats.active_tasks) |active| {
                     const task_key = try frame_arena.allocator().print("{s}.{s}", .{ active.id.workspace, active.id.pipeline });
                     const dep_str = active.id.deployment.toString();
+                    var st_buf: [32]u8 = undefined;
+                    const status_label = if (active.status_time) |st_time| blk: {
+                        const age_ns = stats.time.nanoseconds - st_time.nanoseconds;
+                        if (age_ns >= 0)
+                            break :blk try frame_arena.allocator().print("{s} {s}", .{ @tagName(active.status), formatDuration(&st_buf, age_ns) });
+                        break :blk @tagName(active.status);
+                    } else @tagName(active.status);
                     term.clearLine();
                     if (active.mode.len > 0)
                         term.styled(Term.taskColor(task_key), "! {s} {s}:{s} ({s})", .{
                             &dep_str,
                             active.mode,
                             task_key,
-                            @tagName(active.status),
+                            status_label,
                         })
                     else
                         term.styled(Term.taskColor(task_key), "! {s} {s} ({s})", .{
                             &dep_str,
                             task_key,
-                            @tagName(active.status),
+                            status_label,
                         });
                     if (active.started) |started| {
                         const up_ns = stats.time.nanoseconds - started.nanoseconds;
@@ -571,12 +578,14 @@ pub fn monitor(
                                 gpa.free(owned_key);
                         }
 
+                        var cpu_tot_buf: [32]u8 = undefined;
                         var mem_buf: [32]u8 = undefined;
                         var swap_buf: [32]u8 = undefined;
+                        const cpu_tot = formatDuration(&cpu_tot_buf, @as(i96, u.cpu_usec) * std.time.ns_per_us);
                         if (cpu_pct) |pct|
-                            term.styled(.dim, "  cpu:{d}%", .{pct})
+                            term.styled(.dim, "  cpu:{d}% ({s})", .{ pct, cpu_tot })
                         else
-                            term.styled(.dim, "  cpu:-", .{});
+                            term.styled(.dim, "  cpu:- ({s})", .{cpu_tot});
                         term.styled(.dim, "  ram:{s}  swap:{s}  pids:{d}", .{
                             formatBytes(&mem_buf, u.memory_bytes) catch "...",
                             formatBytes(&swap_buf, u.swap_bytes) catch "...",

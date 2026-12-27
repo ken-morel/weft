@@ -61,6 +61,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
                         .task = req.task,
                         .logs = null,
                         .status = .not_found,
+                        .status_time = null,
                         .usage = null,
                         .limits = null,
                         .info = null,
@@ -107,6 +108,16 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             };
         } else null;
 
+        const status_time: ?std.Io.Timestamp = if (can_monitor)
+            if (balloc.print(paths.task_status, id.wpd()) catch null) |status_path|
+                if (cwd.statFile(io, status_path, .{}) catch null) |st|
+                    st.mtime
+                else
+                    null
+            else
+                null
+        else
+            null;
         const usage: ?Task.Usage = if (can_monitor) try task.usage(gpa, io) else null;
         const limits: ?Task.Limits = if (req.include_limits) task.limits(gpa, io) else null;
         const info: ?proto.task.poll.Info = if (req.include_info) info: {
@@ -135,6 +146,7 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             .task = req.task,
             .logs = logs,
             .status = status,
+            .status_time = status_time,
             .usage = usage,
             .limits = limits,
             .info = info,
