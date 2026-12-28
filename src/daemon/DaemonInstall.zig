@@ -60,12 +60,13 @@ pub const Scale = bitpack struct(u42) {
     pub const default = template("small") orelse unreachable;
 };
 
-pub const Retention = bitpack struct(u64) {
+pub const Retention = bitpack struct(u65) {
     artifacts: u32 = 2,
     archive: u32 = 10,
+    keep_nar: bool = false,
 };
 
-pub const Config = bitpack struct(u164) {
+pub const Config = bitpack struct(u165) {
     port: u16 = 9338,
     isolate: Isolate = .default,
     scale: Scale = .default,

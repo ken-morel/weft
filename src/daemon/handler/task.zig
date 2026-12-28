@@ -460,7 +460,7 @@ pub fn spawn(daemon: *Daemon, ara: std.mem.Allocator, client_key: Crypt.Key, con
 
         try task.writeSpec(gpa, daemon.io, spec);
 
-        try supervisor.spawnSupervisor(gpa, daemon.io, task.id, config.isolate, config.scale.max_nix_downloads, daemon.world);
+        try supervisor.spawnSupervisor(gpa, daemon.io, task.id, config.isolate, config.scale.max_nix_downloads, config.retention.keep_nar, daemon.world);
     }
 
     return if (try task.pollStatus(gpa, daemon.io, null, .fromMilliseconds(50), .fromSeconds(60))) |_|

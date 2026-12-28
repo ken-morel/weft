@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const errs = @import("errs");
 const paths = @import("../domain/paths.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const formatBytes = @import("sizes").formatBytes;
@@ -330,6 +331,7 @@ fn installResolvedItem(
     io: std.Io,
     client: *std.http.Client,
     item: *ResolvedPkg,
+    keep_nar: bool,
 ) anyerror!void {
     const log = std.log.scoped(.installPackage);
     const pkg_id = item.pkg_id;
@@ -358,7 +360,7 @@ fn installResolvedItem(
 
             const info = item.narinfo orelse break :step error.InvalidNarInfo;
             try downloadNar(gpa, io, client, info, force);
-            try installNar(gpa, io, info);
+            try installNar(gpa, io, info, keep_nar);
             item.installed = true;
         };
 
@@ -394,12 +396,13 @@ fn workerLoop(
     to_install: []const usize,
     next_idx: *std.atomic.Value(usize),
     first_err: *std.atomic.Value(u16),
+    keep_nar: bool,
 ) !void {
     while (first_err.load(.acquire) == 0) {
         const idx = next_idx.fetchAdd(1, .monotonic);
         if (idx >= to_install.len)
             return;
-        installResolvedItem(gpa, io, client, &items[to_install[idx]]) catch |err| {
+        installResolvedItem(gpa, io, client, &items[to_install[idx]], keep_nar) catch |err| {
             if (err != error.Canceled)
                 _ = first_err.cmpxchgStrong(0, @intFromError(err), .acq_rel, .monotonic);
             return err;
@@ -413,6 +416,7 @@ pub fn installPackages(
     client: *std.http.Client,
     pkg_list: []const []const u8,
     max_downloads: u8,
+    keep_nar: bool,
 ) !void {
     if (pkg_list.len == 0)
         return;
@@ -440,7 +444,7 @@ pub fn installPackages(
         _ = try spawn(
             io,
             workerLoop,
-            .{ gpa, io, client, closure.items, to_install.items, &next_idx, &first_err },
+            .{ gpa, io, client, closure.items, to_install.items, &next_idx, &first_err, keep_nar },
             .{ .group = &group },
         );
 
@@ -456,8 +460,9 @@ pub fn installPackage(
     client: *std.http.Client,
     pkg_id: []const u8,
     max_downloads: u8,
+    keep_nar: bool,
 ) !void {
-    return try installPackages(gpa, io, client, &.{pkg_id}, max_downloads);
+    return try installPackages(gpa, io, client, &.{pkg_id}, max_downloads, keep_nar);
 }
 
 fn fetchNarinfoRemote(gpa: std.mem.Allocator, io: std.Io, client: *std.http.Client, hash: []const u8) !NarInfo {
@@ -826,7 +831,7 @@ fn verifyAndUnpack(
         return error.NarHashMismatch;
 }
 
-pub fn installNar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
+pub fn installNar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo, keep_nar: bool) !void {
     const log = std.log.scoped(.nix);
     const cwd: std.Io.Dir = .cwd();
 
@@ -851,13 +856,15 @@ pub fn installNar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
     );
     defer lock.close(io);
 
-    if (cwd.access(io, pkg_store_path, .{})) |_|
-        return
-    else |err| if (err != error.FileNotFound)
-        return err;
-
     const nar_dir = try cwd.openDir(io, paths.weft_nix_nar, .{});
     defer nar_dir.close(io);
+
+    if (cwd.access(io, pkg_store_path, .{})) |_| {
+        if (!keep_nar)
+            _ = try errs.ignore(nar_dir.deleteFile(io, nar_name), error{FileNotFound});
+        return;
+    } else |err| if (err != error.FileNotFound)
+        return err;
 
     const file = try nar_dir.openFile(io, nar_name, .{ .mode = .read_only });
     defer file.close(io);
@@ -891,5 +898,7 @@ pub fn installNar(gpa: std.mem.Allocator, io: std.Io, narinfo: NarInfo) !void {
     }
 
     try std.Io.Dir.renameAbsolute(tmp_path, pkg_store_path, io);
+    if (!keep_nar)
+        _ = try errs.ignore(nar_dir.deleteFile(io, nar_name), error{FileNotFound});
     log.debug("installed {s}", .{pkg_id});
 }

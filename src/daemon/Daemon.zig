@@ -352,6 +352,7 @@ fn recoverActiveTasks(self: *@This()) !void {
                         task.id,
                         config.isolate,
                         config.scale.max_nix_downloads,
+                        config.retention.keep_nar,
                         .{ .id = world },
                     ) catch |err| {
                         if (err == error.Canceled)

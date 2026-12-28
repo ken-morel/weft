@@ -1129,13 +1129,14 @@ struct {
     retention: struct {
         artifacts: u32 = 2,
         archive: u32 = 10,
+        keep_nar: bool = false,
     } = .{},
     log_level: domain.log.Level = .info,
     uid_start: u32 = 60000,
 }
 ```
 
-- `retention`: Number of recent deployments for which the daemon retains harvested output directories (`artifacts`, default `2`) and task status/log records (`archive`, default `10`) per workspace. Enforced automatically whenever a new task is spawned.
+- `retention`: Number of recent deployments for which the daemon retains harvested output directories (`artifacts`, default `2`) and task status/log records (`archive`, default `10`) per workspace, enforced automatically whenever a new task is spawned. When `keep_nar` is `false` (default), downloaded `.nar` archives in `/var/lib/weft/nix/nar/` are deleted after unpacking into `/var/lib/weft/nix/store/`; set `keep_nar = true` to retain them for offline reinstalls.
 - `uid_start`: Starting UID for newly allocated workspace users (default `60000`). Only used to seed `/var/lib/weft/workspace/uid` when that counter file is missing or empty; changing it on an existing host requires updating the counter and existing workspace UIDs manually.
 
 #### Isolation Profiles (`Isolate`)

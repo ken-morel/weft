@@ -13,6 +13,7 @@ pub fn prepare(
     pkg_list: []const []const u8,
     sig_fd: EventFd,
     max_downloads: u8,
+    keep_nar: bool,
 ) !bool {
     if (pkg_list.len == 0)
         return false;
@@ -32,9 +33,9 @@ pub fn prepare(
     var first_err: std.atomic.Value(u16) = .init(0);
 
     _ = try spawn(io, struct {
-        fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, pkgs: []const []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), max_dl: u8) !void {
+        fn run(g: std.mem.Allocator, i: std.Io, c: *std.http.Client, pkgs: []const []const u8, ev: EventFd, err_out: *std.atomic.Value(u16), max_dl: u8, kn: bool) !void {
             defer ev.notify(1) catch {};
-            nix.installPackages(g, i, c, pkgs, max_dl) catch |err| {
+            nix.installPackages(g, i, c, pkgs, max_dl, kn) catch |err| {
                 if (err != error.Canceled)
                     _ = err_out.cmpxchgStrong(
                         0,
@@ -45,7 +46,7 @@ pub fn prepare(
                 return err;
             };
         }
-    }.run, .{ gpa, io, &client, pkg_list, done_ev, &first_err, max_downloads }, .{ .group = &group });
+    }.run, .{ gpa, io, &client, pkg_list, done_ev, &first_err, max_downloads, keep_nar }, .{ .group = &group });
 
     var done: u64 = 0;
     while (done < 1) {
