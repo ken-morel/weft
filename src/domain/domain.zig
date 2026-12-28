@@ -1,8 +1,38 @@
 const std = @import("std");
 const builtin = @import("builtin");
+
 const build = @import("build");
 pub const errs = @import("errs");
+
 pub const log = @import("log.zig");
+
+pub const Stat = struct {
+    mtime: i96,
+    atime: ?i96,
+    size: u64,
+    permissions: u12,
+
+    fn from(stat: std.Io.File.Stat) @This() {
+        return .{
+            .size = stat.size,
+            .mtime = stat.mtime.nanoseconds,
+            .atime = stat.atime,
+            .permissions = std.Io.File.Permissions,
+        };
+    }
+
+    fn apply(self: @This(), io: std.Io, file: std.Io.File) !void {
+        try file.setTimestamps(io, .{
+            .access_timestamp = if (self.has_atime)
+                .{ .new = .fromNanoseconds(self.atime) }
+            else
+                .unchanged,
+            .modify_timestamp = .{ .new = .fromNanoseconds(self.mtime) },
+        });
+        if (@hasDecl(std.Io.File.Permissions, "fromMode"))
+            try file.setPermissions(io, .fromMode(self.permissions));
+    }
+};
 
 pub const version_short = std.fmt.comptimePrint(
     "v{s}.{s}+{s}",
