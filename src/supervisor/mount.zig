@@ -44,6 +44,7 @@ pub const BindOpts = struct {
     allow_exec: bool = false,
     allow_dev: bool = false,
     idmap: ?u32 = null,
+    proc_root: []const u8 = "/proc",
 };
 
 pub fn isolate() !void {
@@ -93,7 +94,7 @@ fn writeProcFile(path: [:0]const u8, data: []const u8) !void {
         return error.IdmapWriteFailed;
 }
 
-fn createIdmapUserns(target_id: u32) !linux.fd_t {
+fn createIdmapUserns(target_id: u32, proc_root: []const u8) !linux.fd_t {
     var fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS)
         return error.IdmapPipeFailed;
@@ -125,13 +126,13 @@ fn createIdmapUserns(target_id: u32) !linux.fd_t {
     const map_data = try std.fmt.bufPrint(&map_buf, "0 {d} 1\n", .{target_id});
 
     var path_buf: [64]u8 = undefined;
-    const uid_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/uid_map", .{pid}, 0);
+    const uid_path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{d}/uid_map", .{ proc_root, pid }, 0);
     try writeProcFile(uid_path, map_data);
 
-    const gid_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/gid_map", .{pid}, 0);
+    const gid_path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{d}/gid_map", .{ proc_root, pid }, 0);
     try writeProcFile(gid_path, map_data);
 
-    const ns_path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/ns/user", .{pid}, 0);
+    const ns_path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{d}/ns/user", .{ proc_root, pid }, 0);
     const ns_rc = linux.openat(
         linux.AT.FDCWD,
         ns_path.ptr,
@@ -161,7 +162,7 @@ pub fn bind(source: [:0]const u8, target: [:0]const u8, opts: BindOpts) !void {
     defer _ = linux.close(tree_fd);
 
     const userns_fd: ?linux.fd_t = if (opts.idmap) |idmap|
-        try createIdmapUserns(idmap)
+        try createIdmapUserns(idmap, opts.proc_root)
     else
         null;
     defer if (userns_fd) |fd| {

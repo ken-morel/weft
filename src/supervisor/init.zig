@@ -349,6 +349,7 @@ pub fn doInit(gpa: std.mem.Allocator, io: std.Io, task: Task, isolate: DaemonIns
                                     uid
                                 else
                                     null,
+                                .proc_root = "proc",
                             },
                         );
                     },
