@@ -306,7 +306,12 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
         var key_buf: [128]u8 = undefined;
         const key = std.fmt.bufPrint(&key_buf, "{s}:{s}.{s}", .{ t.mode, t.remote, t.pipeline }) catch t.pipeline;
         const color = Term.taskColor(key);
-        const duration_ms: u64 = @intCast(@max(t.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
+        const duration_ns: i96 = @max(t.started.durationTo(.now(io, .real)).nanoseconds, 0);
+        const cpu_ns: i96 = @as(i96, t.cpu_ms orelse 0) * std.time.ns_per_ms;
+        var dur_buf: [32]u8 = undefined;
+        var cpu_buf: [32]u8 = undefined;
+        const dur_str = sizes.formatDuration(&dur_buf, duration_ns);
+        const cpu_str = sizes.formatDuration(&cpu_buf, cpu_ns);
 
         switch (t.status) {
             .running => if (t.reported == null or t.reported.? == .preparing)
@@ -314,23 +319,23 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
             .serving => if (t.reported == null)
                 self.term.writeEvent(.green, "{*", " {s} (serving)", .{key})
             else
-                self.term.writeEvent(.green, "*", " {s} (serving, {d}ms)", .{ key, duration_ms }),
+                self.term.writeEvent(.green, "*", " {s} (serving, {s})", .{ key, dur_str }),
             .done => if (t.reported == null)
                 self.term.writeEvent(color, "{}", " {s}", .{key})
             else
-                self.term.writeEvent(.green, "}", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
+                self.term.writeEvent(.green, "}", " {s} ({s}, CPU: {s})", .{ key, dur_str, cpu_str }),
             .failed => if (t.reported == null)
                 self.term.writeEvent(.red, "{#.err", " {s} {s}", .{ key, t.err orelse "<unknown error>" })
             else
-                self.term.writeEvent(.red, "#.err", " {s} ({d}ms, CPU: {d}ms): {s}", .{ key, duration_ms, t.cpu_ms orelse 0, t.err orelse "<unknown error>" }),
+                self.term.writeEvent(.red, "#.err", " {s} ({s}, CPU: {s}): {s}", .{ key, dur_str, cpu_str, t.err orelse "<unknown error>" }),
             .skipped => self.term.writeEvent(.green, if (t.reported == null)
                 "{}.skipped"
             else
-                "}.skipped", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
+                "}.skipped", " {s} ({s}, CPU: {s})", .{ key, dur_str, cpu_str }),
             .killed => self.term.writeEvent(.red, if (t.reported == null)
                 "{}#killed"
             else
-                "}#killed", " {s} ({d}ms, CPU: {d}ms)", .{ key, duration_ms, t.cpu_ms orelse 0 }),
+                "}#killed", " {s} ({s}, CPU: {s})", .{ key, dur_str, cpu_str }),
             .not_found => self.term.writeEvent(color, "#not_found", " {s}", .{key}),
             .preparing, .harvesting, .frozen => {},
         }
@@ -349,18 +354,21 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
             .pulling => self.term.writeEvent(.cyan, "< {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
             .pushing => self.term.writeEvent(.yellow, "> {", " {s}@{s}{s}", .{ a.name, a.remote, comp }),
             .ready => if (a.reported) |prev| {
-                const duration_ms: u64 = @intCast(@max(a.started.durationTo(.now(io, .real)).toMilliseconds(), 0));
+                const duration_ns: i96 = @max(a.started.durationTo(.now(io, .real)).nanoseconds, 0);
+                const duration_ms: u64 = @intCast(@divTrunc(duration_ns, std.time.ns_per_ms));
                 const avg_speed: u64 = if (duration_ms > 0) (a.total * 1000) / duration_ms else a.total;
+                var dur_buf: [32]u8 = undefined;
                 var total_buf: [1 << 5]u8 = undefined;
                 var wire_buf: [1 << 5]u8 = undefined;
                 var speed_buf: [1 << 5]u8 = undefined;
+                const dur_str = sizes.formatDuration(&dur_buf, duration_ns);
                 const total = try sizes.formatBytes(&total_buf, a.total);
                 const wire = try sizes.formatBytes(&wire_buf, a.wire_total);
                 const speed = try sizes.formatSpeedBytes(&speed_buf, avg_speed);
                 if (prev == .pulling)
-                    self.term.writeEvent(.cyan, "< }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed })
+                    self.term.writeEvent(.cyan, "< }", " {s}@{s}{s} ({s}, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, dur_str, total, wire, speed })
                 else if (prev == .pushing)
-                    self.term.writeEvent(.yellow, "> }", " {s}@{s}{s} ({d}ms, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, duration_ms, total, wire, speed });
+                    self.term.writeEvent(.yellow, "> }", " {s}@{s}{s} ({s}, {s} / {s} wire @{s})", .{ a.name, a.remote, comp, dur_str, total, wire, speed });
             },
         }
 
@@ -404,29 +412,35 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
                 .preparing => self.term.styledLn(.dim, "  {s}", .{key}),
                 .running, .serving => {
                     var mem_buf: [32]u8 = undefined;
+                    var dur_buf: [32]u8 = undefined;
+                    var cpu_buf: [32]u8 = undefined;
                     const m_str = if (t.memory_bytes) |mb|
                         sizes.formatBytes(&mem_buf, mb) catch "..."
                     else
                         "--";
-                    const dur = t.started.durationTo(.now(io, .real)).toMilliseconds();
+                    const dur_str = sizes.formatDuration(&dur_buf, @max(t.started.durationTo(.now(io, .real)).nanoseconds, 0));
+                    const cpu_str = sizes.formatDuration(&cpu_buf, @as(i96, t.cpu_ms orelse 0) * std.time.ns_per_ms);
                     const tag = if (t.status == .serving) "*" else "!";
                     self.term.styledLn(
                         Term.taskColor(key),
-                        "{s} {s} ({d}ms, CPU: {d:.1}% / {d}ms, RAM: {s})",
-                        .{ tag, key, dur, t.cpu_pct orelse 0, t.cpu_ms orelse 0, m_str },
+                        "{s} {s} ({s}, CPU: {d:.1}% / {s}, RAM: {s})",
+                        .{ tag, key, dur_str, t.cpu_pct orelse 0, cpu_str, m_str },
                     );
                 },
                 .harvesting => {
                     var mem_buf: [32]u8 = undefined;
+                    var dur_buf: [32]u8 = undefined;
+                    var cpu_buf: [32]u8 = undefined;
                     const m_str = if (t.memory_bytes) |mb|
                         sizes.formatBytes(&mem_buf, mb) catch "..."
                     else
                         "--";
-                    const dur = t.started.durationTo(.now(io, .real)).toMilliseconds();
+                    const dur_str = sizes.formatDuration(&dur_buf, @max(t.started.durationTo(.now(io, .real)).nanoseconds, 0));
+                    const cpu_str = sizes.formatDuration(&cpu_buf, @as(i96, t.cpu_ms orelse 0) * std.time.ns_per_ms);
                     self.term.styledLn(
                         Term.taskColor(key),
-                        "~ {s} (harvesting, {d}ms, CPU: {d}ms, RAM: {s})",
-                        .{ key, dur, t.cpu_ms orelse 0, m_str },
+                        "~ {s} (harvesting, {s}, CPU: {s}, RAM: {s})",
+                        .{ key, dur_str, cpu_str, m_str },
                     );
                 },
                 .frozen => self.term.styledLn(.dim, "* {s} (frozen)", .{key}),
@@ -441,7 +455,8 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
             lines += 1;
             const pct: u32 = @intFromFloat(@max(0.0, @min(100.0, a.percent * 100.0)));
             const comp = compressedUi(a.compress);
-            const idle_ms: u64 = @intCast(@max(0, a.last_progress.durationTo(.now(io, .real)).toMilliseconds()));
+            const idle_ns: i96 = @max(0, a.last_progress.durationTo(.now(io, .real)).nanoseconds);
+            const idle_ms: u64 = @intCast(@divTrunc(idle_ns, std.time.ns_per_ms));
             const effective_speed: u64 = if (idle_ms > 500)
                 a.speed >> @intCast(@min(63, idle_ms / 500))
             else
@@ -449,12 +464,13 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
             var total_buf: [1 << 5]u8 = undefined;
             var wire_buf: [1 << 5]u8 = undefined;
             var speed_buf: [1 << 5]u8 = undefined;
-            var stall_buf: [32]u8 = undefined;
+            var stall_buf: [48]u8 = undefined;
+            var stall_dur_buf: [32]u8 = undefined;
             const total = try sizes.formatBytes(&total_buf, a.total);
             const wire = try sizes.formatBytes(&wire_buf, a.wire_total);
             const speed = try sizes.formatSpeedBytes(&speed_buf, effective_speed);
             const stall = if (idle_ms >= 2000)
-                try std.fmt.bufPrint(&stall_buf, " (stalled {d}s)", .{idle_ms / 1000})
+                try std.fmt.bufPrint(&stall_buf, " (stalled {s})", .{sizes.formatDuration(&stall_dur_buf, idle_ns)})
             else
                 "";
 

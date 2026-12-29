@@ -2,6 +2,6 @@
 
 set -euo pipefail
 
-cp -r "$IN/@site/." ./
+cp -pr "$IN/@site/." ./
 
 bun run --bun check

@@ -8,6 +8,7 @@ const Workspace = @import("../domain/Workspace.zig");
 const supervisor = @import("../supervisor/supervisor.zig");
 const CGroup2 = @import("CGroup2");
 const EventFd = @import("EventFd");
+const sizes = @import("sizes");
 const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
@@ -468,7 +469,8 @@ pub fn run(self: *@This()) !void {
 
     const started: std.Io.Timestamp = .now(self.io, .boot);
     group.cancel(self.io);
-    log.info("stopped in {d}ms", .{started.durationTo(.now(self.io, .boot)).toMilliseconds()});
+    var dur_buf: [32]u8 = undefined;
+    log.info("stopped in {s}", .{sizes.formatDuration(&dur_buf, started.durationTo(.now(self.io, .boot)).nanoseconds)});
 }
 
 pub fn connect(self: *@This(), reader: *std.Io.Reader, writer: *std.Io.Writer) !AuthConn {
