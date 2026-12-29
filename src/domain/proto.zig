@@ -4,8 +4,9 @@ const zoto = @import("zoto");
 
 const Deployment = @import("../client/Deployment.zig");
 const World = @import("../daemon/World.zig");
-const Task = @import("../domain/Task.zig");
-const Weft = @import("../domain/Weft.zig");
+const domain = @import("domain.zig");
+const Task = @import("Task.zig");
+const Weft = @import("Weft.zig");
 const Scope = @import("Scope.zig");
 
 pub const ErrorMessage = struct {
@@ -70,16 +71,15 @@ pub fn Rm(comptime T: type) type {
 }
 
 pub const PackType = enum(u8) {
-    header = 0x7a,
     pull = 0x04,
     push = 0x02,
     folder = 0xab,
+    end_folder = 0xfd,
     file = 0xaa,
+    end_file = 0xfe,
     data = 0xea,
     compressed_data = 0xeb,
     end = 0xff,
-    file_end = 0xfe,
-    folder_end = 0xfd,
 };
 pub const Pack = union(PackType) {
     pub const Pull = bitpack struct(u8) {
@@ -91,58 +91,33 @@ pub const Pack = union(PackType) {
         total_files: u64,
         __pad: u7 = 0,
     };
-    pub const File = bitpack struct(u2) {
-        mtime: i96,
-        atime: i96,
+    pub const File = struct {
+        path: []const u8,
         size: u64,
-        permissions: u12,
-        has_atime: bool,
-        __pad: u3 = 0,
-
-        fn from(stat: std.Io.File.Stat) @This() {
-            return .{
-                .size = stat.size,
-                .mtime = stat.mtime.nanoseconds,
-                .atime = if (stat.atime) |a| a.nanoseconds else 0,
-                .permissions = if (@hasDecl(std.Io.File.Permissions, "toMode"))
-                    @truncate(stat.permissions.toMode())
-                else
-                    0,
-                .has_atime = stat.atime != null,
-            };
-        }
-
-        fn apply(self: @This(), io: std.Io, file: std.Io.File) !void {
-            try file.setTimestamps(io, .{
-                .access_timestamp = if (self.has_atime)
-                    .{ .new = .fromNanoseconds(self.atime) }
-                else
-                    .unchanged,
-                .modify_timestamp = .{ .new = .fromNanoseconds(self.mtime) },
-            });
-            if (@hasDecl(std.Io.File.Permissions, "fromMode"))
-                try file.setPermissions(io, .fromMode(self.permissions));
-        }
+        stat: domain.Stat,
     };
-    const hash = zoto.hashType(@This());
+    pub const Folder = struct {
+        path: []const u8,
+        stat: domain.Stat,
+    };
+    pub const hash = zoto.hashType(@This());
 
-    header,
     pull: Pull,
     push: Push,
-    folder,
-    file,
-    data,
-    compressed_data,
+    folder: Folder,
+    end_folder,
+    file: File,
+    end_file,
+    data: []const u8,
+    compressed_data: []const u8,
     end,
-    file_end,
-    folder_end,
 };
 
 pub const artifact = struct {
     pub const push = struct {
         pub const Req = struct { id: Task.Id };
         pub const Res = struct {};
-        pub const hash = zoto.hashType(struct { Req, Res });
+        pub const hash = zoto.hashType(struct { Req, Res, Pack });
     };
     pub const has = struct {
         pub const Req = struct {
@@ -158,7 +133,7 @@ pub const artifact = struct {
             id: Task.Id,
         };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hashType(struct { Req, Res, Pack });
     };
 };
 pub const cache = struct {
@@ -169,12 +144,12 @@ pub const cache = struct {
     pub const push = struct {
         pub const Req = struct { id: Id };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hashType(struct { Req, Res, Pack });
     };
     pub const pull = struct {
         pub const Req = struct { id: Id };
         pub const Res = struct {};
-        const hash = zoto.hashType(struct { Req, Res });
+        const hash = zoto.hashType(struct { Req, Res, Pack });
     };
     pub const has = struct {
         pub const Req = struct { id: Id };

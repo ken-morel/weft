@@ -9,28 +9,47 @@ pub const log = @import("log.zig");
 pub const Stat = struct {
     mtime: i96,
     atime: ?i96,
-    size: u64,
     permissions: u12,
 
-    fn from(stat: std.Io.File.Stat) @This() {
+    pub fn from(stat: std.Io.File.Stat) @This() {
         return .{
-            .size = stat.size,
             .mtime = stat.mtime.nanoseconds,
-            .atime = stat.atime,
-            .permissions = std.Io.File.Permissions,
+            .atime = if (stat.atime) |a|
+                a.nanoseconds
+            else
+                null,
+            .permissions = if (@hasDecl(std.Io.File.Permissions, "toMode"))
+                @truncate(stat.permissions.toMode())
+            else
+                0,
         };
     }
 
-    fn apply(self: @This(), io: std.Io, file: std.Io.File) !void {
+    pub fn applyFile(self: @This(), io: std.Io, file: std.Io.File) !void {
         try file.setTimestamps(io, .{
-            .access_timestamp = if (self.has_atime)
-                .{ .new = .fromNanoseconds(self.atime) }
+            .access_timestamp = if (self.atime) |a|
+                .{ .new = .fromNanoseconds(a) }
             else
                 .unchanged,
             .modify_timestamp = .{ .new = .fromNanoseconds(self.mtime) },
         });
-        if (@hasDecl(std.Io.File.Permissions, "fromMode"))
-            try file.setPermissions(io, .fromMode(self.permissions));
+        if (comptime @hasDecl(std.Io.File.Permissions, "fromMode"))
+            if (self.permissions != 0)
+                try file.setPermissions(io, .fromMode(self.permissions));
+    }
+
+    pub fn applyDir(self: @This(), io: std.Io, root: std.Io.Dir, sub_path: []const u8) !void {
+        try root.setTimestamps(io, sub_path, .{
+            .follow_symlinks = false,
+            .access_timestamp = if (self.atime) |a|
+                .{ .new = .fromNanoseconds(a) }
+            else
+                .unchanged,
+            .modify_timestamp = .{ .new = .fromNanoseconds(self.mtime) },
+        });
+        if (comptime @hasDecl(std.Io.File.Permissions, "fromMode"))
+            if (self.permissions != 0)
+                try root.setFilePermissions(io, sub_path, .fromMode(self.permissions), .{});
     }
 };
 

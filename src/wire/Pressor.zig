@@ -1,7 +1,9 @@
 const std = @import("std");
 
+const Connection = @import("Connection.zig");
+
 const window_size = 64 << 10;
-pub const chunk_size = (64 << 10) - 128;
+pub const chunk_size = Connection.max_packet_size - 4;
 pub const buffer_size = window_size;
 
 pub fn init(buffer: []u8) @This() {
