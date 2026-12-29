@@ -76,11 +76,11 @@ weft env build
 Prebuilt static binaries are published for Linux `x86_64` and `aarch64`:
 
 ```bash
-curl -fsSL "https://github.com/ken-morel/weft/releases/latest/download/weft-linux-$(uname -m).tar.gz" | sudo tar -xz -C /usr/local/bin
+curl -fsSL "https://github.com/ken-morel/weft/releases/download/nightly/weft-linux-$(uname -m).tar.gz" | sudo tar -xz -C /usr/local/bin
 sudo chmod +x /usr/local/bin/weft
 ```
 
-For nightly builds, replace `latest/download` with `download/nightly`.
+For the latest stable release, replace `download/nightly` with `latest/download`.
 
 ### Building from Source
 
@@ -493,14 +493,16 @@ weft remote monitor prod -samples 5 --raw | weft zoto decode --json
 
 Installs, runs, reloads, and administers the **local** Weft daemon on a host (requires root).
 
-#### `weft daemon install [template]`
+#### `weft daemon install [template] [--setup-cgroups]`
 
 Installs the running `weft` binary to `/usr/local/bin/weft`, writes `/etc/weft/weft.zon`, hardlinks host coreutils into `/var/lib/weft/bin/`, registers the invoking user's client key as `sudo`, and configures and starts the service under `systemd`, `runit`, `openrc`, or a detached background process (`none`).
 
 - `template`: Hyphen-separated combination of an isolation profile (`kvm`, `lxc`, `vz`), a scale profile (`atomic`, `tiny`, `small`, `large`), and/or a TCP port number (e.g. `kvm-small`, `lxc-large-9338`, `vz-tiny`).
+- `--setup-cgroups`: When the selected isolation profile enables `isolate.cgroups` (such as the default `kvm` profile) and cgroups v2 is not yet mounted at `/sys/fs/cgroup`, automatically configures and mounts unified cgroups v2 (on OpenRC/Alpine: sets `rc_cgroup_mode="unified"` in `/etc/rc.conf`, enables `cgroups` in `sysinit`, and starts `cgroups`; on other init systems: mounts `cgroup2` at `/sys/fs/cgroup`). Without this flag, `weft daemon install` exits with setup instructions if `/sys/fs/cgroup/cgroup.subtree_control` is missing.
 
 ```bash
 sudo weft daemon install kvm-large
+sudo weft daemon install kvm-large --setup-cgroups
 sudo weft daemon install lxc-small-9400
 ```
 

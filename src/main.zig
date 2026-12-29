@@ -91,10 +91,13 @@ const Argz = union(enum) {
                 \\
                 \\Examples:
                 \\  sudo weft daemon install kvm-large
+                \\  sudo weft daemon install kvm-large --setup-cgroups
                 \\  sudo weft daemon install lxc-small-9400
             ;
             pub const doc_template = "Hyphen-separated profile: <isolate>[-<scale>][-<port>] (isolates: kvm, lxc, vz; scales: atomic, tiny, small, large)";
+            pub const doc_setup_cgroups = "Automatically configure and mount cgroups v2 when isolate.cgroups is enabled";
             template: ?[]const u8 = null,
+            setup_cgroups: bool = false,
         },
         run: struct {
             pub const doc =
@@ -645,7 +648,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
         .daemon => |d| if (include_daemon) switch (d) {
             .install => |i| {
-                try DaemonInstall.install(gpa, io, &environ_map, i.template);
+                try DaemonInstall.install(gpa, io, &environ_map, i.template, i.setup_cgroups);
             },
             .run => {
                 try Daemon.start(gpa, io);

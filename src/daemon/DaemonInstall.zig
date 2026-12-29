@@ -312,7 +312,105 @@ pub const InitSystem = enum {
     }
 };
 
-pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, template: ?[]const u8) !void {
+fn isCgroupV2Mounted(io: std.Io) !bool {
+    const cwd = std.Io.Dir.cwd();
+    if (cwd.access(io, "/sys/fs/cgroup/cgroup.subtree_control", .{})) |_|
+        return true
+    else |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    }
+}
+
+fn configureOpenRcUnifiedCgroups(alloc: std.mem.Allocator, io: std.Io) !void {
+    const log = std.log.scoped(.daemon_install);
+    const cwd = std.Io.Dir.cwd();
+    const rc_conf_path = "/etc/rc.conf";
+    const unified_line = "rc_cgroup_mode=\"unified\"";
+
+    const existing = cwd.readFileAlloc(io, rc_conf_path, alloc, .limited(1 << 20)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+
+    var out: std.ArrayList(u8) = .empty;
+    var replaced = false;
+    var lines = std.mem.splitScalar(u8, existing, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first)
+            try out.append(alloc, '\n');
+        first = false;
+
+        const trimmed = std.mem.trimStart(u8, line, " \t");
+        if (!replaced and (std.mem.startsWith(u8, trimmed, "rc_cgroup_mode=") or
+            std.mem.startsWith(u8, trimmed, "#rc_cgroup_mode=")))
+        {
+            try out.appendSlice(alloc, unified_line);
+            replaced = true;
+        } else {
+            try out.appendSlice(alloc, line);
+        }
+    }
+    if (!replaced) {
+        if (out.items.len > 0 and out.items[out.items.len - 1] != '\n')
+            try out.append(alloc, '\n');
+        try out.appendSlice(alloc, unified_line);
+        try out.append(alloc, '\n');
+    }
+
+    var atomic = try cwd.createFileAtomic(io, rc_conf_path, .{ .replace = true });
+    defer atomic.deinit(io);
+    try atomic.file.writeStreamingAll(io, out.items);
+    try atomic.replace(io);
+
+    log.info("configured {s} with {s}", .{ rc_conf_path, unified_line });
+    _ = try InitSystem._do(io, &.{ "rc-update", "add", "cgroups", "sysinit" });
+    _ = try InitSystem._do(io, &.{ "rc-service", "cgroups", "start" });
+}
+
+fn ensureCgroupV2(alloc: std.mem.Allocator, io: std.Io, pid1: InitSystem, setup_cgroups: bool) !void {
+    const log = std.log.scoped(.daemon_install);
+    if (try isCgroupV2Mounted(io))
+        return;
+
+    if (setup_cgroups) {
+        log.info("cgroup v2 is not mounted at /sys/fs/cgroup; configuring automatically", .{});
+        switch (pid1) {
+            .openrc => try configureOpenRcUnifiedCgroups(alloc, io),
+            .systemd, .runit, .none => {
+                try std.Io.Dir.cwd().createDirPath(io, "/sys/fs/cgroup");
+                _ = try InitSystem._do(io, &.{ "mount", "-t", "cgroup2", "none", "/sys/fs/cgroup" });
+                log.warn("mounted cgroup2 at /sys/fs/cgroup; persist it across reboots in /etc/fstab (`cgroup2 /sys/fs/cgroup cgroup2 defaults 0 0`)", .{});
+            },
+        }
+        if (try isCgroupV2Mounted(io))
+            return;
+        log.err("cgroup v2 is still not mounted at /sys/fs/cgroup after automatic setup", .{});
+        return error.CgroupV2NotMounted;
+    }
+
+    switch (pid1) {
+        .openrc => log.err(
+            \\cgroup v2 is not mounted at /sys/fs/cgroup (required by isolate.cgroups = true).
+            \\To enable unified cgroups v2 on OpenRC, set `rc_cgroup_mode="unified"` in /etc/rc.conf and run:
+            \\  rc-update add cgroups sysinit && rc-service cgroups start
+            \\Or re-run with `--setup-cgroups` to configure it automatically:
+            \\  sudo weft daemon install --setup-cgroups
+            \\Or use a template without cgroups (e.g. `sudo weft daemon install lxc`).
+        , .{}),
+        .systemd, .runit, .none => log.err(
+            \\cgroup v2 is not mounted at /sys/fs/cgroup (required by isolate.cgroups = true).
+            \\Mount cgroup v2 at /sys/fs/cgroup (e.g. `mount -t cgroup2 none /sys/fs/cgroup` and add
+            \\`cgroup2 /sys/fs/cgroup cgroup2 defaults 0 0` to /etc/fstab, or boot with `systemd.unified_cgroup_hierarchy=1`),
+            \\re-run with `--setup-cgroups` to mount it now,
+            \\or use a template without cgroups (e.g. `sudo weft daemon install lxc`).
+        , .{}),
+    }
+    return error.CgroupV2NotMounted;
+}
+
+pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, template: ?[]const u8, setup_cgroups: bool) !void {
     const log = std.log.scoped(.daemon_install);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -323,6 +421,15 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
         log.err("No supported init system found", .{});
         return error.NoInitSystemFound;
     };
+
+    var config = try Config.fromTemplate(template);
+    if (readConfig(alloc, io)) |c| {
+        config.port = c.port;
+    } else |err| if (err != error.FileNotFound)
+        return err;
+
+    if (config.isolate.cgroups)
+        try ensureCgroupV2(alloc, io, pid1, setup_cgroups);
 
     const should_stop = if (pid1 == .systemd)
         if (cwd.access(io, "/etc/systemd/system/weft.service", .{})) |_|
@@ -354,13 +461,6 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
     log.debug("installed binary to {s}", .{weft_binary});
 
     write_config: {
-        var config = try Config.fromTemplate(template);
-
-        if (readConfig(alloc, io)) |c| {
-            config.port = c.port;
-        } else |err| if (err != error.FileNotFound)
-            return err;
-
         try cwd.createDirPath(io, paths.weft_config);
 
         var config_file = try cwd.createFileAtomic(io, paths.weft_config_file, .{

@@ -428,7 +428,11 @@ pub fn run(self: *@This()) !void {
     if (self.config.clone(self.io).isolate.cgroups) init_cgroup: {
         var root_cg = CGroup2.initAbsoluteTake("/sys/fs/cgroup");
         for ([_][]const u8{ "+cpu", "+memory", "+io", "+pids" }) |ctrl|
-            try root_cg.subtreeControlSet(self.gpa, self.io, ctrl);
+            root_cg.subtreeControlSet(self.gpa, self.io, ctrl) catch |err| {
+                if (err == error.FileNotFound)
+                    log.err("cgroup v2 is not mounted at /sys/fs/cgroup (missing /sys/fs/cgroup/cgroup.subtree_control); mount cgroup2 or set isolate.cgroups = false in {s}", .{paths.weft_config_file});
+                return err;
+            };
 
         var weft_cg = try CGroup2.init(self.gpa, "weft");
         defer weft_cg.deinit(self.gpa);
