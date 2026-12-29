@@ -41,7 +41,7 @@ jobs:
         with:
           version: master
 
-      - name: Build Weft (ReleaseSafe, ReleaseSmall, Debug)
+      - name: Build Weft (ReleaseSafe)
         env:
           TARGET_OS: ${{ matrix.os }}
           TARGET_ARCH: ${{ matrix.arch }}
@@ -50,36 +50,21 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          build_mode() {
-            local opt="$1"
-            local suffix="$2"
-            shift 2
+          out_dir="zig-out-${TARGET_TRIPLE}-ReleaseSafe"
+          stage_dir="stage-${TARGET_TRIPLE}-ReleaseSafe"
+          rm -rf "$out_dir" "$stage_dir"
+          mkdir -p "$stage_dir"
 
-            local out_dir="zig-out-${TARGET_TRIPLE}-${opt}"
-            local stage_dir="stage-${TARGET_TRIPLE}-${opt}"
-            rm -rf "$out_dir" "$stage_dir"
-            mkdir -p "$stage_dir"
+          zig build -Doptimize=ReleaseSafe -Dtarget="$TARGET_TRIPLE" -p "$out_dir"
 
-            zig build -Doptimize="$opt" -Dtarget="$TARGET_TRIPLE" "$@" -p "$out_dir"
-
-            if [ "$TARGET_OS" = "windows" ]; then
-              local bin_name="weft${suffix}.exe"
-              cp "${out_dir}/bin/weft.exe" "${stage_dir}/${bin_name}"
-              if [ "$opt" = "Debug" ] && [ -f "${out_dir}/bin/weft.pdb" ]; then
-                cp "${out_dir}/bin/weft.pdb" "${stage_dir}/weft${suffix}.pdb"
-              fi
-              (cd "$stage_dir" && zip -q "../dist/weft-${TARGET_OS}-${TARGET_ARCH}${suffix}.zip" *)
-            else
-              local bin_name="weft${suffix}"
-              cp "${out_dir}/bin/weft" "${stage_dir}/${bin_name}"
-              chmod +x "${stage_dir}/${bin_name}"
-              tar -czf "dist/weft-${TARGET_OS}-${TARGET_ARCH}${suffix}.tar.gz" -C "$stage_dir" "$bin_name"
-            fi
-          }
-
-          build_mode ReleaseSafe ""
-          build_mode ReleaseSmall "-small"
-          build_mode Debug "-debug" -Dllvm=true
+          if [ "$TARGET_OS" = "windows" ]; then
+            cp "${out_dir}/bin/weft.exe" "${stage_dir}/weft.exe"
+            (cd "$stage_dir" && zip -q "../dist/weft-${TARGET_OS}-${TARGET_ARCH}.zip" *)
+          else
+            cp "${out_dir}/bin/weft" "${stage_dir}/weft"
+            chmod +x "${stage_dir}/weft"
+            tar -czf "dist/weft-${TARGET_OS}-${TARGET_ARCH}.tar.gz" -C "$stage_dir" weft
+          fi
 
           ls -lh dist/
 
