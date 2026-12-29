@@ -1,6 +1,7 @@
 const std = @import("std");
 const errs = @import("errs");
 
+const domain = @import("../domain/domain.zig");
 const proto = @import("../domain/proto.zig");
 const Term = @import("../domain/Term.zig");
 const argz = @import("argz");
@@ -92,6 +93,7 @@ pub fn install(
     const alloc = arena.allocator();
 
     const target = try parseTargetLeaky(alloc, ssh_target);
+    log.info("local weft version: {s}", .{domain.version_desc});
 
     if (version) |tag| {
         if (!isSafeTag(tag)) {
@@ -184,6 +186,24 @@ pub fn install(
             return error.RemoteInstallFailed;
         }
     }
+
+    var ver_argv: std.ArrayList([]const u8) = .empty;
+    try ver_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
+    if (target.port) |p|
+        try ver_argv.appendSlice(alloc, &.{ "-p", p });
+    try ver_argv.appendSlice(alloc, &.{
+        "--",
+        target.ssh_dest,
+        "/usr/local/bin/weft",
+        "version",
+    });
+    const ver_res = try std.process.run(alloc, io, .{
+        .argv = ver_argv.items,
+    });
+    if (ver_res.term == .exited and ver_res.term.exited == 0)
+        log.info("installed remote weft version: {s}", .{std.mem.trim(u8, ver_res.stdout, " \t\r\n")})
+    else
+        log.warn("could not query remote weft version (exit {any})", .{ver_res.term});
 
     log.info("running daemon install on {s}...", .{target.ssh_dest});
     var daemon_argv: std.ArrayList([]const u8) = .empty;
