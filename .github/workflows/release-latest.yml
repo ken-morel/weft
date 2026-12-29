@@ -55,7 +55,12 @@ jobs:
           rm -rf "$out_dir" "$stage_dir"
           mkdir -p "$stage_dir"
 
-          zig build -Doptimize=ReleaseSafe -Dtarget="$TARGET_TRIPLE" -p "$out_dir"
+          zig build \
+            -Doptimize=ReleaseSafe \
+            -Dtarget="$TARGET_TRIPLE" \
+            -Dgit-commit="$(git rev-parse --short=8 HEAD)" \
+            -Dbuild-time="$(date -u '+%Y-%m-%d %H:%M UTC')" \
+            -p "$out_dir"
 
           if [ "$TARGET_OS" = "windows" ]; then
             cp "${out_dir}/bin/weft.exe" "${stage_dir}/weft.exe"

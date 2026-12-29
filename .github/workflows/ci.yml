@@ -27,7 +27,10 @@ jobs:
           version: master
 
       - name: Build Weft (Debug)
-        run: zig build
+        run: |
+          zig build \
+            -Dgit-commit="$(git rev-parse --short=8 HEAD)" \
+            -Dbuild-time="$(date -u '+%Y-%m-%d %H:%M UTC')"
 
       - name: Smoke test built binary
         run: |

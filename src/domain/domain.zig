@@ -53,22 +53,34 @@ pub const Stat = struct {
     }
 };
 
-pub const version_short = std.fmt.comptimePrint(
-    "v{s}.{s}+{s}",
-    .{
-        build.version_str,
-        @tagName(builtin.mode),
-        build.git_commit,
-    },
-);
+pub const version_short = if (build.git_commit) |c|
+    std.fmt.comptimePrint(
+        "v{s}.{s}+{s}",
+        .{
+            build.version_str,
+            @tagName(builtin.mode),
+            c,
+        },
+    )
+else
+    std.fmt.comptimePrint(
+        "v{s}.{s}",
+        .{
+            build.version_str,
+            @tagName(builtin.mode),
+        },
+    );
 
-pub const version_desc = std.fmt.comptimePrint(
-    "{s} from {s}",
-    .{
-        version_short,
-        build.build_time,
-    },
-);
+pub const version_desc = if (build.build_time) |t|
+    std.fmt.comptimePrint(
+        "{s} from {s}",
+        .{
+            version_short,
+            t,
+        },
+    )
+else
+    version_short;
 
 pub fn randomSecure(io: std.Io, buf: []u8) !void {
     return try io.randomSecure(buf);
