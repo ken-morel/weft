@@ -88,6 +88,7 @@ pub fn createSourcesLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: st
         var walker: Walker = try .init(&arena, io, walk_root);
         defer walker.deinit(io, &arena);
 
+        var dir_stats: std.ArrayList(struct { path: []const u8, stat: domain.Stat }) = .empty;
         while (try walker.next(&arena, io)) |entry| {
             const path, const is_dir = switch (entry) {
                 .file => |p| .{ p, false },
@@ -103,18 +104,36 @@ pub fn createSourcesLeaky(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: st
                     continue;
             }
             switch (entry) {
-                .file => |p| try walk_root.copyFile(
-                    p,
-                    temp_dir,
-                    p,
-                    io,
-                    .{
-                        .make_path = true,
-                        .replace = true,
-                    },
-                ),
-                .dir => |p| try temp_dir.createDirPath(io, p),
+                .file => |p| {
+                    const stat: domain.Stat = .from(try walk_root.statFile(io, p, .{ .follow_symlinks = false }));
+                    try walk_root.copyFile(
+                        p,
+                        temp_dir,
+                        p,
+                        io,
+                        .{
+                            .make_path = true,
+                            .replace = true,
+                        },
+                    );
+                    try stat.applyDir(io, temp_dir, p);
+                },
+                .dir => |p| {
+                    const stat: domain.Stat = .from(try walk_root.statFile(io, p, .{ .follow_symlinks = false }));
+                    try temp_dir.createDirPath(io, p);
+                    try dir_stats.append(alloc, .{
+                        .path = try alloc.dupe(u8, p),
+                        .stat = stat,
+                    });
+                },
             }
+        }
+
+        var idx = dir_stats.items.len;
+        while (idx > 0) {
+            idx -= 1;
+            const entry = dir_stats.items[idx];
+            try entry.stat.applyDir(io, temp_dir, entry.path);
         }
 
         try std.Io.Dir.cwd().rename(
