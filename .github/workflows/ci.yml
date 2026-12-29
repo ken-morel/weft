@@ -26,8 +26,8 @@ jobs:
         with:
           version: master
 
-      - name: Build Weft (ReleaseSafe)
-        run: zig build -Doptimize=ReleaseSafe
+      - name: Build Weft (Debug)
+        run: zig build
 
       - name: Smoke test built binary
         run: |
