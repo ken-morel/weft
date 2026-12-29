@@ -1,0 +1,2 @@
+#!/bin/sh
+zig build -Dgit-commit="$(git rev-parse --short=8 HEAD)" -Dbuild-time="$(date -u '+%Y-%m-%d %H:%M UTC')"

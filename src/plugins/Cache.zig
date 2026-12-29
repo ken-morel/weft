@@ -126,6 +126,19 @@ const presets = [_]Preset{
         .vars = &.{.{ "GRADLE_USER_HOME", "/cache/gradle" }},
     },
     .{
+        .key = "android",
+        .mount_target = "cache/android",
+        .vars = &.{
+            .{ "ANDROID_HOME", "/cache/android" },
+            .{ "ANDROID_SDK_ROOT", "/cache/android" },
+            .{ "ANDROID_USER_HOME", "/cache/android/.android" },
+        },
+        .paths = &.{
+            "/cache/android/cmdline-tools/latest/bin",
+            "/cache/android/platform-tools",
+        },
+    },
+    .{
         .key = "zig",
         .mount_target = "cache/zig",
         .vars = &.{.{ "ZIG_GLOBAL_CACHE_DIR", "/cache/zig" }},

@@ -121,6 +121,9 @@ pub fn queryPackage(
 
     var req = try client.request(.GET, try .parse(url_w.written()), .{
         .redirect_behavior = @fromBackingInt(@intCast(5)),
+        .headers = .{
+            .accept_encoding = .omit,
+        },
         .extra_headers = &.{
             .{ .name = "Accept", .value = "application/json" },
         },
@@ -173,6 +176,9 @@ pub fn search(
 
     var req = try client.request(.GET, try .parse(url_w.written()), .{
         .redirect_behavior = @fromBackingInt(@intCast(5)),
+        .headers = .{
+            .accept_encoding = .omit,
+        },
         .extra_headers = &.{
             .{ .name = "Accept", .value = "application/json" },
         },
