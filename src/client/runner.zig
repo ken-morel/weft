@@ -846,19 +846,68 @@ pub fn spawnStep(
     fetcher: *Fetcher,
     step: Deployment.Step,
 ) !void {
-    const log = std.log.scoped(.spawn);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
     var retryable = false;
     var canceled = false;
-    errdefer if (!canceled)
-        failStep(ara, io, depl, dep, view, project, step, "failed to spawn task", error.TaskSpawnError, if (retryable) pipeline.retries else 0);
+    var fail_msg: ?[]const u8 = null;
 
-    if (!dep.config.hasMode(step.mode))
+    spawnStepInner(
+        gpa,
+        ara,
+        alloc,
+        io,
+        view,
+        project,
+        depl,
+        dep,
+        remote,
+        pipeline,
+        fetcher,
+        step,
+        &retryable,
+        &canceled,
+        &fail_msg,
+    ) catch |err| {
+        if (!canceled) {
+            var err_buf: [256]u8 = undefined;
+            const msg = fail_msg orelse
+                (std.fmt.bufPrint(&err_buf, "failed to spawn task: {s}", .{@errorName(err)}) catch "failed to spawn task");
+            failStep(ara, io, depl, dep, view, project, step, msg, error.TaskSpawnError, if (retryable) pipeline.retries else 0);
+        }
+        return err;
+    };
+}
+
+fn spawnStepInner(
+    gpa: std.mem.Allocator,
+    ara: std.mem.Allocator,
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    view: *View,
+    project: Project,
+    depl: *std.Io.Mutex,
+    dep: *Deployment,
+    remote: *const Remote,
+    pipeline: *const Weft.Pipeline,
+    fetcher: *Fetcher,
+    step: Deployment.Step,
+    retryable: *bool,
+    canceled: *bool,
+    fail_msg: *?[]const u8,
+) !void {
+    const log = std.log.scoped(.spawn);
+
+    if (!dep.config.hasMode(step.mode)) {
+        const valid_modes = std.mem.join(alloc, ", ", dep.config.modes) catch "";
+        fail_msg.* = std.fmt.allocPrint(alloc, "invalid mode '{s}' (valid modes: {s})", .{ step.mode, valid_modes }) catch null;
+        log.err("invalid mode '{s}' for pipeline '{s}' (valid modes: {s})", .{ step.mode, pipeline.name, valid_modes });
         return error.InvalidMode;
+    }
 
     if (!pipeline.matchesRemote(remote.*)) {
+        fail_msg.* = std.fmt.allocPrint(alloc, "pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name }) catch null;
         log.err("pipeline '{s}' cannot run on remote '{s}' (does not match .on)", .{ pipeline.name, remote.name });
         return error.InvalidRemote;
     }
@@ -906,7 +955,7 @@ pub fn spawnStep(
         project.env,
         script_content,
     );
-    retryable = true;
+    retryable.* = true;
 
     if (plan.base.inputs.len > 0)
         log.debug("uploading {d} input(s) for '{s}' to '{s}'", .{ plan.base.inputs.len, step.pipeline, step.remote });
@@ -923,13 +972,13 @@ pub fn spawnStep(
         for (0..3) |attempt| {
             if (attempt > 0)
                 std.Io.sleep(io, .fromSeconds(2), .awake) catch |err| {
-                    canceled = true;
+                    canceled.* = true;
                     return err;
                 };
 
             var conn = fetcher.clients.connect(io, remote.address) catch |err| {
                 if (err == error.Canceled or err == error.OutOfMemory) {
-                    canceled = err == error.Canceled;
+                    canceled.* = err == error.Canceled;
                     return err;
                 }
                 last_err = @errorName(err);
@@ -941,7 +990,7 @@ pub fn spawnStep(
 
             conn.sendObject(buffer, proto.Request, .task_spawn) catch |err| {
                 if (err == error.Canceled or err == error.OutOfMemory) {
-                    canceled = err == error.Canceled;
+                    canceled.* = err == error.Canceled;
                     return err;
                 }
                 last_err = @errorName(err);
@@ -953,7 +1002,7 @@ pub fn spawnStep(
                 .plan = plan,
             }) catch |err| {
                 if (err == error.Canceled or err == error.OutOfMemory) {
-                    canceled = err == error.Canceled;
+                    canceled.* = err == error.Canceled;
                     return err;
                 }
                 last_err = @errorName(err);
@@ -967,7 +1016,7 @@ pub fn spawnStep(
                 proto.Rm(proto.task.spawn.Res),
             ) catch |err| {
                 if (err == error.Canceled or err == error.OutOfMemory) {
-                    canceled = err == error.Canceled;
+                    canceled.* = err == error.Canceled;
                     return err;
                 }
                 last_err = @errorName(err);
