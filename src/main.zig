@@ -496,8 +496,8 @@ const Argz = union(enum) {
             pub const doc_extra = "Extra arguments passed to `weft daemon install` on the remote (e.g. kvm-small)";
 
             ssh: []const u8,
-            v: ?[]const u8 = null,
             extra: [][]const u8 = &.{},
+            v: ?[]const u8 = null,
         },
         monitor: struct {
             pub const doc =
