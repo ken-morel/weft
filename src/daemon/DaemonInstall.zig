@@ -422,11 +422,17 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
         return error.NoInitSystemFound;
     };
 
-    var config = try Config.fromTemplate(template);
-    if (readConfig(alloc, io)) |c| {
-        config.port = c.port;
-    } else |err| if (err != error.FileNotFound)
-        return err;
+    var existing_config = false;
+    const config = if (readConfig(alloc, io)) |c| blk: {
+        existing_config = true;
+        if (template) |t|
+            log.warn("existing daemon config found at {s}; ignoring template '{s}'", .{ paths.weft_config_file, t });
+        break :blk c;
+    } else |err|
+        if (err == error.FileNotFound)
+            try Config.fromTemplate(template)
+        else
+            return err;
 
     if (config.isolate.cgroups)
         try ensureCgroupV2(alloc, io, pid1, setup_cgroups);
@@ -460,7 +466,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
 
     log.debug("installed binary to {s}", .{weft_binary});
 
-    write_config: {
+    if (!existing_config) write_config: {
         try cwd.createDirPath(io, paths.weft_config);
 
         var config_file = try cwd.createFileAtomic(io, paths.weft_config_file, .{
@@ -486,7 +492,7 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
             config.scale.max_workers,
         });
         break :write_config;
-    }
+    } else log.info("preserving existing daemon config at {s}", .{paths.weft_config_file});
     try paths.ensureDirs(io);
     log.info("configuring service with init system: {s}", .{@tagName(pid1)});
     try pid1.setupWeftSvc(io);

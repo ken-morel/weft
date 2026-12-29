@@ -70,10 +70,20 @@ fn parseTargetLeaky(ara: std.mem.Allocator, raw: []const u8) !TargetInfo {
     };
 }
 
+fn isSafeTag(s: []const u8) bool {
+    if (s.len == 0)
+        return false;
+    return for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-' and c != '+')
+            break false;
+    } else true;
+}
+
 pub fn install(
     gpa: std.mem.Allocator,
     io: std.Io,
     ssh_target: []const u8,
+    version: ?[]const u8,
     extra_args: []const []const u8,
 ) !void {
     const log = std.log.scoped(.remote_install);
@@ -82,44 +92,97 @@ pub fn install(
     const alloc = arena.allocator();
 
     const target = try parseTargetLeaky(alloc, ssh_target);
-    const exe_path = try std.process.executablePathAlloc(io, alloc);
 
-    log.info("uploading and installing weft binary on {s}...", .{target.ssh_dest});
-    var exe_file = try std.Io.Dir.openFileAbsolute(io, exe_path, .{});
-    defer exe_file.close(io);
+    if (version) |tag| {
+        if (!isSafeTag(tag)) {
+            log.err("invalid release version/tag '{s}'", .{tag});
+            return error.InvalidVersion;
+        }
+        const quoted_tag = try shellQuoteLeaky(alloc, tag);
+        const remote_cmd = try alloc.print(
+            \\set -eu
+            \\arch=$(uname -m)
+            \\case "$arch" in
+            \\  x86_64|amd64) arch=x86_64 ;;
+            \\  aarch64|arm64) arch=aarch64 ;;
+            \\  riscv64) arch=riscv64 ;;
+            \\  *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
+            \\esac
+            \\url="https://github.com/ken-morel/weft/releases/download/"{s}"/weft-linux-${{arch}}.tar.gz"
+            \\umask 077
+            \\tmp=$(mktemp -d /usr/local/bin/.weft.XXXXXX)
+            \\trap 'rm -rf "$tmp"' EXIT
+            \\if command -v curl >/dev/null 2>&1; then
+            \\  curl -fsSL "$url" -o "$tmp/weft.tar.gz"
+            \\elif command -v wget >/dev/null 2>&1; then
+            \\  wget -qO "$tmp/weft.tar.gz" "$url"
+            \\else
+            \\  echo "neither curl nor wget is installed" >&2
+            \\  exit 1
+            \\fi
+            \\tar -xzf "$tmp/weft.tar.gz" -C "$tmp" weft
+            \\chmod 0755 "$tmp/weft"
+            \\mv -f "$tmp/weft" /usr/local/bin/weft
+        , .{quoted_tag});
 
-    var install_argv: std.ArrayList([]const u8) = .empty;
-    try install_argv.appendSlice(alloc, &.{ "ssh", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
-    if (target.port) |p|
-        try install_argv.appendSlice(alloc, &.{ "-p", p });
-    try install_argv.appendSlice(alloc, &.{
-        "--",
-        target.ssh_dest,
-        "umask 077 && tmp=$(mktemp /usr/local/bin/.weft.XXXXXX) && trap 'rm -f \"$tmp\"' EXIT && cat > \"$tmp\" && chmod 0755 \"$tmp\" && mv -f \"$tmp\" /usr/local/bin/weft",
-    });
+        log.info("downloading and installing weft '{s}' from GitHub on {s}...", .{ tag, target.ssh_dest });
+        var dl_argv: std.ArrayList([]const u8) = .empty;
+        try dl_argv.appendSlice(alloc, &.{ "ssh", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
+        if (target.port) |p|
+            try dl_argv.appendSlice(alloc, &.{ "-p", p });
+        try dl_argv.appendSlice(alloc, &.{ "--", target.ssh_dest, remote_cmd });
 
-    var upload_child = try std.process.spawn(io, .{
-        .argv = install_argv.items,
-        .stdin = .pipe,
-        .stdout = .inherit,
-        .stderr = .inherit,
-    });
-    {
-        errdefer upload_child.kill(io);
-        var stdin_file = upload_child.stdin orelse return error.NoStdin;
-        var rbuf: [16 << 10]u8 = undefined;
-        var wbuf: [16 << 10]u8 = undefined;
-        var reader = exe_file.reader(io, &rbuf);
-        var writer = stdin_file.writer(io, &wbuf);
-        _ = try reader.interface.streamRemaining(&writer.interface);
-        try writer.interface.flush();
-        stdin_file.close(io);
-        upload_child.stdin = null;
-    }
-    const upload_term = try upload_child.wait(io);
-    if (upload_term != .exited or upload_term.exited != 0) {
-        log.err("remote binary upload/install failed (exit code {any})", .{upload_term});
-        return error.RemoteInstallFailed;
+        var dl_child = try std.process.spawn(io, .{
+            .argv = dl_argv.items,
+            .stdin = .ignore,
+            .stdout = .inherit,
+            .stderr = .inherit,
+        });
+        const dl_term = try dl_child.wait(io);
+        if (dl_term != .exited or dl_term.exited != 0) {
+            log.err("remote binary download/install failed (exit code {any})", .{dl_term});
+            return error.RemoteInstallFailed;
+        }
+    } else {
+        const exe_path = try std.process.executablePathAlloc(io, alloc);
+
+        log.info("uploading and installing weft binary on {s}...", .{target.ssh_dest});
+        var exe_file = try std.Io.Dir.openFileAbsolute(io, exe_path, .{});
+        defer exe_file.close(io);
+
+        var install_argv: std.ArrayList([]const u8) = .empty;
+        try install_argv.appendSlice(alloc, &.{ "ssh", "-C", "-o", "RemoteCommand=none", "-o", "RequestTTY=no" });
+        if (target.port) |p|
+            try install_argv.appendSlice(alloc, &.{ "-p", p });
+        try install_argv.appendSlice(alloc, &.{
+            "--",
+            target.ssh_dest,
+            "umask 077 && tmp=$(mktemp /usr/local/bin/.weft.XXXXXX) && trap 'rm -f \"$tmp\"' EXIT && cat > \"$tmp\" && chmod 0755 \"$tmp\" && mv -f \"$tmp\" /usr/local/bin/weft",
+        });
+
+        var upload_child = try std.process.spawn(io, .{
+            .argv = install_argv.items,
+            .stdin = .pipe,
+            .stdout = .inherit,
+            .stderr = .inherit,
+        });
+        {
+            errdefer upload_child.kill(io);
+            var stdin_file = upload_child.stdin orelse return error.NoStdin;
+            var rbuf: [16 << 10]u8 = undefined;
+            var wbuf: [16 << 10]u8 = undefined;
+            var reader = exe_file.reader(io, &rbuf);
+            var writer = stdin_file.writer(io, &wbuf);
+            _ = try reader.interface.streamRemaining(&writer.interface);
+            try writer.interface.flush();
+            stdin_file.close(io);
+            upload_child.stdin = null;
+        }
+        const upload_term = try upload_child.wait(io);
+        if (upload_term != .exited or upload_term.exited != 0) {
+            log.err("remote binary upload/install failed (exit code {any})", .{upload_term});
+            return error.RemoteInstallFailed;
+        }
     }
 
     log.info("running daemon install on {s}...", .{target.ssh_dest});

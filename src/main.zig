@@ -483,16 +483,20 @@ const Argz = union(enum) {
         install: struct {
             pub const doc =
                 \\Install the weft daemon on a remote host via SSH and register the local client.
-                \\Copies the local weft binary to /usr/local/bin/weft, runs `weft daemon install`,
-                \\and registers your local client public key as sudo (user defaults to root@).
+                \\Copies the local weft binary to /usr/local/bin/weft (or downloads from GitHub
+                \\when -v is specified), runs `weft daemon install`, and registers your local
+                \\client public key as sudo (user defaults to root@).
                 \\
-                \\Example:
+                \\Examples:
                 \\  weft remote install root@195.201.10.42 kvm-small
+                \\  weft remote install root@195.201.10.42 -v nightly
             ;
             pub const doc_ssh = "SSH target: [user@]{ssh_alias|domain|ip}[:port] (defaults to root@)";
+            pub const doc_v = "Pull weft release from GitHub instead of uploading local binary (e.g. nightly, v0.1.0)";
             pub const doc_extra = "Extra arguments passed to `weft daemon install` on the remote (e.g. kvm-small)";
 
             ssh: []const u8,
+            v: ?[]const u8 = null,
             extra: [][]const u8 = &.{},
         },
         monitor: struct {
@@ -936,6 +940,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                     gpa,
                     io,
                     inst_arg.ssh,
+                    inst_arg.v,
                     inst_arg.extra,
                 );
             },
