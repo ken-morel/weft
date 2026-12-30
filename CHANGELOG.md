@@ -2,6 +2,7 @@
 
 ## v0.4.0
 
+- Load the default mode from the project's configuration first mode.
 - **Built-in Cache Plugin (`builtin.cache`)**:
   - Added `src/plugins/Cache.zig` (registered in `src/plugins.zig`) with comma-composable presets (`cargo`, `sccache`, `rustup`, `bun`, `npm`, `pub`, `gradle`, `zig`, `go`, `uv`, `pip`, and `dir:<name>`).
   - Supports shared `MOUNT_ATTR_IDMAP` pools (`@shared` default or named `@<pool>`, stored `0700 root:root` under `/var/lib/weft/plugin/builtin.cache/state/<pool>/<bucket>` and gated by `config.allow`) and `@private` per-workspace `.read_write` caches, plus `weft plugin cache stats|clear [target]`.

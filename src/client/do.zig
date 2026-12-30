@@ -10,6 +10,7 @@ const Project = @import("Project.zig");
 const runner = @import("runner.zig");
 const src = @import("src.zig");
 const Step = @import("Step.zig");
+
 const log = std.log.scoped(.cmd_do);
 
 pub fn run(
@@ -33,10 +34,14 @@ pub fn run(
 
     try cmd_check.run(gpa, io, project, &inst);
 
+    const config = try project.getConfigLeaky(alloc, io);
+
     var deployment = switch (do) {
         .start => |start| blk: {
             const owned_targets = try alloc.dupe(Step, start.targets);
-            const config = try project.getConfigLeaky(alloc, io);
+            for (owned_targets) |*tgt|
+                if (std.mem.eql(u8, tgt.mode, ""))
+                    tgt.mode = config.defaultMode() orelse unreachable;
             const deployment = try Deployment.init(io, config, owned_targets);
             try deployment.save(io, project);
             log.info("starting deployment {s}", .{&deployment.id.toString()});
