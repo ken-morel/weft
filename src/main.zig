@@ -607,6 +607,12 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
 
     const io = threaded.io();
 
+    // avoid weird characters from showing on stdout
+    if (builtin.target.os.tag == .windows)
+        _ = (struct {
+            extern "kernel32" fn SetConsoleOutputCP(wCodePageID: u32) callconv(.winapi) std.os.windows.BOOL;
+        }).SetConsoleOutputCP(65001);
+
     var term = try Term.init(gpa, io);
     defer {
         _ = term.flush() catch {};
