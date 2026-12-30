@@ -1,8 +1,9 @@
 const std = @import("std");
 
 const Glob = @import("Glob");
-const Scope = @import("Scope.zig");
 const zoton = @import("zoton");
+
+const Scope = @import("Scope.zig");
 
 pub const Keep = struct {
     []const u8,
@@ -221,6 +222,12 @@ pub fn hasMode(self: @This(), mode: []const u8) bool {
         if (std.mem.eql(u8, m, mode))
             break true;
     } else false;
+}
+pub inline fn defaultMode(self: @This()) ?[]const u8 {
+    return if (self.modes.len > 0)
+        self.modes[0]
+    else
+        null;
 }
 
 pub fn stripMode(mode: ?[]const u8, name: []const u8) ?[]const u8 {

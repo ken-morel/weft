@@ -1,13 +1,14 @@
 const std = @import("std");
 
-const proto = @import("../domain/proto.zig");
-const Task = @import("../domain/Task.zig");
-const Term = @import("../domain/Term.zig");
 const argz = @import("argz");
 const formatBytes = @import("sizes").formatBytes;
 const formatDuration = @import("sizes").formatDuration;
 const wgraph = @import("wgraph");
 const zoto = @import("zoto");
+
+const proto = @import("../domain/proto.zig");
+const Task = @import("../domain/Task.zig");
+const Term = @import("../domain/Term.zig");
 const Connection = @import("../wire/Connection.zig");
 const Client = @import("Client.zig");
 const ClientInstall = @import("ClientInstall.zig");
@@ -181,7 +182,7 @@ pub fn spawn(
     term: *Term,
     project: Project,
     inst: ClientInstall,
-    step: Step,
+    _step: Step,
     deployment_spec: ?[]const u8,
     follow: bool,
     env: ?*std.process.Environ.Map,
@@ -194,6 +195,9 @@ pub fn spawn(
     try cmd_check.run(gpa, io, project, &inst);
 
     const config = try project.getConfigLeaky(alloc, io);
+    var step = _step;
+    if (std.mem.eql(u8, step.mode, ""))
+        step.mode = config.defaultMode() orelse unreachable;
 
     const dep_id = if (deployment_spec) |dep_str|
         project.findDeploymentId(io, dep_str) catch |err| {
