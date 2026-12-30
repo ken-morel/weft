@@ -711,7 +711,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
         .do => |cmd| {
             var targets: std.ArrayList(Step) = try .initCapacity(gpa, cmd.targets.len);
             defer targets.deinit(gpa);
-            var last_mode: []const u8 = "";
+            var last_mode: ?[]const u8 = null;
             var pending_barrier = false;
             for (cmd.targets) |name| {
                 if (std.mem.eql(u8, name, "-")) {
@@ -869,7 +869,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 defer project_dir.close(io);
                 const project = try Project.openLeaky(alloc, io, project_dir);
 
-                const target: Step = Step.parseTarget(s.step, "") catch |e| {
+                const target: Step = Step.parseTarget(s.step, "_") catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, s.step });
                     return e;
                 };
@@ -891,7 +891,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
                 const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
-                const target: Step = Step.parseTarget(k.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(k.step, null) catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, k.step });
                     return e;
                 };
@@ -902,7 +902,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
                 const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
-                const target: Step = Step.parseTarget(l.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(l.step, null) catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, l.step });
                     return e;
                 };
@@ -913,7 +913,7 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 const installation: ClientInstall = try .init(gpa, alloc, io, &environ_map);
                 const project = try errs.swallow(Project.openLeaky(alloc, io, .cwd()));
 
-                const target: Step = Step.parseTarget(m.step, "default") catch |e| {
+                const target: Step = Step.parseTarget(m.step, null) catch |e| {
                     log.err("Invalid target: {any}: '{s}':", .{ e, m.step });
                     return e;
                 };

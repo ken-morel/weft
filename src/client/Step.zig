@@ -2,6 +2,8 @@ const std = @import("std");
 
 const Deployment = @import("Deployment.zig");
 
+const unresolved_mode = "_";
+
 mode: []const u8,
 remote: []const u8,
 pipeline: []const u8,
@@ -23,8 +25,12 @@ pub fn eq(a: @This(), b: @This()) bool {
         return std.mem.eql(u8, a.remote, b.remote);
 }
 
-pub fn parseTarget(name: []const u8, mode: []const u8) !@This() {
-    var m = mode;
+pub inline fn modeUnresolved(self: @This()) bool {
+    return std.mem.eql(u8, self.mode, unresolved_mode);
+}
+
+pub fn parseTarget(name: []const u8, mode: ?[]const u8) !@This() {
+    var m = mode orelse unresolved_mode;
     const mode_sep = std.mem.findScalar(u8, name, ':');
     if (mode_sep) |sep|
         m = name[0..sep];
@@ -42,7 +48,9 @@ pub fn parseTarget(name: []const u8, mode: []const u8) !@This() {
         slice[sep + 1 ..]
     else
         slice;
-    if (!isValidName(m) or !isValidName(remote) or !isValidName(pipeline))
+    if ((!isValidName(m) and !std.mem.eql(u8, m, unresolved_mode)) or
+        !isValidName(remote) or
+        !isValidName(pipeline))
         return error.InvalidStep;
     return .{
         .mode = m,

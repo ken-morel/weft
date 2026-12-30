@@ -40,7 +40,7 @@ pub fn run(
         .start => |start| blk: {
             const owned_targets = try alloc.dupe(Step, start.targets);
             for (owned_targets) |*tgt|
-                if (std.mem.eql(u8, tgt.mode, ""))
+                if (tgt.modeUnresolved())
                     tgt.mode = config.defaultMode() orelse unreachable;
             const deployment = try Deployment.init(io, config, owned_targets);
             try deployment.save(io, project);

@@ -196,7 +196,7 @@ pub fn spawn(
 
     const config = try project.getConfigLeaky(alloc, io);
     var step = _step;
-    if (std.mem.eql(u8, step.mode, ""))
+    if (step.modeUnresolved())
         step.mode = config.defaultMode() orelse unreachable;
 
     const dep_id = if (deployment_spec) |dep_str|
