@@ -1,13 +1,15 @@
 const std = @import("std");
+
+const race = @import("race");
+const zoto = @import("zoto");
+const zoton = @import("zoton");
+
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 const plugin = @import("../plugin.zig");
-const zoto = @import("zoto");
-const zoton = @import("zoton");
-const race = @import("race");
 
 //TODO: Modify to use domain.Atomic(config); Make Config self contained without pointers and use std.Io.net.IpAddress instead of strings
 
@@ -39,6 +41,7 @@ pub const Config = struct {
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
     allow_public_bind: bool = false,
+    allow_privileged_ports: bool = false,
     grace_period_s: i64 = 30,
     pub fn dupe(self: *const @This(), gpa: std.mem.Allocator) !@This() {
         const host = try gpa.dupe(u8, self.default_host);
@@ -529,7 +532,23 @@ fn resolveCallLeaky(
             spec;
         if (std.fmt.parseInt(u16, raw, 10)) |fixed_port| {
             if (fixed_port == 0 or !is_proxy)
-                return .{ .err = .take("InvalidArgument", try ara.print("invalid port spec '{s}' (fixed ports require '@' prefix and must be non-zero)", .{spec})) };
+                return .{ .err = .take(
+                    "InvalidArgument",
+                    try ara.print(
+                        "invalid port spec '{s}' (fixed ports require '@' prefix and must be non-zero)",
+                        .{spec},
+                    ),
+                ) };
+
+            if (!isAllowedListenPort(fixed_port, config))
+                return .{ .err = .take(
+                    "Unauthorized",
+                    try ara.print(
+                        "fixed port {d} is outside the permitted port policy",
+                        .{fixed_port},
+                    ),
+                ) };
+
             break :local .{ .port = fixed_port, .changed = false, .is_proxy = true };
         } else |_| {}
         if (!domain.isValidName(raw, false))
@@ -563,6 +582,15 @@ fn isAllowedHost(host: []const u8, config: Config) bool {
         .ip4 => |v4| v4.bytes[0] == 127,
         .ip6 => |v6| std.mem.eql(u8, &v6.bytes, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }),
     };
+}
+
+fn isAllowedListenPort(port: u16, config: Config) bool {
+    return if (port < 1024 and !config.allow_privileged_ports)
+        false
+    else if (config.port_min > 0 and config.port_max >= config.port_min)
+        port >= config.port_min and port <= config.port_max
+    else
+        true;
 }
 
 fn sameOwner(a: Task.Id, b: Task.Id) bool {
