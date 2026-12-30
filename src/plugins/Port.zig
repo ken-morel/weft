@@ -1,13 +1,15 @@
 const std = @import("std");
+
+const race = @import("race");
+const zoto = @import("zoto");
+const zoton = @import("zoton");
+
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 const plugin = @import("../plugin.zig");
-const zoto = @import("zoto");
-const zoton = @import("zoton");
-const race = @import("race");
 
 //TODO: Modify to use domain.Atomic(config); Make Config self contained without pointers and use std.Io.net.IpAddress instead of strings
 
@@ -583,13 +585,12 @@ fn isAllowedHost(host: []const u8, config: Config) bool {
 }
 
 fn isAllowedListenPort(port: u16, config: Config) bool {
-    if (port < 1024 and !config.allow_privileged_ports)
-        return false;
-
-    if (config.port_min > 0 and config.port_max >= config.port_min)
-        return port >= config.port_min and port <= config.port_max;
-
-    return true;
+    return if (port < 1024 and !config.allow_privileged_ports)
+        false
+    else if (config.port_min > 0 and config.port_max >= config.port_min)
+        port >= config.port_min and port <= config.port_max
+    else
+        true;
 }
 
 fn sameOwner(a: Task.Id, b: Task.Id) bool {
