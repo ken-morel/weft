@@ -39,7 +39,7 @@ pub const Config = struct {
     port_max: u16 = 0,
     default_host: []const u8 = "127.0.0.1",
     allow_public_bind: bool = false,
-    allow_priviledge_port: bool = false,
+    allow_privileged_ports: bool = false,
     grace_period_s: i64 = 30,
     pub fn dupe(self: *const @This(), gpa: std.mem.Allocator) !@This() {
         const host = try gpa.dupe(u8, self.default_host);
