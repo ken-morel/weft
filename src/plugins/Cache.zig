@@ -310,10 +310,9 @@ pub fn call(
         for (preset.vars) |kv|
             try namespace.vars.set(ctx.ara, kv.@"0", kv.@"1");
         if (std.mem.eql(u8, preset.key, "sccache"))
-            try namespace.vars.set(ctx.ara, "SCCACHE_SERVER_UDS", try ctx.ara.print("/tmp/sccache-{f}.sock", .{req.task.deployment}));
+            try namespace.vars.set(ctx.ara, "SCCACHE_SERVER_UDS", try ctx.ara.print("/tmp/sccache-{f}.sock", .{req.task}));
         for (preset.paths) |p|
             try extra_paths.append(ctx.ara, p);
-
         namespace.pkgs = preset.pkgs orelse return .{ .err = .take(
             "UnsuportedPlatform",
             try ctx.ara.print(

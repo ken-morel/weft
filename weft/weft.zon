@@ -12,7 +12,7 @@
     },
     .calls = .{
         .port = .{
-            .call = "builtin.port:test-failure",
+            .call = "builtin.port:test_failure",
         },
     },
     .environments = .{

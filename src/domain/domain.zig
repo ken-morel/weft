@@ -106,7 +106,7 @@ pub fn isValidName(name: []const u8, allow_at: bool) bool {
     if (body.len == 0 or std.mem.eql(u8, body, ".") or std.mem.eql(u8, body, ".."))
         return false;
     return for (body) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-')
+        if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_')
             break false;
     } else true;
 }

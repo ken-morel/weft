@@ -216,11 +216,10 @@ pub fn registerPlugin(self: *@This(), io: std.Io, gpa: std.mem.Allocator, plugin
         daemon_perms = if (dir.openDir(io, "daemon", .{ .iterate = true })) |daemon_dir| blk: {
             defer daemon_dir.close(io);
             break :blk try Daemon.Permissions.readDir(io, daemon_dir);
-        } else |err|
-            if (err == error.FileNotFound)
-                .none
-            else
-                return err;
+        } else |err| if (err == error.FileNotFound)
+            .none
+        else
+            return err;
 
         var iter = dir.iterate();
         while (try iter.next(io)) |entry|
@@ -232,9 +231,8 @@ pub fn registerPlugin(self: *@This(), io: std.Io, gpa: std.mem.Allocator, plugin
                 try workspaces.put(ara, try ara.dupe(u8, entry.name), perms);
             };
         log.info("loaded permission overrides for plugin client {s}", .{client_name});
-    } else |err|
-        if (err != error.FileNotFound)
-            return err;
+    } else |err| if (err != error.FileNotFound)
+        return err;
 
     try self.plugin_clients.append(ara, .{
         .name = client_name,

@@ -247,11 +247,10 @@ pub const InitSystem = enum {
                 } });
                 const already_supervised = if (cwd.access(io, "/etc/sv/weft/supervise/ok", .{})) |_|
                     true
-                else |err|
-                    if (err == error.FileNotFound)
-                        false
-                    else
-                        return err;
+                else |err| if (err == error.FileNotFound)
+                    false
+                else
+                    return err;
                 cwd.symLink(
                     io,
                     "/etc/sv/weft",
@@ -428,11 +427,10 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
         if (template) |t|
             log.warn("existing daemon config found at {s}; ignoring template '{s}'", .{ paths.weft_config_file, t });
         break :blk c;
-    } else |err|
-        if (err == error.FileNotFound)
-            try Config.fromTemplate(template)
-        else
-            return err;
+    } else |err| if (err == error.FileNotFound)
+        try Config.fromTemplate(template)
+    else
+        return err;
 
     if (config.isolate.cgroups)
         try ensureCgroupV2(alloc, io, pid1, setup_cgroups);
@@ -440,11 +438,10 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Envir
     const should_stop = if (pid1 == .systemd)
         if (cwd.access(io, "/etc/systemd/system/weft.service", .{})) |_|
             true
-        else |err|
-            if (err == error.FileNotFound)
-                false
-            else
-                return err
+        else |err| if (err == error.FileNotFound)
+            false
+        else
+            return err
     else
         true;
 

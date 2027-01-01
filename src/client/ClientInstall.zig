@@ -57,14 +57,12 @@ pub fn init(gpa: std.mem.Allocator, ara: std.mem.Allocator, io: std.Io, env: *co
 pub fn ensureConfig(io: std.Io, dir: std.Io.Dir) !void {
     if (dir.access(io, "client.zon", .{})) |_|
         return
-    else |err|
-        if (err != error.FileNotFound)
-            return err;
+    else |err| if (err != error.FileNotFound)
+        return err;
     if (dir.access(io, config_file_name, .{})) |_|
         return
-    else |err|
-        if (err != error.FileNotFound)
-            return err;
+    else |err| if (err != error.FileNotFound)
+        return err;
 
     var file = dir.createFile(io, config_file_name, .{
         .exclusive = true,

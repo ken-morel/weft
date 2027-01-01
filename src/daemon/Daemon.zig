@@ -308,7 +308,7 @@ fn recoverActiveTasks(self: *@This()) !void {
         defer _ = spec_arena.reset(.retain_capacity);
         const alloc = spec_arena.allocator();
 
-        const id = try task.id.toString(alloc);
+        const id = try alloc.print("{f}", .{task.id});
 
         const status = task.readStatus(self.gpa, self.io) catch |err| {
             if (err == error.Canceled or err == error.OutOfMemory)

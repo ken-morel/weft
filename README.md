@@ -832,12 +832,13 @@ struct {
 }
 ```
 
-- **`workspace`** (required): Project identifier used by remote daemons to namespace state under `/var/lib/weft/workspace/<workspace>/` and match client authorization patterns. Consists of dot-separated segments (`seg[.seg ...]`) of ASCII alphanumeric characters, `_`, or `-` (no bare `_` segment). Leading `@` is reserved for system workspaces.
+- **`workspace`** (required): Project identifier used by remote daemons to namespace state under `/var/lib/weft/workspace/<workspace>/` and match client authorization patterns. Consists of dot-separated segments (`seg[.seg ...]`) of ASCII alphanumeric characters or `_` (no bare `_` segment). Leading `@` is reserved for system workspaces.
 - **`modes`**: Valid execution modes accepted in `<mode>:<remote>.<pipeline>` CLI targets and `<mode>:<item>` conditional configuration entries.
 - **`sources`**: Named source directories packaged by `weft do`. Defaults to `.{ .src = ".\n!/weft" }`.
 - **`environments`**: Reusable package and variable bundles referenced from `.env.uses` or `weft env`.
 - **`pipelines`**: Task definitions keyed by pipeline name.
 - **`remotes`**: Target hosts keyed by remote name.
+- **Identifiers**: Workspace, pipeline, source, artifact, mode, environment, remote, cache, secret, port, and plugin names use `_` as their word separator. `-` is reserved as the delimiter composing task IDs (`<workspace>-<pipeline>-<deployment>`).
 
 ---
 
@@ -880,7 +881,7 @@ if the source points to a subfolder.
 
 ### `.pipelines`
 
-Each entry under `.pipelines` is declared as `.<pipeline_name> = .{ ... }`; the map key is the pipeline's identifier (do not write a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`, so yes; hyphens are not allowed.
+Each entry under `.pipelines` is declared as `.<pipeline_name> = .{ ... }`; the map key is the pipeline's identifier (do not write a `.name` field inside the entry). Pipeline names must start with an ASCII letter and contain only ASCII alphanumeric characters or `_`; hyphens are not allowed.
 
 #### Pipeline Schema
 
@@ -1211,7 +1212,7 @@ Authorized clients are stored as directories under `/etc/weft/clients/<name>/`:
   - `create` — allow creating a new workspace directory on first write
   - Templates: `none`, `all`, `read` (`task_logs+task_monitor+artifact_pull+cache_pull`), `deploy` (`read+task_spawn+task_restart+artifact_push+cache_push`), `monitor` (`task_monitor`), `sudo` (enables all workspace permissions)
 - **Modifiers**: Permission specs in `add` and `update` support `+` and `-` modifiers (e.g. `read+task_spawn`, `sudo-task_kill`, `+monitor`, `-cache_push`).
-- **Workspace pattern syntax**: Dot-separated segments `seg[.seg ...][.]` where `_` matches any single segment and a trailing `.` matches any prefix:
+- **Workspace pattern syntax**: Dot-separated segments `seg[.seg ...][.]` of ASCII alphanumeric characters or `_` where `_` matches any single segment and a trailing `.` matches any prefix:
   - `myapp` — matches only `myapp`
   - `_` — matches any single-segment workspace (`foo`, `bar`)
   - `_.` — matches any non-system workspace (`foo`, `foo.bar`, ...)

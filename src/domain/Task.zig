@@ -1,18 +1,19 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+const CGroup2 = @import("CGroup2");
+const race = @import("race");
+const zoto = @import("zoto");
+const zoton = @import("zoton");
+
 const Deployment = @import("../client/Deployment.zig");
+const World = @import("../daemon/World.zig");
 const domain = @import("../domain/domain.zig");
 const DotEnv = @import("../domain/DotEnv.zig");
 const paths = @import("../domain/paths.zig");
-const Scope = @import("Scope.zig");
 const Weft = @import("../domain/Weft.zig");
 const Workspace = @import("../domain/Workspace.zig");
-const CGroup2 = @import("CGroup2");
-const zoto = @import("zoto");
-const zoton = @import("zoton");
-const race = @import("race");
-const World = @import("../daemon/World.zig");
+const Scope = @import("Scope.zig");
 
 const Task = @This();
 
@@ -124,43 +125,23 @@ pub const Id = struct {
         if (std.mem.startsWith(u8, s, "weft-runner-"))
             s = s["weft-runner-".len..];
 
-        return .fromString(s);
+        return .parse(s);
     }
     pub fn format(self: @This(), writer: *std.Io.Writer) !void {
         try writer.print(paths.task_id_string, self.wpd());
     }
-    pub fn toString(self: @This(), ara: std.mem.Allocator) ![]const u8 {
-        return try ara.print("{f}", .{self});
-    }
 
-    pub fn fromString(str: []const u8) ?@This() {
-        if (std.mem.indexOfScalar(u8, str, ':')) |first| {
-            const rest = str[first + 1 ..];
-            const second = std.mem.indexOfScalar(u8, rest, ':') orelse return null;
-            const pipeline = rest[0..second];
-            const deployment_str = rest[second + 1 ..];
-            if (std.mem.indexOfScalar(u8, deployment_str, ':') != null)
-                return null;
-            const workspace = str[0..first];
-            if (workspace.len == 0 or pipeline.len == 0)
-                return null;
-            return .{
-                .workspace = workspace,
-                .pipeline = pipeline,
-                .deployment = .parse(deployment_str) catch return null,
-            };
-        }
-        const last = std.mem.lastIndexOfScalar(u8, str, '-') orelse return null;
-        const head = str[0..last];
-        const mid = std.mem.indexOfScalar(u8, head, '-') orelse return null;
-        const workspace = head[0..mid];
-        const pipeline = head[mid + 1 ..];
-        if (workspace.len == 0 or pipeline.len == 0)
+    pub fn parse(str: []const u8) ?@This() {
+        var iter = std.mem.splitScalar(u8, str, '-');
+        const workspace = iter.next() orelse return null;
+        const pipeline = iter.next() orelse return null;
+        const deployment_str = iter.next() orelse return null;
+        if (iter.next() != null or workspace.len == 0 or pipeline.len == 0 or deployment_str.len == 0)
             return null;
         return .{
             .workspace = workspace,
             .pipeline = pipeline,
-            .deployment = .parse(str[last + 1 ..]) catch return null,
+            .deployment = .parse(deployment_str) catch return null,
         };
     }
 };
@@ -527,7 +508,8 @@ pub fn usage(self: @This(), gpa: std.mem.Allocator, io: std.Io) !?Usage {
             if (err == error.Canceled)
                 return err
             else
-                null) |entry| {
+                null) |entry|
+        {
             const pid = std.fmt.parseInt(i32, entry.name, 10) catch continue;
             var path_buf: [64]u8 = undefined;
             const stat_path = std.fmt.bufPrint(&path_buf, "/proc/{d}/stat", .{pid}) catch continue;

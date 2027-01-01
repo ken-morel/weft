@@ -99,7 +99,7 @@ fn createIdmapUserns(target_id: u32, proc_root: []const u8) !linux.fd_t {
     if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS)
         return error.IdmapPipeFailed;
 
-    const pid_rc = linux.syscall5(.clone, linux.CLONE.NEWUSER | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    const pid_rc = linux.syscall5(.clone, linux.CLONE.NEWUSER | @backingInt(linux.SIG.CHLD), 0, 0, 0, 0);
     if (linux.errno(pid_rc) != .SUCCESS) {
         _ = linux.close(fds[0]);
         _ = linux.close(fds[1]);

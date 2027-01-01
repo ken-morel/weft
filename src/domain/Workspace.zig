@@ -22,7 +22,7 @@ pub fn validatePattern(pattern: []const u8) !void {
             return error.InvalidPatternGlob;
         if (!std.mem.eql(u8, part, "_"))
             for (part) |c|
-                if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-')
+                if (!std.ascii.isAlphanumeric(c) and c != '_')
                     return error.InvalidPatternChar;
     }
 }
@@ -39,7 +39,7 @@ pub fn validateWorkspaceName(name: []const u8) !void {
         if (std.mem.eql(u8, part, "_"))
             return error.InvalidChar;
         for (part) |c|
-            if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-')
+            if (!std.ascii.isAlphanumeric(c) and c != '_')
                 return error.InvalidChar;
     }
 }

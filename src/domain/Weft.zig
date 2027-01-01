@@ -246,7 +246,7 @@ pub fn isValidArtifactName(name: []const u8) bool {
     return name.len > 0 and
         (std.ascii.isAlphanumeric(name[0]) or name[0] == '@') and
         for (name[1..]) |c| {
-            if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.')
+            if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.')
                 break false;
         } else true;
 }

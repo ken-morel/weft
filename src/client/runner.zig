@@ -651,11 +651,10 @@ pub fn runTaskLeaky(
                     defer alloc.free(art_dir);
                     if (std.Io.Dir.cwd().access(io, art_dir, .{})) |_|
                         break :disk_check true
-                    else |err|
-                        if (err == error.FileNotFound)
-                            break :disk_check false
-                        else
-                            return err;
+                    else |err| if (err == error.FileNotFound)
+                        break :disk_check false
+                    else
+                        return err;
                 };
 
                 if (on_disk) {
