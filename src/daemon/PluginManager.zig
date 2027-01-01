@@ -1,8 +1,10 @@
 const std = @import("std");
+
 const errs = @import("errs");
-const zoto = @import("zoto");
-const paths = @import("../domain/paths.zig");
 const Warp = @import("Warp");
+const zoto = @import("zoto");
+
+const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
 const Scope = @import("../domain/Scope.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
@@ -175,7 +177,7 @@ pub fn notifyTaskSpawn(self: *@This(), io: std.Io, spec: Task.Spec) !void {
         var iter = self.plugins.iterator();
 
         while (iter.next()) |entry| {
-            log.info("Notifying plugin: {s}", .{entry.key_ptr.*});
+            log.debug("Notifying plugin: {s}", .{entry.key_ptr.*});
             const plugin = entry.value_ptr.*;
             var zocket = plugin.warp.connect(io) catch |err| {
                 try errs.nonFatal(err);

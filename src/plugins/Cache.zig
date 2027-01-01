@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 const sizes = @import("sizes");
 
@@ -74,10 +75,27 @@ pub const Config = struct {
 const state_dir_path = std.fmt.comptimePrint(paths.plugin_state, .{name});
 
 const Preset = struct {
+    fn selectPkg(comptime opts: struct {
+        x86_64_linux: []const []const u8,
+        aarch64_linux: []const []const u8,
+        aarch64_darwin: []const []const u8,
+    }) []const []const u8 {
+        const arch = builtin.target.cpu.arch;
+        const os = builtin.target.os.tag;
+        return if (arch == .aarch64 and os == .linux)
+            opts.aarch64_linux
+        else if (arch == .aarch64 and os == .macos)
+            opts.aarch64_darwin
+        else if (arch == .x86_64 and os == .linux)
+            opts.x86_64_linux
+        else
+            null;
+    }
     key: []const u8,
     mount_target: []const u8,
     vars: []const struct { []const u8, []const u8 } = &.{},
     paths: []const []const u8 = &.{},
+    pkgs: ?[]const []const u8 = &.{},
 };
 
 const presets = [_]Preset{
@@ -95,6 +113,11 @@ const presets = [_]Preset{
             .{ "SCCACHE_DIR", "/cache/sccache" },
             .{ "SCCACHE_IDLE_TIMEOUT", "0" },
         },
+        .pkgs = Preset.selectPkg(.{
+            .x86_64_linux = &.{"qphsbpif7qkasx30jp7bppvwpnqf44hy-sccache-0.18.0"},
+            .aarch64_linux = &.{"dwdwi3n9166sicq93568277nfnckbvxn-sccache-0.18.0"},
+            .aarch64_darwin = &.{"6arpfyaz91y62wxqm9xa69h0p93ysdby-sccache-0.18.0"},
+        }),
     },
     .{
         .key = "rustup",
@@ -286,11 +309,18 @@ pub fn call(
         try mounts.append(ctx.ara, .{ preset.mount_target, mount_mode, host_dir });
         for (preset.vars) |kv|
             try namespace.vars.set(ctx.ara, kv.@"0", kv.@"1");
-        if (std.mem.eql(u8, preset.key, "sccache")) {
+        if (std.mem.eql(u8, preset.key, "sccache"))
             try namespace.vars.set(ctx.ara, "SCCACHE_SERVER_UDS", try ctx.ara.print("/tmp/sccache-{f}.sock", .{req.task.deployment}));
-        }
         for (preset.paths) |p|
             try extra_paths.append(ctx.ara, p);
+
+        namespace.pkgs = preset.pkgs orelse return .{ .err = .take(
+            "UnsuportedPlatform",
+            try ctx.ara.print(
+                "Could not provide nix support sccache packages for platform {any}-{any}",
+                .{ builtin.target.cpu.arch, builtin.target.os.tag },
+            ),
+        ) };
     }
 
     namespace.mounts = try mounts.toOwnedSlice(ctx.ara);

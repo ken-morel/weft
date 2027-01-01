@@ -138,11 +138,28 @@ pub fn poll(daemon: *Daemon, client_key: Crypt.Key, conn: *Connection, response_
             break :info .{
                 .world = world,
                 .daemon_version = domain.version_short,
+
                 .started = started,
-                .timeout = if (maybe_spec) |s| s.timeout else null,
-                .mode = if (maybe_spec) |s| s.mode else "",
-                .is_service = if (maybe_spec) |s| s.service != null else false,
-                .restartable = if (maybe_spec) |s| s.restartable else false,
+
+                .timeout = if (maybe_spec) |s|
+                    s.timeout
+                else
+                    null,
+
+                .mode = if (maybe_spec) |s|
+                    s.mode
+                else
+                    "",
+
+                .is_service = if (maybe_spec) |s|
+                    s.service != null
+                else
+                    false,
+
+                .restartable = if (maybe_spec) |s|
+                    s.restartable
+                else
+                    false,
             };
         } else null;
 
@@ -408,11 +425,13 @@ pub fn spawn(daemon: *Daemon, ara: std.mem.Allocator, client_key: Crypt.Key, con
         var scope: Scope = .empty;
         for (plan.calls) |call| {
             const in_ns = try scope.applyLinksLeaky(alloc, call.literal, .{ .vars = call.vars });
+            const started: std.Io.Timestamp = .now(daemon.io, .awake);
             const resp = daemon.plugins.pluginCallLeaky(alloc, daemon.io, plan.base.id, call.call, in_ns) catch |err| {
                 if (err == error.Canceled)
                     return error.Canceled;
                 return .{ .err = .take(@errorName(err), try ara.print("plugin call '{s}' failed", .{call.call})) };
             };
+            log.debug("Plugin call '{s}' done in {d}ms", .{ call.call, started.untilNow(daemon.io, .real).toMilliseconds() });
             switch (resp) {
                 .ok => |res| try scope.put(alloc, call.bind, res.namespace),
                 .err => |err| return .{ .err = try err.dupe(ara) },
@@ -445,7 +464,7 @@ pub fn spawn(daemon: *Daemon, ara: std.mem.Allocator, client_key: Crypt.Key, con
         if (try task.isActive(gpa, daemon.io))
             return .{ .err = .take("TaskAlreadyRunning", try ara.print("task '{f}' is already running", .{task.id})) };
 
-        log.info("notifying plugins for spawn task {f}", .{task.id});
+        log.debug("notifying plugins for spawn task {f}", .{task.id});
         try daemon.plugins.notifyTaskSpawn(daemon.io, spec);
 
         const config = daemon.config.clone(daemon.io);

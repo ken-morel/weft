@@ -1,4 +1,12 @@
 const std = @import("std");
+
+const CGroup2 = @import("CGroup2");
+const Compermit = @import("compermit").Compermit;
+const EventFd = @import("EventFd");
+const race = @import("race");
+const sizes = @import("sizes");
+const zoto = @import("zoto");
+
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
@@ -6,21 +14,15 @@ const spawn = @import("../domain/spawn.zig").spawn;
 const Task = @import("../domain/Task.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const supervisor = @import("../supervisor/supervisor.zig");
-const CGroup2 = @import("CGroup2");
-const EventFd = @import("EventFd");
-const sizes = @import("sizes");
-const zoto = @import("zoto");
 const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
+const ClientManager = @import("ClientManager.zig");
 const DaemonInstall = @import("DaemonInstall.zig");
 const handler = @import("handler.zig");
+const PluginManager = @import("PluginManager.zig");
 const Server = @import("Server.zig");
 const StatsServer = @import("StatsServer.zig");
-const ClientManager = @import("ClientManager.zig");
-const Compermit = @import("compermit").Compermit;
 const World = @import("World.zig");
-const PluginManager = @import("PluginManager.zig");
-const race = @import("race");
 
 io: std.Io,
 gpa: std.mem.Allocator,
@@ -122,7 +124,6 @@ pub fn reload(self: *@This()) !void {
     if (!domain.log.cli_override)
         domain.log.setLevel(new_config.log_level);
 
-    //BUG: Apply a rwlock on configuraton too
     self.stats_server.setLimits(new_config.scale.max_clients, new_config.scale.max_workers);
 
     log.info("reloaded config: {any}", .{self.config});

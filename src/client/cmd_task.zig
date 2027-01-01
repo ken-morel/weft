@@ -333,7 +333,7 @@ pub fn monitor(
                 continue;
             };
             maybe_conn = new_conn;
-            break :conn &maybe_conn.?;
+            break :conn &(maybe_conn orelse unreachable);
         };
 
         conn.sendObject(buffer, proto.task.poll.Req, .{

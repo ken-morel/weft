@@ -1,17 +1,18 @@
 const std = @import("std");
+
 const race = @import("race");
+const zoto = @import("zoto");
+const zoton = @import("zoton");
 
 const ClientInstall = @import("../client/ClientInstall.zig");
 const Deployment = @import("../client/Deployment.zig");
 const DaemonInstall = @import("../daemon/DaemonInstall.zig");
+const Monitor = @import("../daemon/Monitor.zig");
 const domain = @import("../domain/domain.zig");
 const proto = @import("../domain/proto.zig");
 const Scope = @import("../domain/Scope.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
-const Monitor = @import("../daemon/Monitor.zig");
-const zoto = @import("zoto");
-const zoton = @import("zoton");
 
 pub const types = [_]type{
     Task.Status,
@@ -559,8 +560,14 @@ pub fn runEdit(
     while (true) {
         var child = try std.process.spawn(io, .{
             .argv = &.{ "sh", "-c", shell_cmd, "_", tmp_path },
-            .stdin = if (is_stdio) .ignore else .inherit,
-            .stdout = if (is_stdio) .ignore else .inherit,
+            .stdin = if (is_stdio)
+                .ignore
+            else
+                .inherit,
+            .stdout = if (is_stdio)
+                .ignore
+            else
+                .inherit,
             .stderr = .inherit,
             .environ_map = env,
         });

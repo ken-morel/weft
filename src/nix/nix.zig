@@ -1,9 +1,10 @@
 const std = @import("std");
 
 const errs = @import("errs");
+const formatBytes = @import("sizes").formatBytes;
+
 const paths = @import("../domain/paths.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
-const formatBytes = @import("sizes").formatBytes;
 pub const devbox = @import("devbox.zig");
 pub const NarInfo = @import("NarInfo.zig");
 const NarUnpacker = @import("NarUnpacker.zig");
@@ -95,10 +96,11 @@ fn isPkgInstalled(gpa: std.mem.Allocator, io: std.Io, pkg_id: []const u8) !bool 
 
     if (cwd.access(io, pkg_store_path, .{})) |_|
         return true
-    else |err| return if (err == error.FileNotFound)
-        false
-    else
-        err;
+    else |err|
+        return if (err == error.FileNotFound)
+            false
+        else
+            err;
 }
 
 fn fetchFrontierItem(
@@ -583,7 +585,7 @@ fn verifyNarFile(io: std.Io, file: std.Io.File, narinfo: NarInfo) !bool {
 
     var actual: [32]u8 = undefined;
     hasher.final(&actual);
-    return std.mem.eql(u8, &actual, &expected.?);
+    return std.mem.eql(u8, &actual, &(expected orelse unreachable));
 }
 
 fn checkContentRangeOffset(head: std.http.Client.Response.Head, expected_offset: u64) bool {

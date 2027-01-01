@@ -124,8 +124,9 @@ pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
-        var task = self.findTask(remote, pipeline);
-        if (task == null) {
+        const task = if (self.findTask(remote, pipeline)) |task|
+            task
+        else task: {
             try self.tasks.append(self.gpa, .{
                 .remote = try self.gpa.dupe(u8, remote),
                 .pipeline = try self.gpa.dupe(u8, pipeline),
@@ -133,58 +134,57 @@ pub fn setTask(self: *@This(), io: std.Io, remote: []const u8, pipeline: []const
                 .status = patch.status orelse .preparing,
                 .started = .now(io, .real),
             });
-            task = &self.tasks.items[self.tasks.items.len - 1];
-        }
-        const t = task.?;
+            break :task &self.tasks.items[self.tasks.items.len - 1];
+        };
 
         if (patch.status) |s| {
-            const can_update = switch (t.status) {
+            const can_update = switch (task.status) {
                 .done, .skipped => false,
                 .failed, .killed => s == .preparing,
                 else => true,
             };
             if (can_update) {
-                if (s == .preparing and (t.status == .failed or t.status == .killed)) {
-                    t.reported = null;
-                    t.log_offset = 0;
-                    t.spawned = false;
-                    t.started = .now(io, .real);
-                    if (t.err) |old| {
+                if (s == .preparing and (task.status == .failed or task.status == .killed)) {
+                    task.reported = null;
+                    task.log_offset = 0;
+                    task.spawned = false;
+                    task.started = .now(io, .real);
+                    if (task.err) |old| {
                         self.gpa.free(old);
-                        t.err = null;
+                        task.err = null;
                     }
-                } else if (t.status == .preparing and (s == .running or s == .serving))
-                    t.started = .now(io, .real);
-                t.status = s;
+                } else if (task.status == .preparing and (s == .running or s == .serving))
+                    task.started = .now(io, .real);
+                task.status = s;
             }
         }
 
         if (patch.err) |e| {
             const new_err = try self.gpa.dupe(u8, e);
-            if (t.err) |old|
+            if (task.err) |old|
                 self.gpa.free(old);
-            t.err = new_err;
+            task.err = new_err;
         }
 
         if (patch.log_offset) |offset|
-            t.log_offset = offset;
+            task.log_offset = offset;
 
         if (patch.spawned) |sp|
-            t.spawned = sp;
+            task.spawned = sp;
 
         if (patch.usage) |u| {
-            t.memory_bytes = u.memory_bytes;
-            t.cpu_ms = u.cpu_usec / 1000;
-            if (t.last_poll_time) |last_t| {
+            task.memory_bytes = u.memory_bytes;
+            task.cpu_ms = u.cpu_usec / 1000;
+            if (task.last_poll_time) |last_t| {
                 const dt_ns = u.now.nanoseconds - last_t.nanoseconds;
-                if (dt_ns > 50_000_000 and t.prev_cpu_usec != null) {
+                if (dt_ns > 50_000_000 and task.prev_cpu_usec != null) {
                     const dt_usec = @divTrunc(dt_ns, 1000);
-                    const delta_usec = u.cpu_usec -| (t.prev_cpu_usec orelse 0);
-                    t.cpu_pct = @as(f32, @floatFromInt(delta_usec)) * 100.0 / @as(f32, @floatFromInt(dt_usec));
+                    const delta_usec = u.cpu_usec -| (task.prev_cpu_usec orelse 0);
+                    task.cpu_pct = @as(f32, @floatFromInt(delta_usec)) * 100.0 / @as(f32, @floatFromInt(dt_usec));
                 }
             }
-            t.prev_cpu_usec = u.cpu_usec;
-            t.last_poll_time = u.now;
+            task.prev_cpu_usec = u.cpu_usec;
+            task.last_poll_time = u.now;
         }
     }
 
@@ -314,7 +314,7 @@ fn renderUnlocked(self: *@This(), io: std.Io) !void {
         const cpu_str = sizes.formatDuration(&cpu_buf, cpu_ns);
 
         switch (t.status) {
-            .running => if (t.reported == null or t.reported.? == .preparing)
+            .running => if (t.reported == null or (t.reported orelse unreachable) == .preparing)
                 self.term.writeEvent(color, "{", " {s}", .{key}),
             .serving => if (t.reported == null)
                 self.term.writeEvent(.green, "{*", " {s} (serving)", .{key})
