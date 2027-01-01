@@ -239,3 +239,10 @@ Put logic strictly in the module that owns that concept:
 
 - Do not copy-paste logic across commands or handlers; share reusable pieces in their home module.
 - Inside longer functions, prefer explicit variable names and labeled blocks (`prepare_env: { ... break :prepare_env; }` or `const target = target: { ... break :target res; }`) to structure phases clearly instead of spawning unnecessary one-off helper functions or wrapper structs.
+
+
+## https://ziglang.org/documentation/master/#Slicing-by-Length
+
+Use `foo[a..][0..b]` instead of `foo[a .. a + b]`
+
+## https://ziglang.org/documentation/master/#Default-Field-Values

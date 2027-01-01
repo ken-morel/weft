@@ -1,12 +1,13 @@
 const std = @import("std");
 const XChaCha20Poly1305 = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
 
-const Crypt = @This();
+pub const zoto = @import("zoto");
 
 const proto = @import("../domain/proto.zig");
-pub const zoto = @import("zoto");
 pub const Identity = @import("Identity.zig");
 pub const Nonce = @import("Nonce.zig");
+
+const Crypt = @This();
 
 secret: [32]u8,
 nonce: Nonce,
@@ -197,7 +198,7 @@ pub const Writer = struct {
                 if (slice.len == 0 or packed_len == w.buffer.len)
                     break;
                 const take = @min(slice.len, w.buffer.len - packed_len);
-                @memcpy(w.buffer[packed_len .. packed_len + take], slice[0..take]);
+                @memcpy(w.buffer[packed_len..][0..take], slice[0..take]);
                 packed_len += take;
                 if (take < slice.len)
                     break;

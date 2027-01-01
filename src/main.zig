@@ -85,8 +85,8 @@ const Argz = union(enum) {
             pub const doc =
                 \\Install the weft daemon locally (requires root).
                 \\Copies the binary to /usr/local/bin/weft, writes /etc/weft/weft.zon,
-                \\hardlinks host coreutils into /var/lib/weft/bin/, registers the invoking
-                \\user's client key as sudo, and configures/starts the host init service
+                \\hardlinks host coreutils into /var/lib/weft/bin/
+                \\and configures/starts the host init service
                 \\(systemd, runit, openrc, or detached background process).
                 \\
                 \\Examples:
@@ -492,8 +492,8 @@ const Argz = union(enum) {
                 \\  weft remote install root@195.201.10.42 -v nightly
             ;
             pub const doc_ssh = "SSH target: [user@]{ssh_alias|domain|ip}[:port] (defaults to root@)";
-            pub const doc_v = "Pull weft release from GitHub instead of uploading local binary (e.g. nightly, v0.1.0)";
             pub const doc_extra = "Extra arguments passed to `weft daemon install` on the remote (e.g. kvm-small)";
+            pub const doc_v = "Pull weft release from GitHub instead of uploading local binary (e.g. nightly, v0.1.0)";
 
             ssh: []const u8,
             extra: [][]const u8 = &.{},

@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const formatBytes = @import("sizes").formatBytes;
 
 pub const Options = struct {
@@ -337,7 +338,7 @@ fn centerInto(dst: []u8, src: []const u8) void {
         @memcpy(dst, src[0..dst.len])
     else {
         const pad = (dst.len - src.len) / 2;
-        @memcpy(dst[pad .. pad + src.len], src);
+        @memcpy(dst[pad..][0..src.len], src);
     }
 }
 

@@ -141,7 +141,7 @@ pub fn spawnDetach(_: std.Io, spawn_options: std.process.SpawnOptions) !void {
     for (spawn_options.argv, 0..) |arg, idx| {
         if (pos + arg.len + 1 > arg_buf.len)
             return error.ArgvTooLong;
-        @memcpy(arg_buf[pos .. pos + arg.len], arg);
+        @memcpy(arg_buf[pos..][0..arg.len], arg);
         arg_buf[pos + arg.len] = 0;
         argv_ptrs[idx] = @ptrCast(&arg_buf[pos]);
         pos += arg.len + 1;

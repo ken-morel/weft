@@ -17,21 +17,33 @@ Weft is a Linux deployment and task orchestration tool written in Zig. A single 
 ## Quick Start
 
 ```bash
-# 1. Install the daemon locally (registers your local client key automatically)
+# 1. Install the daemon locally
 sudo weft daemon install kvm-large
+# on cgroup hybrid targets like void linux and alpine:
+sudo weft daemon install kvm-large --setup-cgroups
 
-# 2. Create a project and initialize Weft files
+
+# 2. Register yourself as user $USER with 'sudo' permissions.
+# `weft daemon client -h` for more information about permissions
+
+sudo weft daemon client add "$USER" $(weft key pub) sudo
+
+# 3. Create a project and initialize Weft files
 mkdir myapp && cd myapp
 weft init
 ```
 
-`weft init` creates `weft/weft.zon`, `weft/.gitignore`, `weft/do/`, and `weft/cache/`.
+`weft init` creates:
+- `weft/weft.zon`: The weft configuration
+- `weft/.gitignore`: gitignore file for `weft/do` and `weft/cache`
+- `weft/do/`: deployment state and artifacts
+- `weft/cache/`: Caches pulled from remotes
 
 Edit `weft/weft.zon`:
 
 ```zig
 .{
-    .workspace = "myapp",
+    .workspace = "com.example.myapp",
     .remotes = .{
         .local = .{ .groups = "local" },
     },
@@ -467,6 +479,7 @@ Manages and monitors remote Weft hosts over SSH and the Weft wire protocol.
 
 - `weft remote install {[user@]{ssh_alias|domain|ip}[:port]} [extra...]`
   Copies the local `weft` binary to `/usr/local/bin/weft` on the target host via `scp`/`ssh`, runs `weft daemon install [extra...]` remotely. `user@` defaults to `root@`.
+  Notice, for alpine linux and void linux machines for example, which use cgroup hybrid, you will have to pass `--setup-cgroups` e.g `weft remote install user@host -v nightly -- kvm-small --setup-cgroups`
 - `weft remote monitor [remote] [-samples <n>] [-from <timestamp>] [--raw]`
   Streams live and historical host CPU, memory, swap, disk usage, disk I/O, network throughput, daemon version/world, and per-task metadata (mode, uptime, timeout, world, RAM, PIDs, CPU) from a remote daemon (requires `monitor` or `sudo` daemon permission).
   - `remote`: Remote name from `weft/weft.zon` / `client.zon`, or a direct `host:port` / `ip:port` address (defaults to `local`).
@@ -1426,7 +1439,6 @@ Calls use the syntax `builtin.cache:<item>[,<item>...][@<pool>]`, allowing multi
 | Item | Mount target | Exported `vars` | Extra `paths` |
 |---|---|---|---|
 | `cargo` | `cache/cargo` | `CARGO_HOME=/cache/cargo` | `/cache/cargo/bin` |
-| `sccache` | `cache/sccache` | `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR=/cache/sccache`, `SCCACHE_IDLE_TIMEOUT=0`, `SCCACHE_SERVER_UDS=/tmp/sccache-<deployment>.sock`, `SCCACHE_CACHE_SIZE=<config.sccache_size>` | — |
 | `rustup` | `cache/rustup` | `RUSTUP_HOME=/cache/rustup` | — |
 | `bun` | `cache/bun` | `BUN_INSTALL_CACHE_DIR=/cache/bun` | — |
 | `npm` | `cache/npm` | `NPM_CONFIG_CACHE=/cache/npm` | — |
@@ -1446,7 +1458,6 @@ Optional ZOTON configuration reloaded on `sudo weft daemon reload`:
 .{
     .ports = 4,            // Warp zocket count
     .queue_size = 2,       // Warp per-zocket queue size
-    .sccache_size = "4G",  // Exported as SCCACHE_CACHE_SIZE for the 'sccache' preset
     .allow = &.{"*"},      // Workspace patterns permitted to access shared pools
 }
 ```

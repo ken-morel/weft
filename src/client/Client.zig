@@ -1,9 +1,10 @@
 const std = @import("std");
 
+const Warp = @import("Warp");
+
 const Project = @import("../client/Project.zig");
 const spawn = @import("../domain/spawn.zig").spawn;
 const Weft = @import("../domain/Weft.zig");
-const Warp = @import("Warp");
 pub const Connection = @import("../wire/Connection.zig");
 const Crypt = @import("../wire/Crypt.zig");
 const Identity = @import("../wire/Identity.zig");
@@ -61,8 +62,8 @@ fn createTake(
 
     const reader_buf = buffer[0..raw_buf_len];
     const writer_buf = buffer[raw_buf_len .. raw_buf_len * 2];
-    const crypt_chunk_buf = buffer[raw_buf_len * 2 .. raw_buf_len * 2 + Crypt.stream_chunk_size];
-    const crypt_w_buf = buffer[raw_buf_len * 2 + Crypt.stream_chunk_size .. raw_buf_len * 2 + Crypt.stream_chunk_size * 2];
+    const crypt_chunk_buf = buffer[raw_buf_len * 2 ..][0..Crypt.stream_chunk_size];
+    const crypt_w_buf = buffer[raw_buf_len * 2 + Crypt.stream_chunk_size ..][0..Crypt.stream_chunk_size];
     const crypt_r_buf = buffer[raw_buf_len * 2 + Crypt.stream_chunk_size * 2 ..];
 
     const reader, const writer = switch (self.transport) {

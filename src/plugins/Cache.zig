@@ -1,4 +1,7 @@
 const std = @import("std");
+
+const sizes = @import("sizes");
+
 const domain = @import("../domain/domain.zig");
 const paths = @import("../domain/paths.zig");
 const proto = @import("../domain/proto.zig");
@@ -6,7 +9,6 @@ const Scope = @import("../domain/Scope.zig");
 const Task = @import("../domain/Task.zig");
 const Workspace = @import("../domain/Workspace.zig");
 const plugin = @import("../plugin.zig");
-const sizes = @import("sizes");
 
 const log = std.log.scoped(.plugin_cache);
 
@@ -39,13 +41,9 @@ pub const Argz = union(enum) {
 pub const Config = struct {
     ports: u16 = 4,
     queue_size: u8 = 2,
-    sccache_size: []const u8 = "4G",
     allow: []const []const u8 = &.{"*"},
 
     pub fn dupe(self: *const @This(), gpa: std.mem.Allocator) !@This() {
-        const sccache_size = try gpa.dupe(u8, self.sccache_size);
-        errdefer gpa.free(sccache_size);
-
         const allow = try gpa.alloc([]const u8, self.allow.len);
         var filled: usize = 0;
         errdefer {
@@ -61,13 +59,11 @@ pub const Config = struct {
         return .{
             .ports = self.ports,
             .queue_size = self.queue_size,
-            .sccache_size = sccache_size,
             .allow = allow,
         };
     }
 
     pub fn free(self: *@This(), gpa: std.mem.Allocator) void {
-        gpa.free(self.sccache_size);
         for (self.allow) |a|
             gpa.free(a);
         gpa.free(self.allow);
@@ -292,7 +288,6 @@ pub fn call(
             try namespace.vars.set(ctx.ara, kv.@"0", kv.@"1");
         if (std.mem.eql(u8, preset.key, "sccache")) {
             try namespace.vars.set(ctx.ara, "SCCACHE_SERVER_UDS", try ctx.ara.print("/tmp/sccache-{f}.sock", .{req.task.deployment}));
-            try namespace.vars.set(ctx.ara, "SCCACHE_CACHE_SIZE", cfg.sccache_size);
         }
         for (preset.paths) |p|
             try extra_paths.append(ctx.ara, p);

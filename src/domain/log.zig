@@ -50,5 +50,41 @@ pub fn logFn(
 ) void {
     if (@backingInt(level) > log_level.load(.monotonic))
         return;
-    std.log.defaultLog(level, scope, fmt, args);
+    const io = std.Options.debug_io;
+
+    const now: std.Io.Timestamp = .now(io, .real);
+    const epoch: std.time.epoch.EpochSeconds = .{
+        .secs = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_s)),
+    };
+    const ds = epoch.getDaySeconds();
+
+    const prev = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(prev);
+
+    var buffer: [64]u8 = undefined;
+    const t = std.debug.lockStderr(&buffer).terminal();
+    defer std.debug.unlockStderr();
+
+    const level_color = switch (level) {
+        .err => .red,
+        .warn => .yellow,
+        .info => .green,
+        .debug => .magenta,
+    };
+
+    t.setColor(.dim) catch {};
+    t.setColor(.blue) catch {};
+    t.writer.print("{d:0>2}", .{ds.getHoursIntoDay()}) catch {};
+    t.setColor(.cyan) catch {};
+    t.writer.print("{d:0>2}", .{ds.getMinutesIntoHour()}) catch {};
+    t.setColor(.white) catch {};
+    t.writer.print("{d:0>2}", .{ds.getSecondsIntoMinute()}) catch {};
+
+    t.setColor(.reset) catch {};
+    t.setColor(level_color) catch {};
+    t.writer.print(" {t}:", .{scope}) catch {};
+
+    t.setColor(.reset) catch {};
+    t.writer.writeAll(" ") catch {};
+    t.writer.print(fmt ++ "\n", args) catch {};
 }

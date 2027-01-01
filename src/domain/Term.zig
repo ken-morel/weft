@@ -1,7 +1,6 @@
 const std = @import("std");
-const builtin = @import("builtin");
-
 pub const Color = std.Io.Terminal.Color;
+const builtin = @import("builtin");
 
 pub const Size = struct {
     rows: u16,
@@ -137,7 +136,7 @@ pub fn rule(self: *@This(), max_width: usize) void {
     var pos: usize = 0;
     for (0..width) |_|
         if (pos + glyph.len <= buf.len) {
-            @memcpy(buf[pos .. pos + glyph.len], glyph);
+            @memcpy(buf[pos..][0..glyph.len], glyph);
             pos += glyph.len;
         };
     self.mutex.lockUncancelable(self.io);
