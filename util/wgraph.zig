@@ -14,7 +14,7 @@ pub const Scale = enum {
     log,
 };
 
-pub const Threshold = struct { f64, std.Io.Terminal.Color };
+pub const Threshold = struct { f64, std.Io.Terminal.Style.Color };
 
 pub const CellOptions = struct {
     name: ?[]const u8 = null,
@@ -32,7 +32,7 @@ pub const CellOptions = struct {
 
     pub const default: CellOptions = .{};
 
-    pub fn color(self: @This(), val: f64, prev: ?f64, default_color: std.Io.Terminal.Color) std.Io.Terminal.Color {
+    pub fn color(self: @This(), val: f64, prev: ?f64, default_color: std.Io.Terminal.Style.Color) std.Io.Terminal.Style.Color {
         const delta = if (prev) |p| switch (self.scale) {
             .linear => val - p,
             .log => blk: {
@@ -45,7 +45,7 @@ pub const CellOptions = struct {
 
         if (delta > 0) {
             var best_thresh: ?f64 = null;
-            var best_color: std.Io.Terminal.Color = default_color;
+            var best_color: std.Io.Terminal.Style.Color = default_color;
             for (self.colors) |entry| {
                 const sd, const sc = entry;
                 if (sd > 0 and delta >= sd)
@@ -58,7 +58,7 @@ pub const CellOptions = struct {
                 return best_color;
         } else if (delta < 0) {
             var best_thresh: ?f64 = null;
-            var best_color: std.Io.Terminal.Color = default_color;
+            var best_color: std.Io.Terminal.Style.Color = default_color;
             for (self.colors) |entry| {
                 const sd, const sc = entry;
                 if (sd < 0 and delta <= sd)
@@ -111,24 +111,24 @@ pub const CellOptions = struct {
             return;
         }
         const v = val orelse {
-            try opts.term.setColor(.dim);
+            try opts.term.setStyle(.{ .weight = .dim });
             try opts.term.writer.writeAll(str);
-            try opts.term.setColor(.reset);
+            try opts.term.setStyle(.reset);
             return;
         };
         const main_color = self.color(v, prev, .green);
         const fill: usize = @min(@as(usize, self.filled(v, @intCast(str.len))), str.len);
         if (fill > 0) {
             try opts.term.writer.writeAll("\x1b[7m");
-            try opts.term.setColor(main_color);
+            try opts.term.setStyle(.{ .color = main_color });
             try opts.term.writer.writeAll(str[0..fill]);
             try opts.term.writer.writeAll("\x1b[27m");
         }
         if (fill < str.len) {
-            try opts.term.setColor(.dim);
+            try opts.term.setStyle(.{ .weight = .dim });
             try opts.term.writer.writeAll(str[fill..]);
         }
-        try opts.term.setColor(.reset);
+        try opts.term.setStyle(.reset);
     }
 };
 
@@ -393,7 +393,7 @@ pub fn WGraph(comptime D: type) type {
             _ = io;
             _ = self;
             if (opts.color)
-                try opts.term.setColor(.bold);
+                try opts.term.setStyle(.{ .weight = .bold });
             var first = true;
             inline for (Di.field_names, Di.field_types) |_name, field_type| {
                 const copts = comptime cellOpts(D, _name, field_type);
@@ -412,7 +412,7 @@ pub fn WGraph(comptime D: type) type {
                 try opts.term.writer.writeAll(col);
             }
             if (opts.color)
-                try opts.term.setColor(.reset);
+                try opts.term.setStyle(.reset);
             try opts.term.writer.writeByte('\n');
         }
 

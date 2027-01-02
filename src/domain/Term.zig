@@ -1,6 +1,51 @@
 const std = @import("std");
-pub const Color = std.Io.Terminal.Color;
 const builtin = @import("builtin");
+
+pub const Color = enum {
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    bright_black,
+    bright_red,
+    bright_green,
+    bright_yellow,
+    bright_blue,
+    bright_magenta,
+    bright_cyan,
+    bright_white,
+    dim,
+    bold,
+    reset,
+
+    pub fn toStyle(self: @This()) std.Io.Terminal.Style {
+        return switch (self) {
+            .black => .{ .color = .black },
+            .red => .{ .color = .red },
+            .green => .{ .color = .green },
+            .yellow => .{ .color = .yellow },
+            .blue => .{ .color = .blue },
+            .magenta => .{ .color = .magenta },
+            .cyan => .{ .color = .cyan },
+            .white => .{ .color = .white },
+            .bright_black => .{ .color = .bright_black },
+            .bright_red => .{ .color = .bright_red },
+            .bright_green => .{ .color = .bright_green },
+            .bright_yellow => .{ .color = .bright_yellow },
+            .bright_blue => .{ .color = .bright_blue },
+            .bright_magenta => .{ .color = .bright_magenta },
+            .bright_cyan => .{ .color = .bright_cyan },
+            .bright_white => .{ .color = .bright_white },
+            .dim => .{ .weight = .dim },
+            .bold => .{ .weight = .bold },
+            .reset => .reset,
+        };
+    }
+};
 
 pub const Size = struct {
     rows: u16,
@@ -13,6 +58,7 @@ file: std.Io.File,
 file_writer: std.Io.File.Writer,
 buffer: []u8,
 mode: std.Io.Terminal.Mode,
+style: std.Io.Terminal.Style = .reset,
 is_tty: bool,
 io: std.Io,
 mutex: std.Io.Mutex = .init,
@@ -55,17 +101,13 @@ pub fn flush(self: *@This()) !void {
 }
 
 pub fn terminal(self: *@This()) std.Io.Terminal {
-    return if (@hasField(std.Io.Terminal, "style"))
-        .{ .writer = self.writer(), .mode = self.mode, .style = .{} }
-    else
-        .{ .writer = self.writer(), .mode = self.mode };
+    return .{ .writer = self.writer(), .mode = self.mode, .style = self.style };
 }
 
 fn colorUnlocked(self: *@This(), color: Color) void {
-    const t = self.terminal();
-    if (self.mode == .windows_api)
-        t.writer.flush() catch {};
-    t.setColor(color) catch {};
+    var t = self.terminal();
+    t.setStyle(color.toStyle()) catch {};
+    self.style = t.style;
 }
 
 fn escapeUnlocked(self: *@This(), comptime fmt: []const u8, args: anytype) void {

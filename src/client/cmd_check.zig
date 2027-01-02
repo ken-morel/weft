@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const domain = @import("../domain/domain.zig");
 const Task = @import("../domain/Task.zig");
 const Weft = @import("../domain/Weft.zig");
 const ClientInstall = @import("ClientInstall.zig");
@@ -315,6 +316,11 @@ pub fn run(
 
         for (pipeline.keep.items) |k| {
             checkModePrefix(config, k.@"0", pipeline.name, ".keep", &warnings);
+            const keep_name = Weft.stripMode(null, k.@"0") orelse k.@"0";
+            if (!domain.isValidName(keep_name, false)) {
+                log.err("pipeline '{s}': .keep name '{s}' is invalid (must contain only letters, numbers, '_', and '.')", .{ pipeline.name, keep_name });
+                errors += 1;
+            }
             if (!isValidRelativePath(k.@"1")) {
                 log.err("pipeline '{s}': .keep path '{s}' must be a relative path and cannot start with '.' or '/'", .{ pipeline.name, k.@"1" });
                 errors += 1;

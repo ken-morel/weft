@@ -602,8 +602,7 @@ pub fn monitor(
                     term.styledLn(.dim, "  (no active tasks on {s})", .{remote.name});
                     lines += 1;
                 } else for (stats.active_tasks) |active| {
-                    const task_key = try frame_arena.allocator().print("{s}.{s}", .{ active.id.workspace, active.id.pipeline });
-                    const dep_str = active.id.deployment.toString();
+                    const task_id_str = try frame_arena.allocator().print("{f}", .{active.id});
                     var st_buf: [32]u8 = undefined;
                     const status_label = if (active.status_time) |st_time| blk: {
                         const age_ns = stats.time.nanoseconds - st_time.nanoseconds;
@@ -613,16 +612,14 @@ pub fn monitor(
                     } else @tagName(active.status);
                     term.clearLine();
                     if (active.mode.len > 0)
-                        term.styled(Term.taskColor(task_key), "! {s} {s}:{s} ({s})", .{
-                            &dep_str,
+                        term.styled(Term.taskColor(task_id_str), "! {s}:{s} ({s})", .{
                             active.mode,
-                            task_key,
+                            task_id_str,
                             status_label,
                         })
                     else
-                        term.styled(Term.taskColor(task_key), "! {s} {s} ({s})", .{
-                            &dep_str,
-                            task_key,
+                        term.styled(Term.taskColor(task_id_str), "! {s} ({s})", .{
+                            task_id_str,
                             status_label,
                         });
                     if (active.started) |started| {
@@ -645,8 +642,7 @@ pub fn monitor(
                     else
                         term.styled(.dim, "world:-", .{});
                     if (active.usage) |u| {
-                        const map_key = try frame_arena.allocator().print("{s}:{s}:{s}", .{ active.id.workspace, active.id.pipeline, &dep_str });
-                        const cpu_pct: ?u64 = if (prev_task_cpu.get(map_key)) |prev| pct: {
+                        const cpu_pct: ?u64 = if (prev_task_cpu.get(task_id_str)) |prev| pct: {
                             const dt_ns = u.time.nanoseconds - prev.time_ns;
                             if (dt_ns <= 0)
                                 break :pct null;
@@ -655,10 +651,10 @@ pub fn monitor(
                             break :pct @min(9999, (d_cpu * 100) / dt_usec);
                         } else null;
 
-                        if (prev_task_cpu.getPtr(map_key)) |entry|
+                        if (prev_task_cpu.getPtr(task_id_str)) |entry|
                             entry.* = .{ .time_ns = u.time.nanoseconds, .cpu_usec = u.cpu_usec }
                         else {
-                            const owned_key = try gpa.dupe(u8, map_key);
+                            const owned_key = try gpa.dupe(u8, task_id_str);
                             prev_task_cpu.put(gpa, owned_key, .{ .time_ns = u.time.nanoseconds, .cpu_usec = u.cpu_usec }) catch
                                 gpa.free(owned_key);
                         }

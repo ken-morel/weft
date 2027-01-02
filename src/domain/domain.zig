@@ -71,16 +71,31 @@ else
         },
     );
 
+pub const target_triple = std.fmt.comptimePrint(
+    "{t}-{t}",
+    .{
+        builtin.target.cpu.arch,
+        builtin.target.os.tag,
+    },
+);
+
 pub const version_desc = if (build.build_time) |t|
     std.fmt.comptimePrint(
-        "{s} from {s}",
+        "{s} {s} from {s}",
         .{
             version_short,
+            target_triple,
             t,
         },
     )
 else
-    version_short;
+    std.fmt.comptimePrint(
+        "{s} {s}",
+        .{
+            version_short,
+            target_triple,
+        },
+    );
 
 pub fn randomSecure(io: std.Io, buf: []u8) !void {
     return try io.randomSecure(buf);

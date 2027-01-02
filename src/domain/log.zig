@@ -62,29 +62,27 @@ pub fn logFn(
     defer _ = io.swapCancelProtection(prev);
 
     var buffer: [64]u8 = undefined;
-    const t = std.debug.lockStderr(&buffer).terminal();
+    var t = std.debug.lockStderr(&buffer).terminal();
     defer std.debug.unlockStderr();
 
-    const level_color = switch (level) {
+    const level_color: std.Io.Terminal.Style.Color = switch (level) {
         .err => .red,
         .warn => .yellow,
         .info => .green,
         .debug => .magenta,
     };
 
-    t.setColor(.dim) catch {};
-    t.setColor(.blue) catch {};
+    t.setStyle(.{ .weight = .dim, .color = .blue }) catch {};
     t.writer.print("{d:0>2}", .{ds.getHoursIntoDay()}) catch {};
-    t.setColor(.cyan) catch {};
+    t.setStyle(.{ .weight = .dim, .color = .cyan }) catch {};
     t.writer.print("{d:0>2}", .{ds.getMinutesIntoHour()}) catch {};
-    t.setColor(.white) catch {};
+    t.setStyle(.{ .weight = .dim, .color = .white }) catch {};
     t.writer.print("{d:0>2}", .{ds.getSecondsIntoMinute()}) catch {};
 
-    t.setColor(.reset) catch {};
-    t.setColor(level_color) catch {};
+    t.setStyle(.{ .color = level_color }) catch {};
     t.writer.print(" {t}:", .{scope}) catch {};
 
-    t.setColor(.reset) catch {};
+    t.setStyle(.reset) catch {};
     t.writer.writeAll(" ") catch {};
     t.writer.print(fmt ++ "\n", args) catch {};
 }
