@@ -704,7 +704,7 @@ pub const Plan = struct {
         bind: []const u8,
         call: []const u8,
         literal: Scope.Namespace = .empty,
-        vars: zoton.Map(Scope.Ref) = .empty,
+        vars: zoton.Map([]const u8) = .empty,
 
         pub fn dupeLeaky(self: @This(), ara: std.mem.Allocator) !@This() {
             var lit_vars: zoton.Map([]const u8) = .empty;
@@ -715,9 +715,9 @@ pub const Plan = struct {
             for (self.literal.artifacts.items) |kv|
                 try lit_arts.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
 
-            var link_vars: zoton.Map(Scope.Ref) = .empty;
+            var link_vars: zoton.Map([]const u8) = .empty;
             for (self.vars.items) |kv|
-                try link_vars.set(ara, try ara.dupe(u8, kv.@"0"), try kv.@"1".dupe(ara));
+                try link_vars.set(ara, try ara.dupe(u8, kv.@"0"), try ara.dupe(u8, kv.@"1"));
 
             return .{
                 .bind = try ara.dupe(u8, self.bind),
@@ -742,7 +742,7 @@ pub const Plan = struct {
 
     const VarVal = union(enum) {
         literal: []const u8,
-        ref: Scope.Ref,
+        expr: []const u8,
     };
 
     const ResolvedEnv = struct {
@@ -783,37 +783,78 @@ pub const Plan = struct {
         try list.append(ara, try ara.dupe(u8, item));
     }
 
-    fn resolveVarRef(
+    fn resolveRefLeaky(
+        ara: std.mem.Allocator,
+        self_name: []const u8,
         var_map: std.StringHashMapUnmanaged(VarVal),
-        ns_vars: std.StringHashMapUnmanaged(Scope.Ref),
+        ns_vars: std.StringHashMapUnmanaged([]const u8),
         available_binds: []const []const u8,
         parents: []const ResolvedEnv,
-        start: Scope.Ref,
-    ) !VarVal {
-        var cur = start;
-        var depth: u8 = 0;
-        while (depth < 64) : (depth += 1) {
-            if (cur.ns()) |ns_name| {
+        ref: Scope.Ref,
+        depth: u8,
+    ) anyerror!VarVal {
+        if (depth >= 64)
+            return error.EnvCycle;
+        if (ref.ns()) |ns_name|
+            if (!std.mem.eql(u8, ns_name, self_name)) {
                 if (findParent(parents, ns_name)) |parent|
                     return for (parent.vars) |pv| {
-                        if (std.mem.eql(u8, pv.@"0", cur.key()))
+                        if (std.mem.eql(u8, pv.@"0", ref.key()))
                             break pv.@"1";
                     } else error.MissingEnviron;
                 return if (hasBind(available_binds, ns_name))
-                    .{ .ref = cur }
+                    .{ .expr = ref.raw }
                 else
                     error.NamespaceNotFound;
-            }
+            };
+        return if (var_map.get(ref.key())) |val|
+            val
+        else if (ns_vars.get(ref.key())) |next_expr|
+            try resolveExprLeaky(ara, self_name, var_map, ns_vars, available_binds, parents, next_expr, depth + 1)
+        else
+            error.MissingEnviron;
+    }
 
-            const key = cur.key();
-            if (var_map.get(key)) |val|
-                return val
-            else if (ns_vars.get(key)) |next_ref|
-                cur = next_ref
-            else
-                return error.MissingEnviron;
+    fn resolveExprLeaky(
+        ara: std.mem.Allocator,
+        self_name: []const u8,
+        var_map: std.StringHashMapUnmanaged(VarVal),
+        ns_vars: std.StringHashMapUnmanaged([]const u8),
+        available_binds: []const []const u8,
+        parents: []const ResolvedEnv,
+        expr: []const u8,
+        depth: u8,
+    ) anyerror!VarVal {
+        if (std.mem.indexOfScalar(u8, expr, '{') == null)
+            return try resolveRefLeaky(ara, self_name, var_map, ns_vars, available_binds, parents, try .parse(expr), depth);
+
+        var out: std.ArrayList(u8) = .empty;
+        var has_runtime = false;
+        var pos: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, expr, pos, '{')) |open| {
+            try out.appendSlice(ara, expr[pos..open]);
+            const close = std.mem.indexOfScalarPos(u8, expr, open + 1, '}') orelse return error.InvalidFormat;
+            switch (try resolveRefLeaky(ara, self_name, var_map, ns_vars, available_binds, parents, try .parse(expr[open + 1 .. close]), depth)) {
+                .literal => |val| try out.appendSlice(ara, val),
+                .expr => |sub| {
+                    has_runtime = true;
+                    if (std.mem.indexOfScalar(u8, sub, '{') != null)
+                        try out.appendSlice(ara, sub)
+                    else {
+                        try out.append(ara, '{');
+                        try out.appendSlice(ara, sub);
+                        try out.append(ara, '}');
+                    }
+                },
+            }
+            pos = close + 1;
         }
-        return error.EnvCycle;
+        try out.appendSlice(ara, expr[pos..]);
+        const result = try out.toOwnedSlice(ara);
+        return if (has_runtime)
+            .{ .expr = result }
+        else
+            .{ .literal = result };
     }
 
     pub fn resolveEnvLeaky(
@@ -834,10 +875,10 @@ pub const Plan = struct {
         const resolved = try _resolveEnvLeaky(gpa, alloc, io, mode, envs, all_calls, dotenv, env, inputs, 0);
 
         var static_vars: std.ArrayList(struct { []const u8, []const u8 }) = .empty;
-        var var_links: zoton.Map(Scope.Ref) = .empty;
+        var var_links: zoton.Map([]const u8) = .empty;
         for (resolved.vars) |entry| switch (entry.@"1") {
             .literal => |val| try static_vars.append(ara, .{ try ara.dupe(u8, entry.@"0"), try ara.dupe(u8, val) }),
-            .ref => |ref| try var_links.set(ara, try ara.dupe(u8, entry.@"0"), try ref.dupe(ara)),
+            .expr => |expr| try var_links.set(ara, try ara.dupe(u8, entry.@"0"), try ara.dupe(u8, expr)),
         };
 
         const pkgs = try ara.alloc([]const u8, resolved.pkgs.len);
@@ -981,36 +1022,19 @@ pub const Plan = struct {
                 };
 
         var pkg_links: std.ArrayList([]const u8) = .empty;
-        for (parents.items) |parent|
-            for (parent.pkg_links) |ns_name|
-                for (pkg_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try pkg_links.append(ara, try ara.dupe(u8, ns_name));
-
         var path_links: std.ArrayList([]const u8) = .empty;
-        for (parents.items) |parent|
-            for (parent.path_links) |ns_name|
-                for (path_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try path_links.append(ara, try ara.dupe(u8, ns_name));
-
         var mount_links: std.ArrayList([]const u8) = .empty;
-        for (parents.items) |parent|
-            for (parent.mount_links) |ns_name|
-                for (mount_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try mount_links.append(ara, try ara.dupe(u8, ns_name));
-
         var vars_from_links: std.ArrayList([]const u8) = .empty;
-        for (parents.items) |parent|
+        for (parents.items) |parent| {
+            for (parent.pkg_links) |ns_name|
+                try appendUnique(ara, &pkg_links, ns_name);
+            for (parent.path_links) |ns_name|
+                try appendUnique(ara, &path_links, ns_name);
+            for (parent.mount_links) |ns_name|
+                try appendUnique(ara, &mount_links, ns_name);
             for (parent.vars_from_links) |ns_name|
-                for (vars_from_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try vars_from_links.append(ara, try ara.dupe(u8, ns_name));
+                try appendUnique(ara, &vars_from_links, ns_name);
+        }
 
         var var_map: std.StringHashMapUnmanaged(VarVal) = .empty;
         for (env.vars.items) |env_var|
@@ -1029,7 +1053,7 @@ pub const Plan = struct {
                 }
             };
 
-        var ns_vars: std.StringHashMapUnmanaged(Scope.Ref) = .empty;
+        var ns_vars: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (env.namespace.vars.items) |entry|
             if (Weft.stripMode(mode, entry.@"0")) |name| {
                 if (var_map.contains(name)) {
@@ -1048,8 +1072,8 @@ pub const Plan = struct {
 
         for (env.namespace.calls) |call_spec|
             if (Weft.stripMode(mode, call_spec)) |bind_name| {
-                if (findParent(parents.items, bind_name) != null) {
-                    log.err("Environment '{s}' has a namespace collision between parent environment and plugin call '{s}'", .{ env.name, bind_name });
+                if (std.mem.eql(u8, bind_name, env.name) or findParent(parents.items, bind_name) != null) {
+                    log.err("Environment '{s}' has a namespace collision with plugin call '{s}'", .{ env.name, bind_name });
                     return error.DuplicateNamespace;
                 }
                 if (hasBind(available_binds.items, bind_name))
@@ -1088,16 +1112,25 @@ pub const Plan = struct {
                         try lit_arts.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, kv.@"1"));
                     };
 
-                var link_vars: zoton.Map(Scope.Ref) = .empty;
+                var link_vars: zoton.Map([]const u8) = .empty;
                 for (call.namespace.vars.items) |kv|
                     if (Weft.stripMode(mode, kv.@"0")) |k| {
-                        const resolved_val = resolveVarRef(var_map, ns_vars, available_binds.items, parents.items, kv.@"1") catch |err| {
-                            log.err("Plugin call '{s}' in environment '{s}' failed to resolve var '{s}' -> '{s}': {any}", .{ bind_name, env.name, k, kv.@"1".raw, err });
+                        const resolved_val = resolveExprLeaky(
+                            alloc,
+                            env.name,
+                            var_map,
+                            ns_vars,
+                            available_binds.items,
+                            parents.items,
+                            kv.@"1",
+                            0,
+                        ) catch |err| {
+                            log.err("Plugin call '{s}' in environment '{s}' failed to resolve var '{s}' -> '{s}': {any}", .{ bind_name, env.name, k, kv.@"1", err });
                             return err;
                         };
                         switch (resolved_val) {
                             .literal => |val| try lit_vars.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, val)),
-                            .ref => |ref| try link_vars.set(ara, try ara.dupe(u8, k), try ref.dupe(ara)),
+                            .expr => |expr| try link_vars.set(ara, try ara.dupe(u8, k), try ara.dupe(u8, expr)),
                         }
                     };
 
@@ -1116,8 +1149,17 @@ pub const Plan = struct {
 
         var ns_vars_iter = ns_vars.iterator();
         while (ns_vars_iter.next()) |entry| {
-            const resolved_val = resolveVarRef(var_map, ns_vars, available_binds.items, parents.items, entry.value_ptr.*) catch |err| {
-                log.err("Environment '{s}' failed to resolve .namespace.vars '{s}' -> '{s}': {any}", .{ env.name, entry.key_ptr.*, entry.value_ptr.raw, err });
+            const resolved_val = resolveExprLeaky(
+                alloc,
+                env.name,
+                var_map,
+                ns_vars,
+                available_binds.items,
+                parents.items,
+                entry.value_ptr.*,
+                0,
+            ) catch |err| {
+                log.err("Environment '{s}' failed to resolve .namespace.vars '{s}' -> '{s}': {any}", .{ env.name, entry.key_ptr.*, entry.value_ptr.*, err });
                 return err;
             };
             try var_map.put(alloc, entry.key_ptr.*, resolved_val);
@@ -1125,38 +1167,35 @@ pub const Plan = struct {
 
         for (env.namespace.pkgs) |pkg_spec|
             if (Weft.stripMode(mode, pkg_spec)) |ns_name| {
+                if (findParent(parents.items, ns_name) != null)
+                    continue;
                 if (!hasBind(available_binds.items, ns_name)) {
                     log.err("Environment '{s}' references unknown package namespace '{s}'", .{ env.name, ns_name });
                     return error.NamespaceNotFound;
                 }
-                for (pkg_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try pkg_links.append(ara, try ara.dupe(u8, ns_name));
+                try appendUnique(ara, &pkg_links, ns_name);
             };
 
         for (env.namespace.paths) |path_spec|
             if (Weft.stripMode(mode, path_spec)) |ns_name| {
+                if (findParent(parents.items, ns_name) != null)
+                    continue;
                 if (!hasBind(available_binds.items, ns_name)) {
                     log.err("Environment '{s}' references unknown path namespace '{s}'", .{ env.name, ns_name });
                     return error.NamespaceNotFound;
                 }
-                for (path_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try path_links.append(ara, try ara.dupe(u8, ns_name));
+                try appendUnique(ara, &path_links, ns_name);
             };
 
         for (env.namespace.mounts) |mount_spec|
             if (Weft.stripMode(mode, mount_spec)) |ns_name| {
+                if (findParent(parents.items, ns_name) != null)
+                    continue;
                 if (!hasBind(available_binds.items, ns_name)) {
                     log.err("Environment '{s}' references unknown mount namespace '{s}'", .{ env.name, ns_name });
                     return error.NamespaceNotFound;
                 }
-                for (mount_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try mount_links.append(ara, try ara.dupe(u8, ns_name));
+                try appendUnique(ara, &mount_links, ns_name);
             };
 
         for (env.namespace.vars_from) |vf_spec|
@@ -1167,10 +1206,7 @@ pub const Plan = struct {
                     log.err("Environment '{s}' references unknown vars_from namespace '{s}'", .{ env.name, ns_name });
                     return error.NamespaceNotFound;
                 }
-                for (vars_from_links.items) |existing| {
-                    if (std.mem.eql(u8, existing, ns_name))
-                        break;
-                } else try vars_from_links.append(ara, try ara.dupe(u8, ns_name));
+                try appendUnique(ara, &vars_from_links, ns_name);
             };
 
         for (env.namespace.uses) |use_spec|
@@ -1194,7 +1230,7 @@ pub const Plan = struct {
             final_vars[i].@"0" = try ara.dupe(u8, entry.key_ptr.*);
             final_vars[i].@"1" = switch (entry.value_ptr.*) {
                 .literal => |val| .{ .literal = try ara.dupe(u8, val) },
-                .ref => |ref| .{ .ref = try ref.dupe(ara) },
+                .expr => |expr| .{ .expr = try ara.dupe(u8, expr) },
             };
         }
 

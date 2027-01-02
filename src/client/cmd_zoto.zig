@@ -26,7 +26,6 @@ pub const types = [_]type{
 
     Scope.Namespace,
     Scope.Links,
-    Scope.Ref,
 
     Deployment,
     Deployment.Id,

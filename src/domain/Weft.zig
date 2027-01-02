@@ -194,7 +194,7 @@ pub const PluginCall = struct {
     vars: zoton.Map([]const u8) = .{},
     artifacts: zoton.Map([]const u8) = .{},
     namespace: struct {
-        vars: zoton.Map(Scope.Ref) = .{},
+        vars: zoton.Map([]const u8) = .{},
     } = .{},
 };
 
@@ -202,7 +202,7 @@ pub const Env = struct {
     pub const Namespace = struct {
         calls: []const []const u8 = &.{},
         uses: []const []const u8 = &.{},
-        vars: zoton.Map(Scope.Ref) = .{},
+        vars: zoton.Map([]const u8) = .{},
         vars_from: []const []const u8 = &.{},
         pkgs: []const []const u8 = &.{},
         paths: []const []const u8 = &.{},
