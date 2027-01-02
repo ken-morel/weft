@@ -69,6 +69,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{},
     });
 
+    const NarInfo = b.addModule("NarInfo", .{
+        .root_source_file = b.path("util/NarInfo.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{},
+    });
+
     const sizes = b.addModule("sizes", .{
         .root_source_file = b.path("util/sizes.zig"),
         .target = target,
@@ -161,6 +169,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "errs", .module = errs },
             .{ .name = "EventFd", .module = EventFd },
             .{ .name = "Glob", .module = Glob },
+            .{ .name = "NarInfo", .module = NarInfo },
             .{ .name = "sizes", .module = sizes },
             .{ .name = "Walker", .module = Walker },
             .{ .name = "Warp", .module = Warp },

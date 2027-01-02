@@ -5,6 +5,7 @@ const argz = @import("argz");
 const build = @import("build");
 pub const version_str: []const u8 = build.version_str;
 const errs = @import("errs");
+const NarInfo = @import("NarInfo");
 const sizes = @import("sizes");
 
 pub const ClientInstall = @import("client/ClientInstall.zig");
@@ -1085,10 +1086,10 @@ pub fn main(minimal: std.process.Init.Minimal) !void {
                 };
                 defer client.deinit();
 
-                var info = nix.NarInfo.fetch(
+                var info = NarInfo.fetch(
                     gpa,
                     &client,
-                    i.pkg[0..32],
+                    try .parse(i.pkg[0..32]),
                 ) catch |err| {
                     if (err == error.InvalidHttpResponse)
                         log.err("no narinfo found for '{s}' on cache.nixos.org", .{i.pkg[0..32]});

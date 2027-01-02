@@ -95,17 +95,17 @@ pub fn Id(comptime T: type, comptime R: type, comptime opts: struct {
             return @backingInt(a) < @backingInt(b);
         }
 
-        pub const HashMapContext = struct {
-            pub fn hash(_: @This(), s: This) u64 {
-                return std.hash.Wyhash.hash(0, std.mem.asBytes(&s));
-            }
-            pub fn eql(_: @This(), a: This, b: This) bool {
-                return a.eql(b);
-            }
-        };
-        pub fn HashMap(comptime V: type) type {
-            return std.HashMapUnmanaged(@This(), V, HashMapContext, std.hash_map.default_max_load_percentage);
-        }
+        // pub const HashMapContext = struct {
+        //     pub fn hash(_: @This(), s: This) u64 {
+        //         return std.hash.Wyhash.hash(0, std.mem.asBytes(&s));
+        //     }
+        //     pub fn eql(_: @This(), a: This, b: This) bool {
+        //         return a.eql(b);
+        //     }
+        // };
+        // pub fn HashMap(comptime V: type) type {
+        //     return std.HashMapUnmanaged(@This(), V, HashMapContext, std.hash_map.default_max_load_percentage);
+        // }
     };
 }
 pub const CCId = Id(u96, u32, .{});
