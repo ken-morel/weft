@@ -79,7 +79,7 @@ const Preset = struct {
         x86_64_linux: []const []const u8,
         aarch64_linux: []const []const u8,
         aarch64_darwin: []const []const u8,
-    }) []const []const u8 {
+    }) ?[]const []const u8 {
         const arch = builtin.target.cpu.arch;
         const os = builtin.target.os.tag;
         return if (arch == .aarch64 and os == .linux)
